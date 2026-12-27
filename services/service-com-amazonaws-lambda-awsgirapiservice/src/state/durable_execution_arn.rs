@@ -404,17 +404,23 @@ pub fn resolve_durable_execution<'a>(
         .map_err(|_| {
             DurableExecutionFailure::FunctionAbsent(DURABLE_FUNCTION_NOT_FOUND_MESSAGE.to_string())
         })?;
-    // …and neither does a function that is not a DURABLE function at the version named: a
-    // durable execution is a resource OF a function configured for durable execution ("durable
-    // functions", `DurableConfig`), so a handle whose function part names a function without
-    // one names no function this API could hold an execution under — the FUNCTION is the
-    // missing resource, exactly as it is for a function nobody created.
+    // …while a function this endpoint DOES hold, at the version the identifier names, but which
+    // is not configured for durable execution ("durable functions", `DurableConfig`) has simply
+    // never started an execution: the FUNCTION the handle names is a resource of this account,
+    // so what the handle fails to address is the EXECUTION — the same missing resource a handle
+    // naming an execution a durable function never started gets. What a function may start is
+    // decided by its configuration; whether it EXISTS is not.
+    //
+    // Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+    // `lambda.get-durable-execution-under-a-non-durable-function-rejected`, where a read
+    // addressed by a handle whose function part names a function without a durable
+    // configuration is answered the not-found of the EXECUTION rather than of the function.
     if record
         .config_of(&version)
         .is_none_or(|config| config.durable_config.is_none())
     {
-        return Err(DurableExecutionFailure::FunctionAbsent(
-            DURABLE_FUNCTION_NOT_FOUND_MESSAGE.to_string(),
+        return Err(DurableExecutionFailure::ExecutionAbsent(
+            DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE.to_string(),
         ));
     }
     let held = record

@@ -253,12 +253,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is not this device's, and a pair at or before the step the last synchronisation
         // recorded re-presents codes that device has already been synchronised by — a pass
         // code is a one-time password. Either way nothing is written and the device stays the
-        // user's.
+        // user's. The span is counted from the emulator's own clock, the one every other
+        // time-dependent fact of this service is decided against.
         let synchronized_step = crate::state::virtual_mfa_device_resync_step(
             &device.base32_string_seed,
             &input.authentication_code1,
             &input.authentication_code2,
-            ::std::time::SystemTime::now(),
+            crate::state::clock_now_system(&*self.engine),
         )
         // Both codes of the pair are consumed, so what the device is synchronised through is
         // the step the SECOND one was emitted in.

@@ -208,6 +208,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined — the idempotency replay below included —
+        // rather than reported as a malformed request or as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateNotebookErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `type` targets an enum SHAPE, whose member set the request walk does not check,
         // so the members the model declares are checked here rather than taken: a type no
         // notebook can be is bad input, and this operation models `ValidationException`
@@ -236,28 +259,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             metadata: stored_notebook_map(input.metadata.clone()),
             parameters: stored_notebook_map(input.parameters.clone()),
         };
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateNotebookErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup — the idempotency replay below
-        // included — rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateNotebookErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
 
         // The `@idempotencyToken`: a repeat of the SAME request answers with the notebook
         // the first one created, so a retry never leaves two behind; the same token

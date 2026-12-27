@@ -221,14 +221,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // A name carrying the prefix a registration must name its type with
-        // ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) is in the CUSTOM namespace: it
-        // names a record of this account's own registry and never a connector the service
-        // ships, none of whose names carries that prefix. The namespace decides WHERE the
-        // name is resolved, and so also which absence the refusal states: a record of this
-        // account that is not there, or no connector published under that name.
-        let custom = input
-            .connection_type
-            .starts_with(crate::state::CUSTOM_CONNECTION_TYPE_PREFIX);
+        // ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) is in the CUSTOM namespace
+        // ([`crate::state::is_custom_connection_type`]): it names a record of this account's
+        // own registry and never a connector the service ships, none of whose names carries
+        // that prefix. The namespace decides WHERE the name is resolved, and so also which
+        // absence the refusal states: a record of this account that is not there, or no
+        // connector published under that name.
+        let custom = crate::state::is_custom_connection_type(&input.connection_type);
         let details = if custom {
             state
                 .lock()

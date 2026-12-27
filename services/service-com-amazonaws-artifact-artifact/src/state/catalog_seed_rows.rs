@@ -13,14 +13,20 @@
 //!
 //! These are the two halves of that rule asserted where the inventory is BUILT, over every
 //! class of it at once — the compliance programmes, the per-product accessibility-conformance
-//! reports and the rows whose record fixes the click-through acceptance — rather than over the
+//! reports, the rows whose record fixes the click-through acceptance and the rows composed
+//! from a recorded key alone — rather than over the
 //! few entries one suite spells out. The wire side of the same rule, end to end over HTTP,
 //! lives in this crate's `tests/all/` suites.
 
 use super::*;
 
-/// Every seeded row of every class, in the order [`super::seed_catalog`] chains them.
-fn seeded() -> Vec<&'static SeedReport> {
+/// Every seeded row of every class that spells its members out, in the order
+/// [`super::seed_catalog`] chains them.
+///
+/// [`keyed_reports::KEYED`] is not among them: its rows are composed from the recorded key
+/// rather than written out, so what they carry is asserted in that module and what the
+/// catalog HOLDS of them is asserted below alongside these.
+fn seeded() -> Vec<&'static SeedReport<'static>> {
     SEED.iter()
         .chain(accessibility_reports::ACCESSIBILITY_SEED.iter())
         .chain(nda_reports::NDA_SEED.iter())
@@ -59,22 +65,61 @@ fn the_catalog_holds_every_published_report_the_classes_seed() {
             row.id
         );
     }
+    for key in keyed_reports::KEYED {
+        assert!(
+            ids.insert(key.id),
+            "case {:?}: a published report is seeded once, so a key seeded as a whole row of \
+             its own may not also be spelled out by a class file",
+            key.id
+        );
+    }
     assert_eq!(
         catalog.len(),
-        rows.len(),
+        ids.len(),
         "the catalog holds one entry per seeded published report, expected {} entries, got {} \
          ({:?})",
-        rows.len(),
+        ids.len(),
         catalog.len(),
         catalog.keys().collect::<Vec<_>>()
     );
-    for row in &rows {
+    for id in &ids {
         assert!(
-            catalog.contains_key(row.id),
-            "case {:?}: the report is seeded by a class file, so the catalog must hold it, got \
-             {:?}",
-            row.id,
+            catalog.contains_key(*id),
+            "case {id:?}: the report is seeded by a class file, so the catalog must hold it, \
+             got {:?}",
             catalog.keys().collect::<Vec<_>>()
+        );
+    }
+}
+
+/// RULE, for the class composed from the recorded key alone: the catalog holds one entry per
+/// key, under that key's own `ReportId`, holding every version from the first to the one the
+/// key names — so the ARN the enumeration reports for it is the ARN the record keys.
+#[test]
+fn every_recorded_key_is_held_at_the_versions_its_key_names() {
+    let catalog = seed_catalog();
+
+    for key in keyed_reports::KEYED {
+        let case = key.id;
+        let report = catalog
+            .get(key.id)
+            .unwrap_or_else(|| panic!("case {case:?}: the catalog must hold this keyed report"));
+        let published: Vec<i64> = report.versions.keys().copied().collect();
+        let expected: Vec<i64> = (1..=i64::from(key.published_versions)).collect();
+        assert_eq!(
+            published, expected,
+            "case {case:?}: the key reports {} published versions, got {published:?}",
+            key.published_versions
+        );
+        assert_eq!(
+            report.id, key.id,
+            "case {case:?}: the entry is keyed by its own ReportId, got {:?}",
+            report.id
+        );
+        assert_eq!(
+            report.visibility, VISIBILITY_PUBLIC,
+            "case {case:?}: every report of this catalog is visible to every account, got {:?}",
+            report.visibility
         );
     }
 }

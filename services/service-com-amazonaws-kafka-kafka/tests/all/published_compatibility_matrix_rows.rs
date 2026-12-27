@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 
 use crate::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The whole message this service answers a reference it resolves no resource for
@@ -388,6 +388,9 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
         "case \"deleted\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what an absent cluster answers.
+    poll_until_deleted(&emulator, &deleted, "deleted").await;
 
     // Every way this endpoint holds no cluster under a well-formed cluster ARN, as
     // `(case, ARN, the endpoint's region)`.

@@ -318,11 +318,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The name must be unique among the snapshots in your account and Region. You can't
         // reuse the name of an existing snapshot, including a snapshot in the FAILED status,
         // until you delete that snapshot" (`CreateSnapshotRequest$SnapshotName`): the name is
-        // the key of the account-wide store, so a name already in it is a resource in use.
+        // the key of the account-wide store, so a name already in it is a resource in use,
+        // refused in the sentence THIS surface words that collision with — the name and the
+        // account unquoted, closing with the remedy the member states
+        // ([`crate::state::created_snapshot_name_in_use_message`]).
         if store.snapshots_v2.contains_key(&snapshot_name) {
             return Err(CreateSnapshotErrorModeled::ResourceInUseException(
                 ResourceInUseException {
-                    message: Some(crate::state::existing_enhanced_snapshot_message(
+                    message: Some(crate::state::created_snapshot_name_in_use_message(
                         &snapshot_name,
                     )),
                 },

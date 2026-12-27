@@ -230,18 +230,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let Some(record) = self.service_deployments.get_mut(arn) else {
             return false;
         };
+        let deployment_id = record.deployment_id.clone();
+        let status = if invokes {
+            LIFECYCLE_HOOK_IN_PROGRESS
+        } else {
+            LIFECYCLE_HOOK_AWAITING_ACTION
+        };
+        let stage = stop.stage.clone();
+        let hook_type = stop.target_type.clone();
         record.lifecycle_hooks.push(LifecycleHookRecord {
-            hook_id,
+            hook_id: hook_id.clone(),
             stage: stop.stage,
             target_type: stop.target_type,
             target_arn,
             hook_details: stop.hook_details,
-            status: if invokes {
-                LIFECYCLE_HOOK_IN_PROGRESS
-            } else {
-                LIFECYCLE_HOOK_AWAITING_ACTION
-            }
-            .to_string(),
+            status: status.to_string(),
             // "The number of minutes Amazon ECS waits for the lifecycle hook to complete
             // before taking the timeout action", counted from the instant the rollout reached
             // the stage.
@@ -253,6 +256,26 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // a `PAUSE` hook invokes nothing.
             invoke_due_at: invokes.then_some(now),
         });
+        // The hook has MOVED into the status it was reached in, which the bus carries like
+        // every other move of the rollout ([`super::deployment_events`]): a `PAUSE` hook is now
+        // waiting for an action, and nothing else tells a client watching the bus WHICH hook
+        // it has to act on.
+        let reason = if invokes {
+            hook_running_reason(&deployment_id, reported_lifecycle_stage(&stage))
+        } else {
+            hook_awaiting_action_reason(&deployment_id, reported_lifecycle_stage(&stage))
+        };
+        self.record_lifecycle_hook_event(
+            arn,
+            LifecycleHookMove {
+                hook_id: &hook_id,
+                hook_type: &hook_type,
+                stage: &stage,
+                status,
+                reason: &reason,
+            },
+            now,
+        );
         true
     }
 
@@ -347,18 +370,27 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             hook.status = status.to_string();
             hook.invoke_due_at = None;
         }
+        // The status the function reported is the hook's own move, which the bus carries.
+        let reported = hook_reported_status_reason(status, &run.stage);
+        self.record_lifecycle_hook_event(
+            arn,
+            LifecycleHookMove {
+                hook_id: &run.hook_id,
+                hook_type: LIFECYCLE_HOOK_TARGET_LAMBDA,
+                stage: &run.stage,
+                status,
+                reason: &reported,
+            },
+            now,
+        );
         if answer == &LifecycleHookAnswer::Failed {
             // A hook the function failed fails the rollout: it is rolled back to the previous
             // service revision, the same end the timeout action rolls one back to. A rollback
             // the service has no earlier revision for cannot be carried out, and nobody is
             // left to refuse it to: the rollout ends there.
+            let reason = hook_failure_rollback_reason(&run.stage);
             let refused = self
-                .resume_service_deployment(
-                    arn,
-                    LIFECYCLE_HOOK_ACTION_ROLLBACK,
-                    now,
-                    &hook_failure_rollback_reason(&run.stage),
-                )
+                .resume_service_deployment(arn, LIFECYCLE_HOOK_ACTION_ROLLBACK, now, &reason)
                 .is_err();
             if refused {
                 if let Some(record) = self.service_deployments.get_mut(arn) {
@@ -553,6 +585,16 @@ fn hook_failure_rollback_reason(stage: &str) -> String {
     format!(
         "The {LIFECYCLE_HOOK_TARGET_LAMBDA} lifecycle hook at the {stage} stage of this \
          service deployment reported {LIFECYCLE_HOOK_FAILED}."
+    )
+}
+
+/// The `reason` of the hook event published for the status a hook's FUNCTION reported: the
+/// kind of hook, the stage it ran at and the status itself, invented no more than the rollback
+/// reason beside it is.
+fn hook_reported_status_reason(status: &str, stage: &str) -> String {
+    format!(
+        "The {LIFECYCLE_HOOK_TARGET_LAMBDA} lifecycle hook at the {stage} stage of this \
+         service deployment reported {status}."
     )
 }
 

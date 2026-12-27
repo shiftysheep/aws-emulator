@@ -539,6 +539,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let lease = match store.transaction_locks.acquire(&region, &addressed, now) {
             Ok(lease) => lease,
             Err(conflicted) => {
+                // Each action the hold turned down is COUNTED against the table it addressed:
+                // one item-level request rejected for transaction contention, in that table's
+                // own series for them ([`crate::state::record_transaction_conflict`]). The
+                // cancellation itself still reports no capacity, because nothing was read,
+                // applied or metered.
+                for at in &conflicted {
+                    if let Some((table, _)) = addressed.get(*at) {
+                        crate::state::record_transaction_conflict(&mut store, &region, table, now);
+                    }
+                }
                 let codes: Vec<&str> = (0..addressed.len())
                     .map(|at| {
                         if conflicted.contains(&at) {

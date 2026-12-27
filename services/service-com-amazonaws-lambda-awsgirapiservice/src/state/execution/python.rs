@@ -29,11 +29,12 @@
 //! * a THREAD a handler starts runs on the invocation's own thread, inside a slice of the
 //!   invocation's own budget ([`super::guest_thread`]), so no thread of this process runs
 //!   guest code outside the bounds below;
-//! * `socket` is one of those: no socket EXTENSION is registered — `_socket` and `_ssl` stay
-//!   off the allow-list above, so the standard library's own `socket` has nothing to be built
-//!   on and no guest code holds a host socket or a host descriptor. What this runtime supplies
+//! * `socket` is one of those: no socket EXTENSION is registered — `_socket` and the engine
+//!   pool's own `_ssl` stay off the allow-list above, so no guest code holds a host socket or
+//!   a host descriptor. What this runtime supplies
 //!   on the import path instead ([`super::guest_http`], with the sockets of
-//!   [`super::xray_daemon`] and the connections of [`super::guest_socket`]) reaches THIS
+//!   [`super::xray_daemon`], the connections of [`super::guest_socket`] and the TLS layer and
+//!   its own extension module of [`super::guest_tls`]) reaches THIS
 //!   emulator and nothing else: a datagram's one destination is the in-process X-Ray daemon,
 //!   whose datagrams travel over the SAME bounded AWS SDK seam below, and a stream socket's
 //!   one destination is an address this emulator itself opened a resource's data-plane
@@ -495,7 +496,12 @@ impl MountedFiles {
 /// (`_bz2`, `_lzma`) are supplied that same way ([`super::guest_compression`]): compressing
 /// bytes reaches nothing outside this process, so the engines are this crate's own libraries
 /// and the modules `bz2` and `lzma` import are supplied on the import path rather than
-/// registered as extensions of the engine's pool. The FOREIGN-FUNCTION interface is supplied
+/// registered as extensions of the engine's pool. The extension the TLS layer is written over
+/// (`_ssl`) is supplied the same way again ([`super::guest_tls`]): a session this runtime
+/// negotiates is negotiated by the TLS library this process is built with, so a program that
+/// imports that name — which is how it asks whether the interpreter under it speaks TLS at all
+/// — imports the layer's own objects, and no extension holding a host socket or a host
+/// certificate store is registered either way. The FOREIGN-FUNCTION interface is supplied
 /// the same way again ([`super::guest_c_library`]): `ctypes` is a binding onto the C library of
 /// the execution environment, and this environment's own C library is served in this process
 /// over an address space held there — so the module imports and calls, and no host library is
@@ -3495,6 +3501,35 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             Ok(vm.ctx.new_str(journal.invoked(&execution_arn)).into())
         },
     );
+    // THE NAME THE CHILD OF ONE CHAINED INVOCATION OF THIS RUN WILL BE REGISTERED UNDER: a
+    // chained invocation of a durable function is one execution of that function, and the
+    // model names that execution on the operation's own start event, so the name the
+    // invocation is about to start its child under is reserved here and the registration itself
+    // names the child on this execution's event
+    // ([`DurableStepJournal::chained_child`]). Nothing is dispatched and no service answers, so
+    // this spends neither the call count nor the deadline; the bound on the document is the one
+    // a checkpoint carries, held where no guest code can reach it.
+    let chaining = Arc::clone(session);
+    set_function(
+        vm,
+        &module,
+        "durable_chained_child",
+        move |args: FuncArgs, vm: &VirtualMachine| {
+            let document: String = args.bind(vm)?;
+            if document.len() > super::super::durable_steps::MAX_CHECKPOINT_BYTES {
+                return Err(vm.new_runtime_error(format!(
+                    "a durable execution's checkpoint may carry at most {} bytes",
+                    super::super::durable_steps::MAX_CHECKPOINT_BYTES
+                )));
+            }
+            let Some(journal) = chaining.durable() else {
+                // An invocation that is no durable execution's run took no chained invocation
+                // of one either, so it has no operation to name a child on.
+                return Ok(vm.ctx.new_str(String::from("{}")).into());
+            };
+            Ok(vm.ctx.new_str(journal.chained_child(&document)).into())
+        },
+    );
     // ONE CALLBACK of that same durable execution: the wait the handler takes for something
     // OUTSIDE the execution to finish ([`super::super::durable_callbacks`]). The run MINTS the
     // callback through here — which is what appends the `CallbackStarted` event the id travels
@@ -3834,6 +3869,7 @@ const HOST_MODULE_FUNCTIONS: &[&str] = &[
     "durable",
     "durable_callback",
     "durable_invoked",
+    "durable_chained_child",
     "ephemeral",
     "files",
     "library_source",

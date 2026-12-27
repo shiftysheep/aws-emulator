@@ -858,6 +858,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 Some(&resolved),
                                 &call,
                                 &performed.answer,
+                                &performed.stated,
                             )
                             .map(|mapped| {
                                 let leg = PerformedLeg::of(

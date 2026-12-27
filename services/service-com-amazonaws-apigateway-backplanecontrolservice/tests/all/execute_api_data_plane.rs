@@ -1316,10 +1316,9 @@ async fn the_deployed_methods_authorization_decides_which_requests_are_served() 
     put_integration(&gateway, &api, &custom, "GET", json!({ "type": "MOCK" })).await;
 
     // A method whose authorization type no authorizer of this api can serve: the stage
-    // cannot authorize the call, which is the configuration-error class. The type is one
-    // no `Method$authorizationType` value names — the way such a method is now reachable
-    // at all, since a `CUSTOM` method naming no authorizer is refused when it is put
-    // (`PutMethod` requires an authorizer the api holds).
+    // cannot authorize the call, which is the configuration-error class. The type is one no
+    // `Method$authorizationType` value names, which `PutMethod` refuses, so the record is
+    // written into the store directly — the only way such a method exists at all.
     let unauthorized = create_resource(&gateway, &api, &root, "no-authorizer").await;
     let unauthorized = string_member(&unauthorized, "id", "no-authorizer");
     put_method(
@@ -1327,9 +1326,16 @@ async fn the_deployed_methods_authorization_decides_which_requests_are_served() 
         &api,
         &unauthorized,
         "GET",
-        json!({ "authorizationType": "SOMETHING_ELSE" }),
+        json!({ "authorizationType": "NONE" }),
     )
     .await;
+    crate::rest_api_lifecycle::store_authorization_type(
+        &gateway,
+        &api,
+        &unauthorized,
+        "GET",
+        "SOMETHING_ELSE",
+    );
     put_integration(&gateway, &api, &unauthorized, "GET", json!({ "type": "MOCK" })).await;
 
     let keyed = create_resource(&gateway, &api, &root, "keyed").await;

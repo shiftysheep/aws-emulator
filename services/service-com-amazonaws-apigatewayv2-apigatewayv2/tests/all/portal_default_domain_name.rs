@@ -9,10 +9,12 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the ONE
-//! > address a consumer of the portal is handed: the consumer builds `https://{value}/` from
-//! > it and fetches the site there — so this emulator publishes the address it ANSWERS that
-//! > portal's site at, the `host:port` of the listener it opened for the portal, and no name
-//! > of its own invention, which nothing here resolves. It is settled once, by the create, so
+//! > domain a consumer of the portal is handed: the consumer resolves it, builds
+//! > `https://{value}/` from
+//! > it and fetches the site there — so this emulator publishes the NAME it generated for that
+//! > portal, in a zone that resolves to the interface this process is reached on, and never the
+//! > `<address>:<port>` of the listener it opened for the portal, which is no domain name at
+//! > all. It is settled once, by the create, so
 //! > every operation that reports the portal
 //! > reports that one value; and this emulator ANSWERS for it, so a request addressed there is
 //! > refused while the portal has nothing live and is answered the portal's page once a
@@ -83,10 +85,10 @@ fn published_name(case: &str, body: &Value) -> String {
     name
 }
 
-/// RULE: the member is the address this emulator answers THIS portal's site at, every
+/// RULE: the member is the NAME this emulator answers THIS portal's site for, every
 /// operation that reports the portal reports that one value, and no two portals share it.
 #[tokio::test]
-async fn every_portal_reports_the_one_address_announced_for_it() {
+async fn every_portal_reports_the_one_domain_announced_for_it() {
     let emulator = emulator();
     let mut seen: Vec<(String, String)> = Vec::new();
 
@@ -197,11 +199,11 @@ async fn every_portal_reports_the_one_address_announced_for_it() {
     );
 }
 
-/// RULE's other half: the published address is one this emulator ANSWERS for — the portal's
+/// RULE's other half: the published domain is one this emulator ANSWERS for — the portal's
 /// site is refused there while nothing is published and served there once a publish has
 /// settled.
 #[tokio::test]
-async fn the_published_address_is_one_this_emulator_answers_for() {
+async fn the_published_domain_is_one_this_emulator_answers_for() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();

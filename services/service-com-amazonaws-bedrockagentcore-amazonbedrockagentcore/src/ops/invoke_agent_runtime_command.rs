@@ -135,6 +135,10 @@ pub enum InvokeAgentRuntimeCommandErrorModeled {
 /// `smithy_query(query="shape", shape="InvokeAgentRuntimeCommandStreamOutput")`).
 const EVENT_CHUNK: &str = "chunk";
 
+/// The member of that same union an invocation whose stream was already opened is REFUSED on,
+/// from the same reading of the shape: a fault of the runtime, delivered in band.
+const EVENT_RUNTIME_CLIENT_ERROR: &str = "runtimeClientError";
+
 /// How many commands this service performs at once.
 ///
 /// An EMULATOR bound: each one runs a shell in this process, so the number of them bounds
@@ -469,6 +473,21 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
             }
         }
 
+        // A command whose output is past what one answer may carry is not answered with that
+        // output: the invocation itself was served and its stream opened, so what the runtime
+        // could not deliver is reported IN BAND — the modelled `runtimeClientError` member of
+        // the output union, framed as the exception it is — rather than as a top-level error
+        // the caller is no longer reading for. The command itself RAN, so the session keeps the
+        // tree it left (above) and a later command of that session reads it.
+        if run.past_the_response_cap() {
+            return self.refused_on_the_stream(
+                protocol,
+                &input,
+                &session_id,
+                &crate::state::response_past_the_cap_message(run.response_bytes()),
+            );
+        }
+
         // The time the command's own program asked to take, honoured by answering no sooner
         // than that: the caller observes the span its command waited for. Nothing is held while
         // this call waits — no state guard, no run slot and no thread — and the span itself is
@@ -554,6 +573,64 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
                 content_type: EVENT_STREAM_CONTENT_TYPE.to_string(),
                 // The invocation was served; how the COMMAND itself ended travels in the
                 // `contentStop` event, as its status and its exit code.
+                status_code: Some(200),
+            },
+            &InvokeAgentRuntimeCommandHeaders::SCHEMA,
+            frames,
+        )
+        .map_err(|error| internal(format!("the response could not be serialized: {error}")))
+    }
+
+    /// The response an invocation whose STREAM was already opened is refused with: the stream
+    /// opens as every served one does, and then carries the modelled `runtimeClientError`
+    /// member of the output union framed as an EXCEPTION (`:message-type: exception`), so a
+    /// client's decoder raises it rather than reading it as a chunk — and no `contentStop`
+    /// follows, because the command's output is what could not be delivered.
+    fn refused_on_the_stream(
+        &self,
+        protocol: &dyn ServerHttpProtocol,
+        input: &InvokeAgentRuntimeCommandInput,
+        session_id: &str,
+        message: &str,
+    ) -> Result<Response, InvokeAgentRuntimeCommandErrorModeled> {
+        let opened = ResponseChunk {
+            content_start: Some(ContentStartEvent {}),
+            ..ResponseChunk::default()
+        };
+        let mut frames: Vec<u8> =
+            frame_event(protocol, EVENT_CHUNK, false, &opened, &ResponseChunk::SCHEMA).map_err(
+                |error| internal(format!("a command event could not be framed: {error}")),
+            )?;
+        let refusal = RuntimeClientError {
+            message: Some(message.to_string()),
+        };
+        frames.extend(
+            frame_event(
+                protocol,
+                EVENT_RUNTIME_CLIENT_ERROR,
+                true,
+                &refusal,
+                &SCHEMA_RUNTIME_CLIENT_ERROR,
+            )
+            .map_err(|error| {
+                internal(format!(
+                    "the {EVENT_RUNTIME_CLIENT_ERROR} event could not be framed: {error}"
+                ))
+            })?,
+        );
+
+        event_stream_response(
+            protocol,
+            "InvokeAgentRuntimeCommand",
+            &InvokeAgentRuntimeCommandHeaders {
+                runtime_session_id: Some(session_id.to_string()),
+                trace_id: input.trace_id.clone(),
+                trace_parent: input.trace_parent.clone(),
+                trace_state: input.trace_state.clone(),
+                baggage: input.baggage.clone(),
+                content_type: EVENT_STREAM_CONTENT_TYPE.to_string(),
+                // The invocation was served; what the runtime could not do travels on the
+                // stream it opened.
                 status_code: Some(200),
             },
             &InvokeAgentRuntimeCommandHeaders::SCHEMA,

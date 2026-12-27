@@ -57,8 +57,10 @@
 //!   ([`crate::state::unusable_config_rule`], [`crate::state::unusable_rule_evaluator`],
 //!   [`crate::state::unusable_remediation`]), a declared rule whose name is past the
 //!   published bound on a Config rule's name
-//!   ([`crate::state::unnameable_conformance_pack_rule`]), or more Config rules than this
-//!   Region's quota has room for.
+//!   ([`crate::state::unnameable_conformance_pack_rule`]), an Amazon S3 location the pack's
+//!   own template could not be stored at
+//!   ([`crate::state::unusable_conformance_pack_delivery_location`]), or more Config rules
+//!   than this Region's quota has room for.
 //!
 //! A template Config has to FETCH to read — `TemplateS3Uri`, whose body is an Amazon S3
 //! object, and `TemplateSSMDocumentDetails`, whose body is a Systems Manager document —
@@ -1503,6 +1505,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 deployment_failure =
                     Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
                 break;
+            }
+        }
+
+        // Beside the resources the TEMPLATE declares, the deployment stores the template
+        // itself where the request asked for it to be stored — "the name of the Amazon S3
+        // bucket where Config stores conformance pack templates"
+        // (`PutConformancePackRequest$DeliveryS3Bucket`) — so a location the template cannot
+        // be stored at is a resource of this deployment's that cannot be created, judged by
+        // the service that owns it exactly as a declared rule's evaluator and a remediation
+        // action's target are ([`crate::state::unusable_conformance_pack_delivery_location`]).
+        // A deployment naming one creates NOTHING and the pack settles in the modelled
+        // `CREATE_FAILED` carrying this reason.
+        if deployment_failure.is_none() {
+            if let Some(detail) = crate::state::unusable_conformance_pack_delivery_location(
+                ctx.callback(),
+                &region,
+                input.delivery_s3_bucket.as_deref(),
+            )
+            .await
+            {
+                deployment_failure =
+                    Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
             }
         }
 

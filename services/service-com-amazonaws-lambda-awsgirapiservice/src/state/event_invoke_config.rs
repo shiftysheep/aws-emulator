@@ -29,7 +29,9 @@ use crate::ops::types::{
     DestinationConfig, GetFunctionEventInvokeConfigOutput, OnFailure, OnSuccess,
 };
 
-use super::event_source_authorization::{function_role_refusal_message, iam_state, withholds_call};
+use super::event_source_authorization::{
+    function_role_refusal_message, iam_state, withholds_call_on_any_form,
+};
 
 /// How a read of an asynchronous-invocation configuration no qualifier holds is refused:
 /// the resource is the configuration rather than the function, so the sentence names the
@@ -553,10 +555,21 @@ struct DestinationWrite {
     /// The IAM action namespace that call is named in, which is the destination service's
     /// own.
     namespace: &'static str,
-    /// The call Lambda makes ON the named destination to deliver the record there.
-    action: &'static str,
+    /// Every call Lambda makes to deliver the record to the named destination, in the
+    /// order it makes them. A kind whose delivery is one call has one entry; a kind
+    /// whose delivery takes several takes all of them, so a role holding only some of
+    /// them still reaches no record there.
+    actions: &'static [&'static str],
     /// How the refusal names the service that call is made to.
     service: &'static str,
+    /// Whether a refusal of one of these calls names the SERVICE it would have been made to
+    /// rather than the destination's own ARN.
+    ///
+    /// Recorded behaviour, per kind: an asynchronous-invocation destination of the kinds whose
+    /// delivery is one call on the destination itself is refused naming that destination's ARN,
+    /// while an Amazon S3 bucket's is refused naming the service — the spelling the refusals
+    /// about an event SOURCE use throughout ([`function_role_refusal_message`]).
+    refusal_names_service: bool,
 }
 
 /// What a write to each KIND of destination takes.
@@ -568,37 +581,64 @@ struct DestinationWrite {
 /// write is a plain resource-level call on the destination the request named, with the IAM
 /// action being the destination service's action namespace and the name of that call.
 ///
-/// An Amazon S3 BUCKET is deliberately not here: Lambda writes the record as an object
-/// INSIDE the bucket, and `s3:PutObject` is grantable only on object ARNs, so holding a
-/// role to that call on the bucket ARN the request names would refuse a correctly scoped
-/// least-privilege policy. A destination kind with no entry is evidence of nothing and
-/// refuses no configuration; it is left to the change that implements delivery to one.
+/// An Amazon S3 BUCKET takes TWO calls rather than one: Lambda addresses the bucket and then
+/// writes the record as an object inside it, so delivery there is `s3:ListBucket` and
+/// `s3:PutObject` together — which is why the row carries a list of calls rather than one
+/// call, in the order Lambda makes them. A role holding only one of them reaches no record
+/// there, so it is refused on the first of them it is missing. Each call is decided against
+/// both ARN forms that name what it is made on ([`destination_forms`]), so a bucket policy
+/// written at object scope and one written at bucket scope are read alike.
+///
+/// A destination kind with no entry is evidence of nothing and refuses no configuration;
+/// it is left to the change that implements delivery to one.
 const DESTINATION_WRITES: &[DestinationWrite] = &[
     DestinationWrite {
         vendor: "sqs",
         namespace: "sqs",
-        action: "SendMessage",
+        actions: &["SendMessage"],
         service: "SQS",
+        refusal_names_service: false,
     },
     DestinationWrite {
         vendor: "sns",
         namespace: "sns",
-        action: "Publish",
+        actions: &["Publish"],
         service: "SNS",
+        refusal_names_service: false,
     },
     DestinationWrite {
         vendor: "events",
         namespace: "events",
-        action: "PutEvents",
+        actions: &["PutEvents"],
         service: "EventBridge",
+        refusal_names_service: false,
     },
     DestinationWrite {
         vendor: "lambda",
         namespace: "lambda",
-        action: "InvokeFunction",
+        actions: &["InvokeFunction"],
         service: "Lambda",
+        refusal_names_service: false,
+    },
+    DestinationWrite {
+        vendor: "s3",
+        namespace: "s3",
+        actions: &["ListBucket", "PutObject"],
+        service: "S3",
+        refusal_names_service: true,
     },
 ];
+
+/// The ARN forms that name what a delivery call is made ON: the destination itself, and
+/// the space of objects inside it for a destination records are written INTO.
+///
+/// A policy is written with whichever form its author reached for — a least-privilege
+/// grant of `s3:PutObject` names the object space (`<bucket-arn>/*`) while a grant of
+/// `s3:ListBucket` names the bucket — so a call is withheld only while NO form of it is
+/// permitted ([`withholds_call_on_any_form`]).
+fn destination_forms(destination: &str) -> [String; 2] {
+    [destination.to_string(), format!("{destination}/*")]
+}
 
 /// What writing to the destination `destination` takes, or `None` for a destination kind
 /// this module states no write for (see [`DESTINATION_WRITES`]).
@@ -622,13 +662,16 @@ fn write_of(destination: &str) -> Option<&'static DestinationWrite> {
 /// no IAM store, a role ARN that store holds no role for, and a role carrying a grant this
 /// emulator cannot read all refuse nothing.
 ///
-/// The sentence names the DESTINATION the request asked for, by the ARN the request carried:
-/// "The function execution role does not have permissions to call SendMessage on
-/// arn:aws:sqs:…". Only the call and the destination vary with the request; the rest is fixed
-/// text ([`function_role_refusal_message`]). A configuration may name a destination in each
-/// of its two slots, and an operator reads this sentence to learn WHICH of them was refused,
-/// so the value that identifies it — its ARN — is what the sentence carries rather than the
-/// name of the service it belongs to.
+/// The sentence names WHAT the withheld call would have been made on ([`refused_on`]): the
+/// DESTINATION the request asked for, by the ARN the request carried — "The function
+/// execution role does not have permissions to call SendMessage on arn:aws:sqs:…" — for the
+/// kinds whose delivery is one call on that destination, and the SERVICE that call is made to
+/// for a kind whose refusal is recorded naming the service instead. Only the call and that
+/// subject vary with the request; the rest is fixed text
+/// ([`function_role_refusal_message`]). A configuration may name a destination in each of its
+/// two slots, and an operator reads this sentence to learn WHICH of them was refused, which is
+/// why the value that identifies it — its ARN — is what the sentence carries wherever it is
+/// recorded carrying one.
 ///
 /// A READ of both stores: it decides, and changes nothing.
 #[must_use]
@@ -640,9 +683,21 @@ pub fn unwritable_destination<Eng: Send + Sync + 'static>(
     let iam = iam_state(engine)?;
     let held = iam.lock();
     destinations.iter().find_map(|destination| {
-        withheld_destination_write(&held, role_arn, destination)
-            .map(|(action, _service)| function_role_refusal_message(action, destination))
+        withheld_destination_write(&held, role_arn, destination).map(|(action, service)| {
+            function_role_refusal_message(action, refused_on(destination, service))
+        })
     })
+}
+
+/// What a refusal NAMES as the thing the withheld call would have been made on: the
+/// destination's own ARN, as the request carried it, or the SERVICE that call is made to for
+/// a kind whose refusal names the service instead
+/// ([`DestinationWrite::refusal_names_service`]).
+fn refused_on<'d>(destination: &'d str, service: &'static str) -> &'d str {
+    match write_of(destination).is_some_and(|entry| entry.refusal_names_service) {
+        true => service,
+        false => destination,
+    }
 }
 
 /// The write that delivers a record to `destination` which the policies in force on `role_arn`
@@ -666,10 +721,13 @@ pub(crate) fn withheld_destination_write(
     destination: &str,
 ) -> Option<(&'static str, &'static str)> {
     let entry = write_of(destination)?;
-    let action = format!("{}:{}", entry.namespace, entry.action);
-    withholds_call(iam, role_arn, &action, destination)
-        .filter(|withheld| *withheld)
-        .map(|_| (entry.action, entry.service))
+    let forms = destination_forms(destination);
+    entry.actions.iter().find_map(|call| {
+        let action = format!("{}:{call}", entry.namespace);
+        withholds_call_on_any_form(iam, role_arn, &action, &forms)
+            .filter(|withheld| *withheld)
+            .map(|_| (*call, entry.service))
+    })
 }
 
 #[cfg(test)]
@@ -863,9 +921,10 @@ mod tests {
     }
 
     /// Each entry is read under the vendor field of the ARNs it is about, and no two
-    /// entries claim the same vendor: one kind of destination takes one write.
+    /// entries claim the same vendor: one kind of destination has one row, however many
+    /// calls delivery to it takes.
     #[test]
-    fn each_kind_of_destination_states_one_write() {
+    fn each_kind_of_destination_states_its_own_writes() {
         for entry in DESTINATION_WRITES {
             let same = DESTINATION_WRITES
                 .iter()
@@ -877,45 +936,57 @@ mod tests {
                 entry.vendor
             );
             assert!(
-                !entry.action.is_empty() && !entry.service.is_empty(),
+                !entry.actions.is_empty()
+                    && entry.actions.iter().all(|call| !call.is_empty())
+                    && !entry.service.is_empty(),
                 "case {:?}: an entry naming no call refuses nothing legibly",
                 entry.vendor
             );
         }
     }
 
-    /// A destination the catalog states a write for is decided on that write; one it
-    /// states none for is evidence of nothing.
+    /// A destination the catalog states writes for is decided on exactly those writes, in
+    /// the order it states them; one it states none for is evidence of nothing.
     #[test]
-    fn the_write_a_destination_takes_is_the_one_its_service_names() {
-        // (the destination, the IAM action its write is named by)
-        let rows: [(&str, Option<&str>); 5] = [
+    fn the_writes_a_destination_takes_are_the_ones_its_service_names() {
+        // (the destination, the IAM actions its delivery is named by)
+        let rows: [(&str, Option<Vec<&str>>); 6] = [
             (
                 "arn:aws:sqs:us-east-1:000000000000:records",
-                Some("sqs:SendMessage"),
+                Some(vec!["sqs:SendMessage"]),
             ),
             (
                 "arn:aws:sns:us-east-1:000000000000:records",
-                Some("sns:Publish"),
+                Some(vec!["sns:Publish"]),
             ),
             (
                 "arn:aws:events:us-east-1:000000000000:event-bus/records",
-                Some("events:PutEvents"),
+                Some(vec!["events:PutEvents"]),
             ),
             (
                 "arn:aws:lambda:us-east-1:000000000000:function:records",
-                Some("lambda:InvokeFunction"),
+                Some(vec!["lambda:InvokeFunction"]),
             ),
-            // A bucket's write is an object-level call, so no write is stated for it.
-            ("arn:aws:s3:::records", None),
+            // A bucket takes the bucket read and the object write together, in that order.
+            (
+                "arn:aws:s3:::records",
+                Some(vec!["s3:ListBucket", "s3:PutObject"]),
+            ),
+            // A resource of a service no record is delivered to states no write at all.
+            ("arn:aws:kinesis:us-east-1:000000000000:stream/records", None),
         ];
         for (destination, expected) in rows {
-            let stated = write_of(destination)
-                .map(|entry| format!("{}:{}", entry.namespace, entry.action));
+            let stated = write_of(destination).map(|entry| {
+                entry
+                    .actions
+                    .iter()
+                    .map(|call| format!("{}:{call}", entry.namespace))
+                    .collect::<Vec<String>>()
+            });
             assert_eq!(
-                stated.as_deref(),
-                expected,
-                "case {destination:?}: expected {expected:?}, got {stated:?}"
+                stated,
+                expected.map(|calls| calls.iter().map(ToString::to_string).collect()),
+                "case {destination:?}: unexpected writes {stated:?}"
             );
         }
     }

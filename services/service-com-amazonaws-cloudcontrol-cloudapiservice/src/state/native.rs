@@ -38,6 +38,9 @@ mod alarms;
 /// and whose identifiers that service mints.
 mod appconfig;
 mod buckets;
+/// `AWS::Glue::Database`, whose resources live in the AWS Glue Data Catalog's own store: the
+/// databases of one Region's catalog, which that service's own calls create, report and remove.
+mod catalog_databases;
 /// The `AWS::Kinesis::*` types, whose resources live in the Amazon Kinesis Data Streams
 /// service's store: the data stream itself and the consumers registered with it.
 mod data_streams;
@@ -253,6 +256,10 @@ pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
         appconfig::DEPLOYMENT_STRATEGY_DECLARED_PROPERTIES,
     ),
     (key_pairs::TYPE_NAME, key_pairs::DECLARED_PROPERTIES),
+    (
+        catalog_databases::TYPE_NAME,
+        catalog_databases::DECLARED_PROPERTIES,
+    ),
     (things::TYPE_NAME, things::DECLARED_PROPERTIES),
     (
         job_templates::TYPE_NAME,
@@ -799,6 +806,9 @@ impl NativeResources {
         if let Some(provider) = job_templates::JobTemplateProvider::for_engine(engine) {
             providers.push(Box::new(provider));
         }
+        if let Some(provider) = catalog_databases::DatabaseProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
         Self {
             providers,
             roles: RolePermissions::for_engine(engine),
@@ -932,6 +942,13 @@ pub type SchedulerState =
 /// `iot:DescribeJobTemplate` reports and `iot:CreateJob` can be created from.
 pub type IotState =
     ::service_com_amazonaws_iot_awsiotservice::ComAmazonawsIotAwsiotserviceState;
+
+/// The AWS Glue store the resources of the `AWS::Glue::Database` type live in — that service's
+/// OWN state struct, reached through the shared engine, so a Data Catalog database
+/// `glue:CreateDatabase` wrote is the database Cloud Control API resolves and patches, and one
+/// `glue:DeleteDatabase` removed is one it reports as not found.
+pub type GlueState =
+    ::service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState;
 
 /// The Amazon Kinesis Data Streams store the resources of the `AWS::Kinesis::*` types live in
 /// — that service's OWN state struct, reached through the shared engine, so a data stream

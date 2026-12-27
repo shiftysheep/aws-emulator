@@ -21,6 +21,8 @@ use ::aws_smithy_schema_server::constraints::{
     validate, ElementConstraintsTrait, EnumTrait, LengthTrait, PatternTrait, Violation,
     ViolationKind,
 };
+use ::service_common::validation::SubmittedEcho;
+use ::service_common::validation_message::quoting_the_whole_submitted_value;
 
 use crate::ops::types::{
     BlockAction, ChallengeAction, ChallengeConfig, CountAction, FieldToMatch, IPSet, LabelSummary,
@@ -52,6 +54,9 @@ mod catalog;
 /// How a member-constraint failure is STATED: the clause order and the form a
 /// `@pattern` is reported in.
 mod constraint_clauses;
+/// The ENVELOPE a member-constraint failure a HANDLER judges is answered in, and the
+/// value its clauses quote.
+mod constraint_envelopes;
 /// The `Description` an entity carries, and the form it has to take.
 mod description;
 /// The Amazon Bedrock Guardrails roles a web ACL's AI security rule groups call, and
@@ -103,6 +108,7 @@ pub use capacity::*;
 pub use captcha_integration::*;
 pub use catalog::*;
 pub use constraint_clauses::*;
+pub use constraint_envelopes::*;
 pub use description::*;
 pub use events::*;
 pub use guardrails_roles::*;
@@ -4642,278 +4648,3 @@ pub static M_VERSIONS_TO_PUBLISH: Schema = Schema::new_member(
     2,
 )
 .with_traits(&VERSION_KEY_TRAITS);
-
-/// `TokenDomain`'s constraints as the aggregated clause lists them — every
-/// constraint of the element shape, in one set, whichever of them an element
-/// failed.
-///
-/// Spelled out because the framework's `Violation::requirement` wording is not
-/// public: each sentence here is that function's own
-/// (`Member must have length less than or equal to …`,
-/// `Member must satisfy regular expression pattern: …`) and each bound is
-/// `TokenDomain`'s, declared once in [`TOKEN_DOMAIN_TRAITS`] above. The ORDER is
-/// the order WAF's request validator lists them: the length ceiling, the length
-/// floor, then the pattern.
-pub const TOKEN_DOMAIN_CONSTRAINTS: &[&str] = &[
-    "Member must have length less than or equal to 253",
-    "Member must have length greater than or equal to 1",
-    r"Member must satisfy regular expression pattern: ^[\w\.\-/]+$",
-];
-
-/// `VersionKeyString`'s constraints as the aggregated clause lists them.
-///
-/// The counterpart of [`TOKEN_DOMAIN_CONSTRAINTS`] for a MAP KEY: the same
-/// framework wording for each requirement, each bound `VersionKeyString`'s own
-/// (declared once in [`VERSION_KEY_TRAITS`] above), in the order WAF's request
-/// validator lists them — the length ceiling, the length floor, then the pattern.
-pub const VERSION_KEY_CONSTRAINTS: &[&str] = &[
-    "Member must have length less than or equal to 64",
-    "Member must have length greater than or equal to 1",
-    r"Member must satisfy regular expression pattern: ^[\w#:\.\-/]+$",
-];
-
-/// The root of the shadow input the walk is driven over. Its member list is empty
-/// on purpose: the walk visits what [`ConstrainedMembers`] WRITES, which is
-/// whichever members the calling operation handed over, and a root struct schema
-/// carries no member name so it contributes no path segment.
-static CONSTRAINED_INPUT_SCHEMA: Schema = Schema::new_struct(
-    ShapeId::from_static(
-        "com.amazonaws.wafv2#ConstrainedInput",
-        NAMESPACE,
-        "ConstrainedInput",
-    ),
-    ShapeType::Structure,
-    &[],
-);
-
-/// One value handed to the validating walk, written the way the codec writes that
-/// shape so the walk builds the same path and runs the same checks.
-pub enum ConstrainedValue<'a> {
-    /// A string leaf.
-    Text(&'a str),
-    /// A list of strings; the walk names each element `<member>.<n>.member`.
-    Texts(&'a [String]),
-}
-
-/// The members of ONE request whose constraints their operation handed over,
-/// written for [`::aws_smithy_schema_server::constraints::validate`].
-pub struct ConstrainedMembers<'a> {
-    members: &'a [(&'static Schema, ConstrainedValue<'a>)],
-}
-
-impl SerializableStruct for ConstrainedMembers<'_> {
-    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        for (schema, value) in self.members {
-            match value {
-                // A scalar list element is written against the COLLECTION member
-                // schema, which is what `vendor/smithy-macros` emits and what lets
-                // the walk tell the collection's element-count bound from the
-                // elements' own bounds (the latter travel in
-                // `ElementConstraintsTrait`).
-                ConstrainedValue::Text(text) => s.write_string(schema, text)?,
-                ConstrainedValue::Texts(texts) => s.write_list(schema, &|sl| {
-                    for text in texts.iter() {
-                        sl.write_string(schema, text)?;
-                    }
-                    Ok(())
-                })?,
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Run the framework's own constraint walk over the members an operation handed
-/// over, and report every violation it found.
-pub fn validate_members(members: &[(&'static Schema, ConstrainedValue<'_>)]) -> Vec<Violation> {
-    validate(&ConstrainedMembers { members }, &CONSTRAINED_INPUT_SCHEMA)
-}
-
-/// The envelope WAF's request validator answers for a collection of scalars,
-/// given the violations the framework walk found in it — or `None` when it found
-/// none.
-///
-/// WAF reports an ELEMENT that fails the element shape's own constraints against
-/// the COLLECTION member's path, with the value rendered as the whole list and
-/// every constraint of the element shape listed in one bracketed set: ONE clause
-/// for the member, however many elements failed and however many constraints each
-/// failed. A violation of the collection ITSELF — its element-count `@length` — is
-/// a different constraint about a different value, so it keeps the framework's own
-/// clause.
-///
-/// `member_path` is the collection member's path as the envelope names it (use
-/// [`member_path`]), `elements` is the list as the request sent it, and
-/// `element_constraints` is the element shape's constraint set (e.g.
-/// [`TOKEN_DOMAIN_CONSTRAINTS`]).
-pub fn collection_constraint_envelope(
-    member_path: &str,
-    elements: &[String],
-    element_constraints: &[&str],
-    violations: &[Violation],
-) -> Option<String> {
-    // The value every clause about this member echoes: the list, the way WAF
-    // renders one.
-    let rendered = format!("[{}]", echoed(&elements.join(", ")));
-    let element_prefix = format!("{member_path}.");
-    let mut clauses: Vec<String> = Vec::new();
-    let mut element_clause_emitted = false;
-    for violation in violations {
-        // The collection ITSELF (its element-count `@length`): the framework's own
-        // requirement wording, restated against the list as the value — the walk
-        // renders a count there (`3 items`), and WAF renders the list.
-        if violation.path == member_path {
-            clauses.push(
-                Violation {
-                    path: violation.path.clone(),
-                    kind: violation.kind.clone(),
-                    value: Some(rendered.clone()),
-                    sensitive: violation.sensitive,
-                }
-                .message(),
-            );
-            continue;
-        }
-        if !violation.path.starts_with(&element_prefix) {
-            clauses.push(violation.message());
-            continue;
-        }
-        // Every element failure of this member collapses into the one clause, so
-        // it is emitted at the FIRST of them and skipped thereafter.
-        if element_clause_emitted {
-            continue;
-        }
-        element_clause_emitted = true;
-        clauses.push(format!(
-            "Value '{rendered}' at '{member_path}' failed to satisfy constraint: \
-             Member must satisfy constraint: [{}]",
-            element_constraints.join(", ")
-        ));
-    }
-    match clauses.len() {
-        0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
-        n => Some(format!(
-            "{n} validation errors detected: {}",
-            clauses.join("; ")
-        )),
-    }
-}
-
-/// The envelope WAF's request validator answers for MAP KEYS that fail the key
-/// shape's own constraints — or `None` when none of them do.
-///
-/// The map-key counterpart of [`collection_constraint_envelope`], and it echoes the
-/// same thing that one does: a clause about a member reports the MEMBER's value,
-/// which for a map is the whole map ([`rendered_map`]), not the one key at fault.
-/// A map's keys carry the key shape's constraints, so WAF reports a key that breaks
-/// one against the MAP member's path, with every constraint of the key shape listed
-/// in one bracketed set — one clause per offending key, since each key breaks the
-/// key shape on its own.
-///
-/// `member_path` is the map member's path as the envelope names it (use
-/// [`member_path`]), `rendered_map` is the member's value as the validator renders
-/// it (use [`rendered_map`]), `keys` are the keys the request sent,
-/// `key_constraints` is the key shape's constraint set (e.g.
-/// [`VERSION_KEY_CONSTRAINTS`]) and `key_schema` is the shadow member schema
-/// carrying those constraints, over which the framework's own walk decides which
-/// keys are at fault.
-pub fn map_key_constraint_envelope(
-    member_path: &str,
-    rendered_map: &str,
-    keys: &[String],
-    key_constraints: &[&str],
-    key_schema: &'static Schema,
-) -> Option<String> {
-    // The value every clause about this member echoes: the map, the way WAF renders
-    // one.
-    let rendered = echoed(rendered_map);
-    let clauses: Vec<String> = keys
-        .iter()
-        .filter(|key| {
-            !validate_members(&[(key_schema, ConstrainedValue::Text(key.as_str()))]).is_empty()
-        })
-        .map(|_key| {
-            format!(
-                "Value '{rendered}' at '{member_path}' failed to satisfy constraint: \
-                 Map keys must satisfy constraint: [{}]",
-                key_constraints.join(", ")
-            )
-        })
-        .collect();
-    match clauses.len() {
-        0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
-        n => Some(format!(
-            "{n} validation errors detected: {}",
-            clauses.join("; ")
-        )),
-    }
-}
-
-/// A MAP member's value as a validation clause renders one: `{<key>=<value>, …}`,
-/// and `{}` for a map with no entries.
-///
-/// A clause reports the value of the MEMBER it names, so a violation about a map —
-/// about one of its keys or about the map itself — echoes the whole map. The entries
-/// are rendered in KEY order, so a map that came off the wire unordered renders the
-/// same way on every call and a caller can act on what the clause quotes.
-pub fn rendered_map(entries: &[(String, String)]) -> String {
-    let mut entries: Vec<&(String, String)> = entries.iter().collect();
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
-    let rendered: Vec<String> = entries
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect();
-    format!("{{{}}}", rendered.join(", "))
-}
-
-/// A STRUCTURE as a validation clause renders one:
-/// `<ShapeName>(<member>=<value>, …)`, where a member the request left out renders
-/// as `null`.
-///
-/// `shape_name` is the structure shape's own name and `members` are its members in
-/// the order the MODEL declares them, each named as a clause names a member (see
-/// [`member_path`]) and each carrying the value the request sent, if any. Used to
-/// render the values of a map a clause echoes ([`rendered_map`]).
-pub fn rendered_structure(shape_name: &str, members: &[(&str, Option<String>)]) -> String {
-    let rendered: Vec<String> = members
-        .iter()
-        .map(|(name, value)| {
-            format!(
-                "{}={}",
-                member_path(name),
-                value.as_deref().unwrap_or("null")
-            )
-        })
-        .collect();
-    format!("{shape_name}({})", rendered.join(", "))
-}
-
-/// A member's path as a validation clause names it: the Smithy member name in
-/// lowerCamel.
-///
-/// Delegates to the framework, which owns that casing rule, so a clause a handler
-/// writes cannot spell a position differently from one the boundary writes.
-pub fn member_path(smithy_name: &str) -> String {
-    ::aws_smithy_schema_server::constraints::path::member(smithy_name)
-}
-
-/// The rejected value as it appears in a clause: itself when short, a
-/// character-boundary-safe prefix with an elision when not.
-///
-/// The cap and its rendering are the framework's own (its `MAX_ECHOED_VALUE`, 256
-/// bytes), re-stated here only because that helper is private. A caller controls
-/// the length of what a clause echoes, so an unelided echo turns a large request
-/// into an arbitrarily large response. It is applied to the RENDERING only: every
-/// check runs on the value the caller actually sent.
-fn echoed(value: &str) -> String {
-    const MAX_ECHOED_VALUE: usize = 256;
-    if value.len() <= MAX_ECHOED_VALUE {
-        return value.to_string();
-    }
-    let mut end = MAX_ECHOED_VALUE;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}... [{} bytes]", &value[..end], value.len())
-}

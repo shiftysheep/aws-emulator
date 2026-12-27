@@ -209,17 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|custom_redirect_domain| TrackingOptions {
                     custom_redirect_domain: Some(custom_redirect_domain),
                 }),
-            // `deliveryOptions`: present exactly while the set carries the TLS
-            // policy `PutConfigurationSetDeliveryOptions` writes. The model
-            // documents no default for `DeliveryOptions$TlsPolicy`, so a set
-            // nobody has written delivery options for reports none rather than a
-            // policy the service never stored.
+            // `deliveryOptions`: present exactly while the set CARRIES the
+            // `DeliveryOptions` sub-resource `PutConfigurationSetDeliveryOptions`
+            // writes — and that a put carrying no `DeliveryOptions` structure
+            // removes. A set that carries none reports no member at all, and one
+            // that carries a block pinning no policy reports the block without
+            // `TlsPolicy`: the model documents no default for
+            // `DeliveryOptions$TlsPolicy`, so no policy the service never stored
+            // is reported.
             delivery_options: asked_for("deliveryOptions")
-                .then(|| configuration_set.tls_policy.clone())
-                .flatten()
-                .map(|tls_policy| DeliveryOptions {
-                    tls_policy: Some(tls_policy),
-                }),
+                .then(|| configuration_set.delivery_options.clone())
+                .flatten(),
             // `reputationOptions`: `SendingEnabled` is the set's stored sending
             // state and `ReputationMetricsEnabled` is the set's stored
             // publishing state, which

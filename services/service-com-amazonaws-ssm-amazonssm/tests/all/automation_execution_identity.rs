@@ -554,6 +554,10 @@ async fn a_rate_controlled_execution_reports_the_steps_its_children_walk() {
             }),
         )
         .await;
+        // The pickup the service owes this start is performed on its own clock a span later,
+        // so the span the assertions below are about is pinned through the store rather than
+        // raced ([`crate::automation_step_actions::hold_pickup`]).
+        crate::automation_step_actions::hold_pickup(&engine, REGION, &id);
 
         // Before the service picks anything up: one fan-out step per resolved target, in
         // the order the targets resolved, none of them begun, and one target counted per

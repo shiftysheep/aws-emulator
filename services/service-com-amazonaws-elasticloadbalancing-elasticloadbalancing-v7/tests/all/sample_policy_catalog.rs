@@ -475,7 +475,7 @@ async fn policy_names_selects_from_the_catalog_and_a_name_outside_it_is_refused(
         );
         assert_eq!(
             error_message(&refused),
-            format!("There is no policy with name {case}."),
+            format!("There is no policy with name {case}"),
             "case {case:?}: the refusal must name the policy, got {}",
             refused.body
         );

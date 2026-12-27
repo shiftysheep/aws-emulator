@@ -50,9 +50,10 @@
 //! engines behind the boundary read that `.` as reaching a line terminator
 //! ([`applied_patterns`]); a member's clauses state the expression ahead of the bounds on
 //! its length, each quoting the value the request carried however long it is; and the member
-//! carrying the ROLE a resource operation is carried out under is stated NO clause at all,
-//! because that value is resolved by the role-authorization step the handler takes it to
-//! rather than judged at the door ([`crate::state::failed_authorization`]). The wording of
+//! carrying the ROLE a resource operation is carried out under is stated a clause only for a
+//! value that READS as an ARN — one that reads as none names no identity to state a form
+//! clause about and is resolved by the role-authorization step the handler takes it to
+//! ([`crate::state::failed_authorization`]). The wording of
 //! all five is [`element_refusals`], over the tree's shared renderer, so it lives in one
 //! place; all but the first need the REQUEST, which `override_refusal` is never handed, so the
 //! operations whose input declares such a list, such a member or a member whose value can

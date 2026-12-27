@@ -867,6 +867,39 @@ pub fn numeric_below_minimum(value: &str, min: &str) -> String {
     format!("numeric instance is lower than the required minimum (minimum: {min}, found: {value})")
 }
 
+/// The finding that layer states for a number that is not STRICTLY above the minimum its
+/// schema admits — the bound a schema declares as an exclusive one, which the bound's own
+/// value breaks.
+///
+/// An exclusive bound is a different rule from an inclusive one and the finding states it as
+/// one: it names the bound alone, because every value that breaks the rule is at or past that
+/// bound and the finding is about the rule rather than about how far the value missed it.
+/// `min` is passed as the TEXT the schema writes the bound with, for the reason
+/// [`numeric_above_maximum`] gives.
+#[must_use]
+pub fn numeric_not_strictly_above_minimum(min: &str) -> String {
+    format!("numeric instance is not strictly greater than the required minimum {min}")
+}
+
+/// The finding that layer states for a number that is not STRICTLY below the maximum its
+/// schema admits: the mirror of [`numeric_not_strictly_above_minimum`].
+#[must_use]
+pub fn numeric_not_strictly_below_maximum(max: &str) -> String {
+    format!("numeric instance is not strictly lower than the required maximum {max}")
+}
+
+/// The finding that layer states for a number its schema requires to be a MULTIPLE of a
+/// divisor and which is not: the division the rule is decided by, dividend then divisor.
+///
+/// The rule is a division with no remainder, so the finding states that division rather than
+/// the multiple the value missed — both numbers as the TEXT they are stated with, the
+/// dividend as the instance carried it and the divisor as the schema wrote it, for the reason
+/// [`numeric_above_maximum`] gives.
+#[must_use]
+pub fn division_remainder_not_zero(dividend: &str, divisor: &str) -> String {
+    format!("remainder of division is not zero ({dividend} / {divisor})")
+}
+
 /// The finding that layer states for a value outside the set its schema enumerates: the
 /// value the caller submitted, then every value the schema admits, each quoted and
 /// separated by a bare comma.

@@ -725,7 +725,7 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let secret = &read["AuthenticationConfiguration"]["SecretArn"];
     assert_eq!(
         secret.get("DisplayName").and_then(Value::as_str),
-        Some("AWS Secret"),
+        Some("AWS Secret Manager ARN"),
         "case the stored secret: the label names what the caller picks, got {secret}"
     );
     assert_eq!(
@@ -737,12 +737,12 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let validation = &secret["Validations"][0];
     assert_eq!(
         validation.get("Description").and_then(Value::as_str),
-        Some("Entry must be in SecretsManager ARN format"),
+        Some("Entry must be in IAM ARN format"),
         "case the stored secret: the validation states what the value must be, got {validation}"
     );
     let pattern = validation["Patterns"][0].as_str().unwrap_or_default();
-    // The partitions the published form of a secret ARN names, and the service whose
-    // resource it is.
+    // The partitions the published form of a catalogued connector's secret ARN names, and the
+    // service whose resource it is.
     for partition in ["aws", "aws-cn", "aws-us-gov", "aws-eusc"] {
         assert!(
             pattern.contains(&format!("{partition}|")) || pattern.contains(&format!("{partition})")),
@@ -757,27 +757,27 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     );
 }
 
-/// A read of a CATALOGUED connector publishes no resource-retrieval flag: a READ of one type
-/// reports that capability for a connector a REST configuration drives — a type an account
-/// registered, or one published as a REST integration — and for none of the connectors the
-/// catalog catalogues itself, so a read of one reports no flag rather than one under a value of
-/// this emulator's own. (A LISTING's brief publishes the catalog's record of it for every type,
-/// which `connection_type_publication_addresses.rs` pins.)
+/// A read of a CATALOGUED connector publishes the resource-retrieval flag beside the catalog's
+/// three: the capability is recorded per type and published by both reads of it, so a read of
+/// one type states it as the listing of every type does. (A LISTING's brief publishes the
+/// catalog's record of it too, which `connection_type_publication_addresses.rs` pins.)
 ///
 /// The rows span the families a catalogued connector is reached by: a SaaS source read with a
 /// vendor token, two engines reached over JDBC, an Amazon Web Services service and a source the
 /// catalog publishes as a database of its own.
 #[tokio::test]
-async fn a_catalogued_connector_publishes_no_resource_retrieval_flag() {
+async fn a_catalogued_connector_publishes_the_resource_retrieval_flag() {
     let router = emulator();
 
     for connection_type in ["DATADOG", "MYSQL", "DYNAMODB", "NETWORK", "BIGQUERY"] {
         let read = describe(&router, connection_type).await;
         assert_eq!(
-            read["Capabilities"].get("SupportsResourceRetrieval"),
-            None,
-            "case {connection_type}: a read of a connector the catalog catalogues itself \
-             publishes no resource-retrieval flag, got {}",
+            read["Capabilities"]
+                .get("SupportsResourceRetrieval")
+                .and_then(Value::as_bool),
+            Some(false),
+            "case {connection_type}: a read publishes the catalog's record of whether the \
+             connector retrieves the resources of its source, got {}",
             read["Capabilities"]
         );
     }

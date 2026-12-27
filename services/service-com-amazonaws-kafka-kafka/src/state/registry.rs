@@ -11,11 +11,21 @@
 use super::*;
 
 impl ComAmazonawsKafkaKafkaState {
-    /// The ARN registered for `name` in `region`, if any. This is the lookup that
-    /// makes a repeated `CreateCluster` a conflict.
-    pub fn arn_for_name(&self, region: &str, name: &str) -> Option<&String> {
-        self.cluster_arn_by_name
-            .get(&(region.to_string(), name.to_string()))
+    /// The ARN registered for `name` in `region` at `now`, if any. This is the
+    /// lookup that makes a repeated `CreateCluster` a conflict.
+    ///
+    /// A cluster whose removal the clock already owes holds its name no longer,
+    /// so the name is free again even before anything pruned the record; one that
+    /// is `DELETING` with its removal still ahead DOES still hold it, because it
+    /// is still a cluster of this region ([`Cluster::is_live`]).
+    pub fn arn_for_name(&self, region: &str, name: &str, now: SystemTime) -> Option<&String> {
+        let arn = self
+            .cluster_arn_by_name
+            .get(&(region.to_string(), name.to_string()))?;
+        self.clusters
+            .get(arn)
+            .filter(|cluster| cluster.is_live(now))
+            .map(|_| arn)
     }
 
     /// How many clusters `region` currently holds — what the per-region quota is
@@ -35,7 +45,15 @@ impl ComAmazonawsKafkaKafkaState {
     /// [`MAX_CLUSTERS_IN_REGISTRY`] (the backstop that bounds growth however many
     /// region names a caller invents, since the region comes from the request),
     /// or when the ARN is already registered.
-    pub fn register_cluster(&mut self, cluster: Cluster) -> Result<(), RegisterRejected> {
+    pub fn register_cluster(
+        &mut self,
+        cluster: Cluster,
+        now: SystemTime,
+    ) -> Result<(), RegisterRejected> {
+        // Materialise every removal this region's clusters are already owed
+        // before the ceilings are checked, so they bound the records the registry
+        // really holds rather than counting clusters every reader calls gone.
+        self.prune_removed_clusters(&cluster.region, now);
         if self.clusters.contains_key(&cluster.arn) {
             return Err(RegisterRejected::DuplicateArn);
         }
@@ -120,17 +138,20 @@ impl ComAmazonawsKafkaKafkaState {
         Some(cluster)
     }
 
-    /// The cluster `arn` names, as an endpoint for `region` sees it.
+    /// The cluster `arn` names, as an endpoint for `region` sees it at `now`.
     ///
     /// A regional endpoint serves only its own region's clusters, so a
     /// well-formed ARN belonging to another region resolves to `None` exactly as
-    /// an absent one does. Every reader resolves a cluster through this or
-    /// [`Self::settled_cluster_in`], so none of them can disagree about which
-    /// clusters this endpoint holds.
-    pub fn cluster_in(&self, region: &str, arn: &str) -> Option<&Cluster> {
+    /// an absent one does. A cluster whose removal the clock already owes is gone
+    /// for the same reason, whether or not the record has been pruned yet
+    /// ([`Cluster::is_live`]); a `DELETING` one whose removal is still ahead
+    /// resolves, since the asynchronous delete has not taken it yet. Every reader
+    /// resolves a cluster through this or [`Self::settled_cluster_in`], so none of
+    /// them can disagree about which clusters this endpoint holds.
+    pub fn cluster_in(&self, region: &str, arn: &str, now: SystemTime) -> Option<&Cluster> {
         self.clusters
             .get(arn)
-            .filter(|cluster| cluster.region == region)
+            .filter(|cluster| cluster.region == region && cluster.is_live(now))
     }
 
     /// The same lookup, with the transitions the clock already owed THIS cluster
@@ -168,6 +189,15 @@ impl ComAmazonawsKafkaKafkaState {
             if cluster.region != region {
                 return None;
             }
+            // And the removal an accepted delete left owed: a cluster whose
+            // removal the clock has reached leaves the registry HERE — with its
+            // sockets, its topics and its operations — so this answers `None` and
+            // every reader reports it absent from that instant on, whether or not
+            // anything pruned the record first.
+            if !cluster.is_live(now) {
+                self.unregister_cluster(arn);
+                return None;
+            }
             cluster.settle(now);
         }
         // And the end of a broker-type MIGRATION, a transition of this cluster the
@@ -199,6 +229,53 @@ impl ComAmazonawsKafkaKafkaState {
                 && reassignment.target_instance_type == target
                 && reassignment.status(now) == TOPIC_REASSIGNMENT_STATUS_COMPLETE
         })
+    }
+
+    /// Accept the deletion of the cluster `arn` names, as an endpoint for
+    /// `region` sees it, handing back the record as the caller must now see it:
+    /// [`CLUSTER_STATE_DELETING`], with the instant the clock owes its removal
+    /// set ([`Cluster::begin_deletion`]).
+    ///
+    /// The cluster STAYS in the registry, so `DescribeCluster`,
+    /// `DescribeClusterV2` and both listings keep resolving it and report that
+    /// state until the removal is due — the delete is asynchronous, and a client
+    /// polling one has to be able to read the cluster it is waiting on.
+    ///
+    /// Answers `None` when this region holds no such cluster — including one whose
+    /// removal the clock already owed, which the settling lookup materialises
+    /// first, so a cluster is never deleted twice. The STATE gate is the
+    /// caller's: this is the write path, and it is reached only for a cluster the
+    /// handler has already found deletable
+    /// ([`is_deletable_cluster_state`]).
+    pub fn begin_cluster_deletion(
+        &mut self,
+        region: &str,
+        arn: &str,
+        now: SystemTime,
+    ) -> Option<&Cluster> {
+        let cluster = self.settled_cluster_in_mut(region, arn, now)?;
+        cluster.begin_deletion(now);
+        Some(cluster)
+    }
+
+    /// Drop the clusters of `region` whose removal the clock owed by `now`.
+    ///
+    /// Every one of them was due at that same instant whether or not anybody
+    /// addressed it, so this materialises nothing a scoped lookup would not: it is
+    /// what lets the registry's ceilings bound the clusters actually held, rather
+    /// than letting a caller looping create-and-delete under fresh names grow it
+    /// past them, and what keeps a listing from choosing a cluster its own
+    /// per-cluster pass would then find gone.
+    pub(super) fn prune_removed_clusters(&mut self, region: &str, now: SystemTime) {
+        let removed: Vec<String> = self
+            .clusters
+            .values()
+            .filter(|cluster| cluster.region == region && !cluster.is_live(now))
+            .map(|cluster| cluster.arn.clone())
+            .collect();
+        for arn in removed {
+            self.unregister_cluster(&arn);
+        }
     }
 
     /// The ARN registered for the configuration `name` in `region`, if any. This
@@ -536,7 +613,7 @@ impl ComAmazonawsKafkaKafkaState {
     ) -> Result<&BTreeMap<String, String>, TagTargetRejected> {
         match resource_type_of_arn(arn)? {
             CLUSTER_RESOURCE_TYPE => self
-                .cluster_in(region, arn)
+                .cluster_in(region, arn, now)
                 .map(|cluster| &cluster.tags)
                 .ok_or(TagTargetRejected::NoSuchResource),
             CHANNEL_RESOURCE_TYPE => self
@@ -790,11 +867,12 @@ impl ComAmazonawsKafkaKafkaState {
         // Read BEFORE the operation is filed, off the cluster as it still is: the
         // upgrade is from the category the brokers run now to the one the request
         // names.
-        let initiates_express_upgrade = self.cluster_in(region, arn).is_some_and(|cluster| {
-            broker_instance_category(&cluster.broker_node_group_info.instance_type)
-                == BROKER_CATEGORY_STANDARD
-                && broker_instance_category(&instance_type) == BROKER_CATEGORY_EXPRESS
-        });
+        let initiates_express_upgrade =
+            self.cluster_in(region, arn, now).is_some_and(|cluster| {
+                broker_instance_category(&cluster.broker_node_group_info.instance_type)
+                    == BROKER_CATEGORY_STANDARD
+                    && broker_instance_category(&instance_type) == BROKER_CATEGORY_EXPRESS
+            });
         let target_instance_type = instance_type.clone();
         let operation_arn = self.start_cluster_operation(
             region,
@@ -2024,13 +2102,21 @@ impl ComAmazonawsKafkaKafkaState {
     /// filter are skipped past. `page_size` is clamped into the `MaxResults` range
     /// the model declares, so no caller of this module can size the page from an
     /// unchecked value.
+    ///
+    /// The removals this region's clusters are already owed are materialised
+    /// first ([`Self::prune_removed_clusters`]), so a cluster every other reader
+    /// calls gone is not chosen for a page — while one still `DELETING` IS, since
+    /// a client polling an asynchronous delete reads it there too. Each of those
+    /// removals was due at this instant whether or not anybody listed.
     pub fn cluster_page(
-        &self,
+        &mut self,
         region: &str,
         filter: ClusterFilter<'_>,
         resume_after: Option<&str>,
         page_size: usize,
+        now: SystemTime,
     ) -> ClusterPage {
+        self.prune_removed_clusters(region, now);
         let page_size = page_size.clamp(1, MAX_RESULTS_LIMIT as usize);
         let mut keys: Vec<String> = Vec::with_capacity(page_size);
         let mut more_remain = false;

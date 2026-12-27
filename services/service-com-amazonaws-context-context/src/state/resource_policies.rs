@@ -21,7 +21,8 @@ pub const RESOURCE_TYPE_RESOURCE_POLICY: &str = "resource-policy";
 /// opaque revision a conditional write is compared against.
 #[derive(Debug, Clone)]
 pub struct StoredResourcePolicy {
-    /// The policy document, as the caller wrote it.
+    /// The policy document in the form the service HOLDS it
+    /// ([`canonical_resource_policy`]) rather than in the bytes the caller submitted.
     pub policy: String,
     /// `RevisionId`: "An opaque revision of a resource policy."
     pub revision_id: String,
@@ -42,8 +43,15 @@ impl StoredAgentContext {
     /// `RevisionId`'s doc states the whole rule: "A write that changes the policy
     /// generates a new one. A write of an identical policy keeps the current one" — so
     /// a revision tracks the DOCUMENT rather than the number of calls, and a client
-    /// that re-sends what it already wrote keeps the revision it last read.
-    pub fn put_resource_policy(&mut self, policy: String) -> String {
+    /// that re-sends what it already wrote — in any spelling of the same document —
+    /// keeps the revision it last read.
+    pub fn put_resource_policy(&mut self, policy: &str) -> String {
+        // `ResourcePolicy` is "a resource-based policy, as an IAM policy JSON document"
+        // (`@mediaType("application/json")`), so what is stored is the document the text
+        // DENOTES, in the one rendering a policy store holds it in — which is also what
+        // makes two submissions of the same policy the same policy below, however each
+        // was spelled.
+        let policy = canonical_resource_policy(policy);
         match &mut self.resource_policy {
             Some(stored) if stored.policy == policy => stored.revision_id.clone(),
             slot => {
@@ -59,6 +67,23 @@ impl StoredAgentContext {
             }
         }
     }
+}
+
+/// One policy document in the form this service holds and reports it: the one rendering
+/// a policy store writes an IAM policy document in
+/// ([`::service_common::iam_policy_rendering::rendered`]) — the whitespace between the
+/// JSON tokens dropped, and an element the policy language types as "String or Array of
+/// strings" (a statement's `Action`/`NotAction` and `Resource`/`NotResource`, and the
+/// lists inside `Principal`/`NotPrincipal`) written as the bare string when the caller
+/// submitted a one-element array holding one string.
+///
+/// Everything else is the caller's own document and survives: the member order, the
+/// statement count, the one-element `Statement` array, and every byte inside a string
+/// literal. The rendering is a fixed point, so a caller that writes back the document it
+/// read stores the same bytes — and keeps the revision it read.
+#[must_use]
+pub fn canonical_resource_policy(document: &str) -> String {
+    ::service_common::iam_policy_rendering::rendered(document)
 }
 
 /// Why a write conditioned on `expected` cannot proceed against the policy whose

@@ -138,9 +138,17 @@ const SELF_COPY_MESSAGE: &str = "This copy request is illegal because it is tryi
 /// The refusal a call that would alter a version S3 Object Lock protects earns: the 403 and the
 /// sentence that condition carries.
 const OBJECT_LOCK_ACCESS_DENIED_CODE: &str = "AccessDenied";
-/// See [`OBJECT_LOCK_ACCESS_DENIED_CODE`] — the sentence S3 words that one condition in.
+/// See [`OBJECT_LOCK_ACCESS_DENIED_CODE`] — the sentence S3 words that condition in where what
+/// protects the version is the lock at large, a legal hold being the protection that outlives
+/// every period.
 const OBJECT_LOCK_ACCESS_DENIED_MESSAGE: &str =
     "Access Denied because object protected by object lock.";
+/// See [`OBJECT_LOCK_ACCESS_DENIED_CODE`] — the sentence S3 words it in where what protects the
+/// version is a RETENTION PERIOD that has not expired: the same refusal naming the protection in
+/// force, which is the only thing that tells a retention apart from a legal hold under the one
+/// code they share.
+const OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE: &str =
+    "Access Denied because object protected by object lock retention.";
 
 /// `length` bytes of valid UTF-8 text, cycling the printable ASCII range from a fixed start,
 /// so a large payload is varied without anything random — and still text, which is what an
@@ -1067,15 +1075,16 @@ async fn a_copy_asking_for_annotations_in_a_directory_bucket_is_refused() {
 /// RULE: an annotation is part of the stored record of ONE version and a write of it creates no
 /// new version, so an annotation write or removal ALTERS a version that is already there — which
 /// S3 Object Lock bars while it protects that version: a legal hold, or a retention period that
-/// has not expired, whichever mode it runs in. Such a call is refused HTTP 403 `AccessDenied`
-/// with the sentence S3 words an Object Lock refusal in, and the version's annotations are left
-/// exactly as they were.
+/// has not expired, whichever mode it runs in. Such a call is refused HTTP 403 `AccessDenied`,
+/// and the SENTENCE names the protection in force — a retention period that has not expired is
+/// refused as a retention, a version a legal hold alone protects as the lock — with the version's
+/// annotations left exactly as they were.
 ///
 /// The rows span what the rule generalises over: WHICH protection stands (a `GOVERNANCE`
-/// retention, a `COMPLIANCE` one, a legal hold with no retention at all) and, beside them, the
-/// states that protect nothing (a version carrying no lock, and one whose legal hold has been
-/// lifted) — and each protected row is driven through BOTH calls that alter the record, the
-/// write of an annotation and the removal of one.
+/// retention, a `COMPLIANCE` one, a legal hold with no retention at all, and a legal hold over a
+/// period that is still running) and, beside them, the states that protect nothing (a version
+/// carrying no lock, and one whose legal hold has been lifted) — and each protected row is driven
+/// through BOTH calls that alter the record, the write of an annotation and the removal of one.
 #[tokio::test]
 async fn an_annotation_write_on_a_locked_version_is_refused() {
     let router = router();
@@ -1084,16 +1093,38 @@ async fn an_annotation_write_on_a_locked_version_is_refused() {
     let until = now_seconds() + ONE_HOUR;
 
     // (case, the retention mode to place — none for a row that places no period, whether a
-    // legal hold is turned on, whether the version is PROTECTED afterwards).
-    let rows: [(&str, Option<&str>, Option<&str>, bool); 5] = [
-        ("a governance retention", Some("GOVERNANCE"), None, true),
-        ("a compliance retention", Some("COMPLIANCE"), None, true),
-        ("a legal hold with no retention", None, Some("ON"), true),
-        ("a lock that holds nothing", None, Some("OFF"), false),
-        ("no object lock at all", None, None, false),
+    // legal hold is turned on, the sentence the refusal carries — empty for a row the lock
+    // protects nothing on).
+    let rows: [(&str, Option<&str>, Option<&str>, &str); 6] = [
+        (
+            "a governance retention",
+            Some("GOVERNANCE"),
+            None,
+            OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "a compliance retention",
+            Some("COMPLIANCE"),
+            None,
+            OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "a legal hold over a period that is still running",
+            Some("GOVERNANCE"),
+            Some("ON"),
+            OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "a legal hold with no retention",
+            None,
+            Some("ON"),
+            OBJECT_LOCK_ACCESS_DENIED_MESSAGE,
+        ),
+        ("a lock that holds nothing", None, Some("OFF"), ""),
+        ("no object lock at all", None, None, ""),
     ];
 
-    for (index, (case, mode, hold, protected)) in rows.into_iter().enumerate() {
+    for (index, (case, mode, hold, refusal)) in rows.into_iter().enumerate() {
         let key = format!("locked-{index}.txt");
         object(&router, name, &key, b"locked bytes").await;
 
@@ -1145,7 +1176,7 @@ async fn an_annotation_write_on_a_locked_version_is_refused() {
 
         let written = put_annotation(&router, name, &key, "stage", b"approved", &[]).await;
         let removed = delete_annotation(&router, name, &key, "reviewer", "", &[]).await;
-        if !protected {
+        if refusal.is_empty() {
             assert_eq!(
                 (written.status, removed.status),
                 (200, 204),
@@ -1164,10 +1195,10 @@ async fn an_annotation_write_on_a_locked_version_is_refused() {
                 (
                     403,
                     OBJECT_LOCK_ACCESS_DENIED_CODE.to_string(),
-                    OBJECT_LOCK_ACCESS_DENIED_MESSAGE.to_string()
+                    refusal.to_string()
                 ),
                 "case {case:?}/{call}: expected HTTP 403 {OBJECT_LOCK_ACCESS_DENIED_CODE} \
-                 {OBJECT_LOCK_ACCESS_DENIED_MESSAGE:?}, got {} with body {:?}",
+                 {refusal:?}, got {} with body {:?}",
                 answer.status,
                 text(answer)
             );

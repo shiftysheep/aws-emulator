@@ -22,10 +22,14 @@
 //!   naming the type with no id behind it) and for a value outside the member's own length, and
 //!   keeps the MODELLED constraint envelope for an ARN that names a policy;
 //! * a member that admits a bare identifier BESIDE the ARN (`ModelInvocationJobIdentifier`,
-//!   `TrustedAccessProgramIdentifier`) is handed one of two spellings: a value spelled as
+//!   `TrustedAccessProgramIdentifier`, `CustomModelDeploymentIdentifier`) is handed one of two
+//!   spellings: a value spelled as
 //!   that resource's own ARN is one this service DOES read, so what the member's form
 //!   refused is the shape of the resource id inside it, and only the MODELLED constraint
-//!   states that; a value that is no such ARN draws the sentence.
+//!   states that; a value that is no such ARN draws the sentence. Except for the REGION: a
+//!   value of ARN form whose addressing fields place a resource in a region this endpoint does
+//!   not serve draws that family's region sentence, on the families recorded answering one,
+//!   whatever the member's form then makes of the resource id behind those fields.
 //!
 //! Both sides are recorded behaviour (`simparity-wire-aws-v1`), not modelled rules: the
 //! model declares these shapes exactly as it declares the identifier shapes whose refusals
@@ -43,9 +47,9 @@
 //!
 //! # What the table below generalises over
 //!
-//! One row per independent input along the axes the rule spans: the member FORM (three
-//! shapes, two of which admit a bare identifier beside the ARN and one of which does not),
-//! the OPERATION and METHOD reaching it (nine operations over GET, POST, PUT and DELETE),
+//! One row per independent input along the axes the rule spans: the member FORM (four
+//! shapes, three of which admit a bare identifier beside the ARN and one of which does not),
+//! the OPERATION and METHOD reaching it (eleven operations over GET, POST, PUT and DELETE),
 //! the BINDING carrying it (a URI path label, a label with a sub-resource segment behind it,
 //! and a query parameter), the CONSTRAINT CLASS the value breaks (the member's `@pattern`,
 //! its `@length` maximum and its `@length` minimum), the REGION and PARTITION the value names
@@ -60,11 +64,12 @@ use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 use crate::support::{emulator, label, Emulator, Reply, ACCOUNT, REGION};
 use crate::validation_message_wording::pattern_requirement;
 
-/// What this service answers for a policy ARN of a region or partition this endpoint does not
-/// serve (`crate::state::ARN_INVALID_FOR_SERVICE_REGION`). Written out here rather than read
+/// What this service answers for a value of ARN form placed in a region or partition this
+/// endpoint does not serve (`crate::state::ARN_INVALID_FOR_SERVICE_REGION`). Written out here
+/// rather than read
 /// off the crate, so the recorded sentence is pinned by this suite independently of the
 /// constant that produces it — and the missing full stop its absence is part of the text.
-const POLICY_ARN_NOT_SERVED: &str = "The provided ARN is invalid for the service region";
+const ARN_NOT_SERVED_FOR_REGION: &str = "The provided ARN is invalid for the service region";
 
 /// What this service answers for a value submitted to a policy's `policyArn` that it does not
 /// read as the ARN of a policy at all (`crate::state::PROVIDED_ARN_INVALID`), pinned here for
@@ -80,6 +85,12 @@ const JOB_ARN_INVALID: &str = "The provided ARN is invalid.";
 /// reason.
 const PROGRAM_IDENTIFIER_INVALID: &str = "Invalid trusted access program identifier.";
 
+/// What this service answers for a `customModelDeploymentIdentifier` it could not read as a
+/// deployment's (`crate::state::CUSTOM_MODEL_DEPLOYMENT_IDENTIFIER_INVALID`), pinned here for
+/// the same reason — the trailing full stop included.
+const DEPLOYMENT_IDENTIFIER_INVALID: &str =
+    "The provided custom model deployment identifier is invalid.";
+
 /// `AutomatedReasoningPolicyArn`'s `@pattern` as a requirement QUOTES it: the model anchors
 /// both ends, so the expression the whole value must match is the model's own without them
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`).
@@ -94,6 +105,22 @@ const JOB_IDENTIFIER_EXPRESSION: &str =
 /// (`smithy_query(query="shape",shape="TrustedAccessProgramIdentifier")`).
 const PROGRAM_IDENTIFIER_EXPRESSION: &str =
     r"([a-z0-9]+-[a-z0-9-]+|arn:aws(-[^:]+)?:bedrock::aws:trusted-access-program/[a-z0-9]+-[a-z0-9-]+)";
+
+/// `CustomModelDeploymentIdentifier`'s `@pattern`, as the model declares it
+/// (`smithy_query(query="shape",shape="CustomModelDeploymentIdentifier")`). Unlike its
+/// siblings this one anchors each ALTERNATIVE rather than the whole expression, so it is
+/// spelled here as the model spells it.
+const DEPLOYMENT_IDENTIFIER_PATTERN: &str = "^(arn:aws(|-us-gov|-cn|-iso|-iso-b):bedrock:[a-z0-9-]{1,20}:[0-9]{12}:custom-model-deployment/[a-z0-9]{12})|^([0-9a-zA-Z][_-]?){1,63}$";
+
+/// The same expression as a requirement clause QUOTES it: the message states the expression
+/// the whole value must match, which is the model's own without the anchors at its two ends —
+/// the one this alternation spells in its middle stays, being part of the expression rather
+/// than an anchor of the whole.
+const DEPLOYMENT_IDENTIFIER_EXPRESSION: &str = "(arn:aws(|-us-gov|-cn|-iso|-iso-b):bedrock:[a-z0-9-]{1,20}:[0-9]{12}:custom-model-deployment/[a-z0-9]{12})|^([0-9a-zA-Z][_-]?){1,63}";
+
+/// The `@length` maximum `CustomModelDeploymentIdentifier` declares
+/// (`smithy_query(query="operation",operation="GetCustomModelDeployment")`).
+const DEPLOYMENT_IDENTIFIER_MAX_LENGTH: usize = 93;
 
 /// The `@length` maxima the three members declare
 /// (`smithy_query(query="operation",operation="ExportAutomatedReasoningPolicyVersion,StopModelInvocationJob,PutTrustedAccessProgramAccountEnrollment")`).
@@ -241,8 +268,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             // The same class of value as the first row, spelled as a policy ARN of ANOTHER
-            // REGION: past the member's length it is still a value no policy ARN could be, so
-            // it is the identifier sentence and not the region one.
+            // REGION: the region FIELD places what the value names at an endpoint this one
+            // does not serve however wide the resource field behind it is, so it is the region
+            // sentence and not the identifier one.
             case: "a policy ARN of another region past its member's length, exported",
             method: "GET",
             path: format!(
@@ -250,12 +278,12 @@ fn cases() -> Vec<Case> {
                 label(&elsewhere_policy_arn(POLICY_ARN_MAX_LENGTH + 1))
             ),
             body: None,
-            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
         },
         Case {
-            // The same ARN INSIDE the member's length: its resource field still carries more
-            // than the id and version a policy ARN spells there, so there is no policy of any
-            // region it could name and the identifier sentence answers it.
+            // The same ARN INSIDE the member's length: its resource field carries more than
+            // the id and version a policy ARN spells there, and its region field still names
+            // the endpoint that would serve it, so the region sentence answers it too.
             case: "a policy ARN of another region whose resource field is past its extent",
             method: "GET",
             path: format!(
@@ -263,7 +291,7 @@ fn cases() -> Vec<Case> {
                 label(&elsewhere_policy_arn(POLICY_ARN_MAX_LENGTH))
             ),
             body: None,
-            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
         },
         Case {
             // RECORDED: a policy ARN of another region whose policy id is one character wider
@@ -278,7 +306,7 @@ fn cases() -> Vec<Case> {
                 ))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_NOT_SERVED),
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
         },
         Case {
             // The same region, with a policy id the member's expression refuses rather than a
@@ -293,7 +321,7 @@ fn cases() -> Vec<Case> {
                 ))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_NOT_SERVED),
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
         },
         Case {
             // An ARN of THIS endpoint's region whose policy id is not one: read as no policy
@@ -510,6 +538,105 @@ fn cases() -> Vec<Case> {
                 expression: PROGRAM_IDENTIFIER_EXPRESSION,
             },
         },
+        // ---- `CustomModelDeploymentIdentifier`: the ARN or a bare deployment name ---
+        Case {
+            // RECORDED: the read of a custom model deployment, with the value its bound probe
+            // carried — past the member's own length, so no deployment name or ARN it could
+            // be, which is why this service reports the identifier it could not use rather
+            // than the member's modelled bound.
+            case: "a deployment identifier past its member's length, read (recorded)",
+            method: "GET",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label(&filler(DEPLOYMENT_IDENTIFIER_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(DEPLOYMENT_IDENTIFIER_INVALID),
+        },
+        Case {
+            // RECORDED: the DELETE of one, the second operation the probe addressed — so the
+            // sentence is not a property of the method.
+            case: "a deployment identifier past its member's length, deleted (recorded)",
+            method: "DELETE",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label(&filler(DEPLOYMENT_IDENTIFIER_MAX_LENGTH + 1))
+            ),
+            body: None,
+            expect: Expect::Sentence(DEPLOYMENT_IDENTIFIER_INVALID),
+        },
+        Case {
+            // Inside the member's length and outside its expression: a name carrying
+            // characters no `ModelDeploymentName` admits is no deployment identifier either.
+            case: "a deployment name the member's expression refuses, read",
+            method: "GET",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label("not.a.deployment.name")
+            ),
+            body: None,
+            expect: Expect::Sentence(DEPLOYMENT_IDENTIFIER_INVALID),
+        },
+        Case {
+            // Another service's ARN submitted to the member: no deployment ARN, so again the
+            // identifier this service could not read.
+            case: "another service's ARN submitted to a deployment identifier, read",
+            method: "GET",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label(&format!("arn:aws:iam::{ACCOUNT}:role/custom-model-deployment"))
+            ),
+            body: None,
+            expect: Expect::Sentence(DEPLOYMENT_IDENTIFIER_INVALID),
+        },
+        Case {
+            // The value IS the deployment's own ARN, so this service read it and the MEMBER's
+            // modelled form is what refused the deployment id inside it.
+            case: "a deployment ARN whose deployment id is not one, read",
+            method: "GET",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label(&format!(
+                    "arn:aws:bedrock:{REGION}:{ACCOUNT}:custom-model-deployment/NOT-AN-ID"
+                ))
+            ),
+            body: None,
+            expect: Expect::PatternEnvelope {
+                member: "customModelDeploymentIdentifier",
+                expression: DEPLOYMENT_IDENTIFIER_EXPRESSION,
+            },
+        },
+        Case {
+            // RECORDED: a deployment ARN of ANOTHER REGION whose id runs past the member's
+            // length — placed at an endpoint this service does not serve, which is one answer
+            // however wide the id behind the addressing fields is.
+            case: "a deployment ARN of another region past its member's length, read (recorded)",
+            method: "GET",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label(&format!(
+                    "arn:aws:bedrock:eu-west-1:{ACCOUNT}:custom-model-deployment/{}",
+                    "z".repeat(DEPLOYMENT_IDENTIFIER_MAX_LENGTH)
+                ))
+            ),
+            body: None,
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
+        },
+        Case {
+            // The same region on the DELETE, with an id the member's expression refuses rather
+            // than a length past its bound: which sentence is answered follows from the ARN's
+            // addressing fields and not from the clause the form broke.
+            case: "a deployment ARN of another region whose id is not one, deleted",
+            method: "DELETE",
+            path: format!(
+                "/model-customization/custom-model-deployments/{}",
+                label(&format!(
+                    "arn:aws:bedrock:ap-southeast-2:{ACCOUNT}:custom-model-deployment/NOT-AN-ID"
+                ))
+            ),
+            body: None,
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
+        },
         // ---- the identifiers this service DOES read --------------------------------
         Case {
             case: "a well-formed policy ARN nothing minted, exported",
@@ -534,7 +661,7 @@ fn cases() -> Vec<Case> {
                 label(&padded_policy_arn(POLICY_ARN_MAX_LENGTH))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_NOT_SERVED),
+            expect: Expect::Sentence(ARN_NOT_SERVED_FOR_REGION),
         },
         Case {
             case: "a well-formed job ARN nothing minted, read",
@@ -768,6 +895,12 @@ fn every_catalogued_form_is_the_expression_the_model_declares() {
             format!("^{PROGRAM_IDENTIFIER_EXPRESSION}$"),
             None,
             PROGRAM_IDENTIFIER_INVALID,
+        ),
+        (
+            "CustomModelDeploymentIdentifier",
+            DEPLOYMENT_IDENTIFIER_PATTERN.to_string(),
+            Some("GetCustomModelDeployment"),
+            DEPLOYMENT_IDENTIFIER_INVALID,
         ),
     ];
     for (shape, expression, operation, sentence) in rows {

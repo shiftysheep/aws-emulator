@@ -1402,8 +1402,8 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
     // `^i-[a-f0-9]{8}(?:[a-f0-9]{9})?$`, so both the 8- and the 17-digit forms are tested.
     // The node READER resolves the whole node reference, so a reference that resolves to no
     // node carries the node sentence whichever half of it is wrong, under the modelled
-    // not-found either way. The ATTACH resolves the cluster's ARN only to reach the node's
-    // attachment, so an unknown cluster there is the cluster CONDITION alone, under that same
+    // not-found either way. The ATTACH resolves the cluster by its ARN, so an unknown cluster
+    // there is that lookup's own sentence — its class, then the condition — under that same
     // code.
     let rows: Vec<(&str, &str, Value, &str, String)> = vec![
         (
@@ -1429,9 +1429,9 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
             "AttachClusterNodeVolume",
             json!({"ClusterArn": absent_arn, "NodeId": node, "VolumeId": volume}),
             "ResourceNotFound",
-            // The attachment's subject hangs off the node, so the condition answers alone and
-            // the error's class travels in the response's error-code field.
-            sm::CLUSTER_NOT_FOUND.to_string(),
+            // The ARN is resolved by the cluster lookup that answers for a cluster addressed
+            // by its minted id, which states its own class in front of the condition.
+            sm::cluster_not_found(&absent_arn),
         ),
         (
             "describe: an unknown node of a cluster addressed by name",

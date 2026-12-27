@@ -190,6 +190,25 @@ fn members_throughout(call: &Call) -> Option<&'static [&'static str]> {
 /// `Environment`, `Name` and `Value`, `RetryStrategy`, `Timeout` — reaches the members that
 /// operation declares, while the keys of those six maps go on the wire as the state wrote
 /// them.
+///
+/// Amazon CloudWatch Logs' two writes whose input nests that model's own shapes are the
+/// last: the event WRITE nests the events it carries (`logEvents`, a list of
+/// `InputLogEvent` of `timestamp` and `message`) beside the `entity` the batch is
+/// attributed to, whose `keyAttributes` and `attributes` are maps keyed by the caller's own
+/// keys; and the METRIC FILTER write nests its `metricTransformations`, a list of
+/// `MetricTransformation` of `metricName`, `metricNamespace`, `metricValue`,
+/// `defaultValue`, `unit` and a `dimensions` map keyed the same way — every other shape in
+/// both closures a structure, a list, an enum or a scalar
+/// (`smithy_query(query="closure",operation="PutLogEvents",model_path="services/
+/// service-com-amazonaws-cloudwatchlogs-logs-20140328/smithy-model/
+/// com-amazonaws-cloudwatchlogs-logs-20140328.json")`, and `query="shape",
+/// shape="MetricTransformation,Dimensions"` on the same model). So a definition that writes
+/// either call in the integration's own PascalCase — `LogEvents`, `Timestamp` and
+/// `Message`, `MetricTransformations`, `MetricName` and `MetricValue` — reaches the members
+/// those operations declare, while the keys of those three maps go on the wire as the state
+/// wrote them. Every other operation of that service takes a FLAT input of scalars, lists of
+/// scalars and maps keyed by the caller (a log group's `tags`), which the general rule
+/// already renders: its top level is the whole of the operation's own members.
 const MEMBERS_THROUGHOUT: &[(&str, &[&str])] = &[
     ("ecs:RunTask", &[]),
     ("codebuild:StartBuild", &[]),
@@ -205,6 +224,11 @@ const MEMBERS_THROUGHOUT: &[(&str, &[&str])] = &[
             "requests",
         ],
     ),
+    (
+        "logs:PutLogEvents",
+        &["keyAttributes", "attributes"],
+    ),
+    ("logs:PutMetricFilter", &["dimensions"]),
 ];
 
 /// The `member`'s `value` with every member name in it, at every level, spelled as `api`'s

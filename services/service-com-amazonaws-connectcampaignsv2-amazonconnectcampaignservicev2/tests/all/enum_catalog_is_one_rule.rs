@@ -22,7 +22,11 @@
 //!   member nested inside a structure and likewise optional,
 //! * the `operator` of `ListCampaigns`'s instance filter, a member nested inside a
 //!   structure and REQUIRED there, so a filter that sends no operator is no filter at
-//!   all.
+//!   all,
+//! * the `instanceLimitsHandling` of the communication-limits override, a member nested
+//!   inside a structure and optional there, which BOTH writers of that override carry —
+//!   `CreateCampaign` and `UpdateCampaignCommunicationLimits` — so each of them is a row
+//!   of its own.
 //!
 //! Two further halves of the same rule are asserted here: the value is weighed before
 //! the resource the request names is resolved, so an id nothing answers to is still
@@ -37,6 +41,7 @@ use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops
     CAMPAIGN_DELETION_POLICY_VALUES, CHANNEL_SUBTYPE_VALUES,
     COMMUNICATION_LIMITS_CONFIG_TYPE_VALUES, COMMUNICATION_TIME_CONFIG_TYPE_VALUES,
     ENCRYPTION_TYPE_VALUES, EXTERNAL_CAMPAIGN_TYPE_VALUES, INSTANCE_ID_FILTER_OPERATOR_VALUES,
+    INSTANCE_LIMITS_HANDLING_VALUES,
 };
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::enum_value_violation;
 
@@ -95,14 +100,18 @@ struct EnumMember {
 /// whether at the top level of its request (the kind of campaign a create mints, which
 /// configuration a deletion removes, which policy an instance-config deletion enacts) or
 /// inside a structure that operation's own handler reaches into (an onboarding job's
-/// encryption config, a listing's instance filter) — read off
+/// encryption config, a listing's instance filter, a campaign's communication-limits
+/// override) — read off
 /// `smithy_query(query="closure", operation="...")` for each of them.
 ///
 /// An enum member deeper inside a configuration document this service judges WHOLE
 /// against that document's generated schema — the `unit` of a communication limit, say —
 /// is held to its catalog by that walk rather than by a check naming it, which
 /// `crate::state::communication_limits_violation` states for every call site; those are
-/// that walk's to cover, not this table's.
+/// that walk's to cover, not this table's. That line falls behind the `CommunicationLimits`
+/// UNION member: `instanceLimitsHandling` is that member's direct SIBLING, a scalar the
+/// handlers reach for themselves, so it is a row here — one per writer of the override —
+/// while the `unit` one level further down is not.
 const ENUM_MEMBERS: &[EnumMember] = &[
     EnumMember {
         operation: "CreateCampaign",
@@ -160,6 +169,22 @@ const ENUM_MEMBERS: &[EnumMember] = &[
         declared: &["Eq"],
         optional: false,
     },
+    EnumMember {
+        operation: "CreateCampaign",
+        resource: Resource::ConnectInstance,
+        member: "communicationLimitsOverride.instanceLimitsHandling",
+        allowed: INSTANCE_LIMITS_HANDLING_VALUES,
+        declared: &["OPT_IN", "OPT_OUT"],
+        optional: true,
+    },
+    EnumMember {
+        operation: "UpdateCampaignCommunicationLimits",
+        resource: Resource::Campaign,
+        member: "communicationLimitsOverride.instanceLimitsHandling",
+        allowed: INSTANCE_LIMITS_HANDLING_VALUES,
+        declared: &["OPT_IN", "OPT_OUT"],
+        optional: true,
+    },
 ];
 
 /// The `?<member>=<value>` a query-bound member travels in, and nothing at all when the
@@ -177,6 +202,24 @@ fn message_of(response: &Value) -> &str {
         .get("message")
         .and_then(Value::as_str)
         .unwrap_or("<no message>")
+}
+
+/// Put `value` in `body` at the dotted member path a row names, creating each object on
+/// the way: a row differs from another only in WHERE its member sits in the request, so
+/// one placement serves every body-borne member of the table.
+fn set_member(body: &mut Value, member: &str, value: &str) {
+    let mut cursor = body;
+    let mut segments = member.split('.').peekable();
+    while let Some(segment) = segments.next() {
+        if segments.peek().is_none() {
+            cursor[segment] = json!(value);
+            return;
+        }
+        if !cursor[segment].is_object() {
+            cursor[segment] = json!({});
+        }
+        cursor = cursor.get_mut(segment).expect("the object just placed");
+    }
 }
 
 /// The whole sentence a value outside `allowed` at `member` is refused with: the
@@ -211,18 +254,38 @@ async fn drive(
     let parameter = query(member.member, value);
     match member.operation {
         "CreateCampaign" => {
-            // `type` travels in the create's BODY, and every other member of the
-            // request is well formed, so the value under test is the only thing a
-            // refusal could be about. `channelSubtypeConfig` is optional, which the
-            // create's own suites cover; this one sends the minimal campaign.
+            // The member under test travels in the create's BODY — at the top level for
+            // `type`, inside the communication-limits override for its handling member
+            // — and every other member of the request is well formed, so the value under
+            // test is the only thing a refusal could be about. `channelSubtypeConfig` is
+            // optional, which the create's own suites cover; this one sends the minimal
+            // campaign.
             let mut body = json!({
                 "name": "enum-catalog-one-rule-created",
                 "connectInstanceId": target,
             });
             if let Some(value) = value {
-                body["type"] = json!(value);
+                set_member(&mut body, member.member, value);
             }
             call(router, REGION, "PUT", "/v2/campaigns", &body).await
+        }
+        "UpdateCampaignCommunicationLimits" => {
+            // The handling member sits inside the override this update replaces, which
+            // the model makes REQUIRED, so the body carries that config even for the row
+            // that sends no value for the member itself — a config overriding nothing is
+            // a legal body, which is what makes "the member left out" a served call.
+            let mut body = json!({"communicationLimitsOverride": {}});
+            if let Some(value) = value {
+                set_member(&mut body, member.member, value);
+            }
+            call(
+                router,
+                REGION,
+                "POST",
+                &format!("/v2/campaigns/{target}/communication-limits"),
+                &body,
+            )
+            .await
         }
         "ListCampaigns" => {
             // The operator sits inside the request's own `instanceIdFilter`, beside the

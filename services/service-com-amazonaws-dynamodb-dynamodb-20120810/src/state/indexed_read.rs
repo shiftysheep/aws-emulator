@@ -625,33 +625,26 @@ pub enum EmptyStartKeyElement<'i> {
     NamesTheIndexKey(&'i str),
 }
 
-/// Which sentence a paged read states for an `ExclusiveStartKey` that states a KEY ELEMENT the
-/// schema being paged does not match: one NAMING an attribute that schema declares no key for (a
-/// spare attribute beside the key included), one SHORT of an element that schema declares, or one
-/// that carries every key attribute that schema
-/// declares and states one of them in another type than the table's `AttributeDefinitions`
+/// Which sentence a paged read states for an `ExclusiveStartKey` whose element names a key of
+/// the SECONDARY INDEX being paged in another type than the table's `AttributeDefinitions`
 /// declare for it.
 ///
-/// A token carrying NO attribute at all states no element for that schema to match, so it is
-/// outside this choice: every read states the one fixed invalid-token
-/// refusal for it, and so it does for an INDEX cursor short of an element either schema declares
-/// ([`crate::state::Table::key_of_start_key`] states which token is which).
-///
-/// Like the empty element above, this is one rule stated in two wordings, and which of them
-/// a token earns follows the READ it was handed to rather than the token: a table WALK
-/// DETAILS what it found — the mismatch it was turned down against, with the index being
-/// walked and the two types where the cursor pages one — while a QUERY states the one fixed
-/// invalid-token refusal for every token it cannot place in the schema it pages, that element
-/// included. So each reader names its own ([`resume_from`]).
+/// Every other way a token can fail to be the key of the schema being paged earns the one fixed
+/// invalid-token refusal, whichever read was handed it and whichever schema it was held to
+/// ([`crate::state::Table::key_of_start_key`]): a caller does not compose a resume token, so
+/// what it is told is that the token cannot be resumed from. This one defect is not a shape the
+/// token does not have but a value the order being paged cannot hold, and which of the two
+/// sentences it earns follows the READ it was handed to rather than the token: a table WALK
+/// states the element with the index and the two types, while a QUERY states the one fixed
+/// invalid-token refusal for every token it cannot place. So each reader names its own
+/// ([`resume_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartKeyMismatchDetail {
     /// The invalid-token refusal ([`crate::state::START_KEY_INVALID_MESSAGE`]): what
     /// `Query` states, whichever schema it pages.
     InvalidToken,
-    /// The sentence that details the element: what `Scan` states — the key-element mismatch
-    /// behind the invalid-token lead-in for a cursor of the table's own key
-    /// ([`crate::state::Table::key_of_start_key`]), and the element with the index and the
-    /// two types for a cursor of a secondary index.
+    /// The sentence that details the element: what `Scan` states for a cursor of a secondary
+    /// index — the element, the index being paged and the two types.
     NamesTheMismatch,
 }
 
@@ -675,7 +668,7 @@ pub fn resume_from(
     match (start, index) {
         (None, _) => Ok(None),
         (Some(start), None) => Ok(Some(ReadResume::Table(
-            table.key_of_start_key(start, empty_element, detail)?,
+            table.key_of_start_key(start, empty_element)?,
         ))),
         (Some(start), Some(index)) => Ok(Some(ReadResume::Index(
             table.index_key_of_start_key(index, start, empty_element, detail)?,

@@ -152,10 +152,19 @@ async fn a_page_size_outside_the_published_range_carries_that_reads_own_code_and
             above_code: INVALID_PARAMETER_VALUE,
             parameter: "maxResults",
         },
+        // `DescribeDhcpOptionsMaxResults` publishes 5..1000, and this read is recorded answering
+        // the parameter-value code on EITHER bound, naming the member as the model declares it.
+        Surface {
+            action: "DescribeDhcpOptions",
+            published: (5, 1_000),
+            below_code: INVALID_PARAMETER_VALUE,
+            above_code: INVALID_PARAMETER_VALUE,
+            parameter: "MaxResults",
+        },
         // The control: a paged read whose own floor refusal is EC2's dedicated page-size code,
         // in the sentence every read whose wording is not recorded answers.
         Surface {
-            action: "DescribeDhcpOptions",
+            action: "DescribeTransitGatewayConnects",
             published: (5, 1_000),
             below_code: INVALID_MAX_RESULTS,
             above_code: INVALID_MAX_RESULTS,

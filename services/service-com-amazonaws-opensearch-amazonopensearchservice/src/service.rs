@@ -312,7 +312,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also records it as the publisher of its domains' ENDPOINT NAMES
+    /// ([`crate::state::register_published_names`]): every value `DomainStatus` publishes for a
+    /// domain's data plane is one a client RESOLVES, and which addresses each endpoint answers
+    /// at is this service's own fact, so a resolver of this emulator reads it out of that
+    /// register rather than holding a copy of the domains.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        crate::state::register_published_names(&*engine);
         // The one engine every crate that mounts this service names, spelled once so the
         // operation list below reads as it did when this constructor was generic.
         type Eng = ::engine::InMemoryEngine;

@@ -25,6 +25,7 @@
 
 use fancy_regex::Regex;
 use serde_json::{json, Value};
+use service_com_amazonaws_glue_awsglue::state::is_published_rest_connector;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
@@ -253,11 +254,23 @@ const AUTHENTICATION_ROWS: &[AuthenticationRow] = &[
 ///
 /// A connector whose OWN catalog records an account of a mechanism publishes that account —
 /// a provider that names the credential it issues names the mechanism after it — and every
-/// other type is published with the account the catalog carries for the value.
+/// other type is published with the account the catalog carries for the value: the value's own
+/// spelling followed by what it is for a type published BY THE PROTOCOL its connector speaks,
+/// whose document writes every mechanism as the value spells it, and the word the catalog names
+/// the mechanism by for a type published under a vendor id of its own.
 ///
 /// ONE copy, shared: `crate::connection_type_authentication_descriptor` walks every entry of
 /// the catalog against the same wording, so neither suite can expect a different one.
 pub fn published_wording(connection_type: &str, authentication_type: &str) -> &'static str {
+    if is_published_rest_connector(connection_type) {
+        return match authentication_type {
+            "CUSTOM" => "CUSTOM Authentication",
+            "OAUTH2" => "OAUTH2 Authentication",
+            "BASIC" => "BASIC Authentication",
+            "IAM" => "IAM Authentication",
+            other => panic!("the catalog publishes no other authentication type, got {other}"),
+        };
+    }
     match (connection_type, authentication_type) {
         // The work-tracking platform names the mechanism after the personal access token its
         // accounts issue, and the business-intelligence platform ends its own account of the
@@ -345,17 +358,18 @@ async fn the_published_authentication_types_are_the_connectors_own() {
     }
 }
 
-/// The partitions the published form of a stored secret's ARN admits, and the one it does not:
-/// the four the catalog names.
+/// The partitions the published form of a stored secret's ARN admits on a connector the
+/// catalog CATALOGUES: the four that form names, and two it does not.
 const SECRET_PARTITIONS: &[(&str, bool)] = &[
     ("aws", true),
     ("aws-cn", true),
     ("aws-us-gov", true),
     ("aws-eusc", true),
     ("aws-iso-e", false),
+    ("aws-not-a-partition", false),
 ];
 
-/// The stored secret is published with the form of a SECRETS MANAGER ARN — what that form
+/// The stored secret is published with the form of an ARN of this cloud — what that form
 /// requires, and the partitions it admits — for every connector that may hold its credentials
 /// in one, and the address of the provider's authorization server is due of every create that
 /// makes the authorization exchange.
@@ -369,9 +383,9 @@ async fn the_shared_credential_members_carry_the_published_wording_and_requireme
         let validation = &secret["Validations"][0];
         assert_eq!(
             validation.get("Description").and_then(Value::as_str),
-            Some("Entry must be in SecretsManager ARN format"),
-            "case {connection_type}: the stored secret states the form of a Secrets Manager \
-             ARN, got {secret}"
+            Some("Entry must be in IAM ARN format"),
+            "case {connection_type}: the stored secret states the form of an ARN of this cloud, \
+             got {secret}"
         );
         let patterns = string_list(validation, "Patterns");
         let pattern = Regex::new(&patterns[0]).unwrap_or_else(|error| {
@@ -393,7 +407,7 @@ async fn the_shared_credential_members_carry_the_published_wording_and_requireme
         }
     }
 
-    for connection_type in ["GOOGLESHEETS", "INTERCOM", "MICROSOFTDYNAMICS365CRM"] {
+    for connection_type in ["GOOGLESHEETS", "ZOOM", "MICROSOFTDYNAMICS365CRM"] {
         let read = describe(&router, connection_type).await;
         let endpoint =
             &read["AuthenticationConfiguration"]["OAuth2Properties"]["AuthorizationCodeUrl"];

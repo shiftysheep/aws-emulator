@@ -11,13 +11,14 @@
 //! "can enable EFS later by calling `UpdateDomain`" and the files of a member created before
 //! that are owned by the identity that member already holds.
 //!
-//! `UserSettings` is an optional input the CALLER supplies, and the model gives it and every
-//! member under it no default — `AutoMountHomeEFS` included, whose `DefaultAsDomain` value "is
-//! only supported for user profiles. Do not use the `DefaultAsDomain` value when setting this
-//! parameter for a domain" is a value a caller STATES to say the profile follows its domain.
-//! So a reader reports the collection the profile was given and omits the member entirely
-//! where no write gave it one. An UPDATE REPLACES the stored collection with the one its
-//! request carried, and a request carrying none leaves it as it stands.
+//! `UserSettings` is an optional input the CALLER supplies, and the model gives it no default —
+//! but the one member `AutoMountHomeEFS`'s `DefaultAsDomain` value is "only supported for user
+//! profiles. Do not use the `DefaultAsDomain` value when setting this parameter for a domain" is
+//! the value that says a PROFILE follows its domain, which is what a profile whose create named
+//! none does. So SageMaker resolves that member when the profile is created and every read of
+//! the profile reports the collection it CARRIES: the values the write path sent, with that one
+//! member filled in. An UPDATE REPLACES the stored collection with the one its request carried,
+//! resolved the same way, and a request carrying none leaves it as it stands.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`, `awsJson1_1`)
 //! through the same `MultiServiceRouter` the production router uses, via the `Emulator`
@@ -90,8 +91,8 @@ fn reported_auto_mount(described: &Value) -> Option<&str> {
 
 /// One row of the create table: what the domain's create said about its home volume, what the
 /// profile's create carried as `UserSettings`, and the `AutoMountHomeEFS` the profile
-/// therefore reports — `None` where the create named none, since the service resolves no value
-/// for a member the caller did not state.
+/// therefore reports — the value the create named, and [`DEFAULT_AS_DOMAIN`] where it named
+/// none, since that is the value saying the profile follows its domain.
 struct Row {
     case: &'static str,
     /// `HomeEfsFileSystemCreation` the domain was created with, or `None` for a create that
@@ -103,11 +104,11 @@ struct Row {
 
 /// RULE: every user profile is allocated its own POSIX identity when it is created — a value
 /// `EfsUid` admits, distinct per profile of a domain and stable across every read, whatever
-/// that domain's own home volume is — and reports `UserSettings` exactly as its create carried
-/// them, with no member the create did not state: a profile created with no settings reports
-/// no `UserSettings` at all.
+/// that domain's own home volume is — and reports the `UserSettings` it CARRIES: the values its
+/// create carried, with no member the create did not state beside the one SageMaker resolves for
+/// a profile, `AutoMountHomeEFS`, which a profile created without it follows its domain on.
 #[tokio::test]
-async fn a_created_user_profile_carries_an_identity_and_only_the_settings_it_was_given() {
+async fn a_created_user_profile_carries_an_identity_and_the_settings_it_resolves() {
     // The rows differ along what the rule generalises over: whether the domain asked for a
     // home volume (both values the member admits, and a create that names none), and which
     // auto-mount setting the profile's own create stated (none at all, settings naming
@@ -117,19 +118,19 @@ async fn a_created_user_profile_carries_an_identity_and_only_the_settings_it_was
             case: "a domain that named no volume setting, a profile with no settings",
             home_efs: None,
             user_settings: None,
-            auto_mount: None,
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         Row {
             case: "a domain with a volume, settings naming no auto-mount value",
             home_efs: Some("Enabled"),
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: None,
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         Row {
             case: "a domain whose volume was skipped, a profile with no settings",
             home_efs: Some("Disabled"),
             user_settings: None,
-            auto_mount: None,
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         Row {
             case: "a domain whose volume was skipped, auto-mount named Enabled",
@@ -214,13 +215,11 @@ async fn a_created_user_profile_carries_an_identity_and_only_the_settings_it_was
                 "case {case:?}: expected AutoMountHomeEFS {:?}, got {profile}",
                 row.auto_mount
             );
-            // A profile whose create carried no settings carries none: the member is absent
-            // rather than present with a value nobody asked for.
-            assert_eq!(
+            // Every profile carries settings, because the service resolves a member for every
+            // one of them: the collection is reported whether or not the create named any.
+            assert!(
                 profile.get("UserSettings").is_some(),
-                row.user_settings.is_some(),
-                "case {case:?}: UserSettings is reported only where the create carried it, got \
-                 {profile}"
+                "case {case:?}: every profile reports the settings it carries, got {profile}"
             );
             // Whatever the create DID carry is reported exactly as it was sent.
             for (member, carried) in row
@@ -239,9 +238,10 @@ async fn a_created_user_profile_carries_an_identity_and_only_the_settings_it_was
     }
 }
 
-/// RULE: `UpdateUserProfile` REPLACES the stored settings with the ones its request carried,
-/// leaves them as they stand where it carries none, and leaves the profile's identity exactly
-/// as it was, because that identity is assigned once, when the profile is created.
+/// RULE: `UpdateUserProfile` REPLACES the stored settings with the ones its request carried —
+/// resolved as the create's are, so the member SageMaker resolves for a profile is there either
+/// way — leaves them as they stand where it carries none, and leaves the profile's identity
+/// exactly as it was, because that identity is assigned once, when the profile is created.
 #[tokio::test]
 async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity() {
     // The rows differ along what the update states: settings naming another member only,
@@ -251,7 +251,10 @@ async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity(
         (
             "settings naming only the execution role",
             json!({ "UserSettings": { "ExecutionRole": EXECUTION_ROLE } }),
-            Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
+            Some(json!({
+                "ExecutionRole": EXECUTION_ROLE,
+                "AutoMountHomeEFS": DEFAULT_AS_DOMAIN,
+            })),
         ),
         (
             "settings naming an auto-mount value",
@@ -261,9 +264,9 @@ async fn updating_a_user_profiles_settings_replaces_them_and_keeps_its_identity(
         (
             "no settings at all",
             json!({}),
-            // Nothing replaced the stored collection, and the create that made this profile
-            // carried none, so the profile still has none to report.
-            None,
+            // Nothing replaced the stored collection, so the profile still reports the one its
+            // create resolved.
+            Some(json!({ "AutoMountHomeEFS": DEFAULT_AS_DOMAIN })),
         ),
     ];
 

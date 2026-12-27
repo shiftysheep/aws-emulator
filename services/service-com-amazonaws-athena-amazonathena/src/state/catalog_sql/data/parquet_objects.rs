@@ -38,7 +38,7 @@ const PARQUET_INPUT_FORMATS: &[&str] = &[
 
 /// How many digits of a second each kind of timestamp leaf carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Precision {
+pub(super) enum Precision {
     /// A millisecond leaf, which carries three.
     Millisecond,
     /// A microsecond leaf, which carries six.
@@ -337,7 +337,7 @@ fn cell_of(field: &Field) -> Option<Cell> {
 }
 
 /// The calendar date `days` after the epoch, as a `date` column holds one.
-fn date_text(days: i64) -> Option<String> {
+pub(super) fn date_text(days: i64) -> Option<String> {
     let epoch = ::chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?;
     Some(
         epoch
@@ -349,7 +349,7 @@ fn date_text(days: i64) -> Option<String> {
 
 /// The instant `count` sub-seconds after the epoch, as a `timestamp` column holds one: the
 /// calendar date and the time of day, to the digits of a second `precision` carries.
-fn instant_text(count: i64, precision: Precision) -> Option<String> {
+pub(super) fn instant_text(count: i64, precision: Precision) -> Option<String> {
     Some(
         precision
             .instant(count)?
@@ -361,7 +361,7 @@ fn instant_text(count: i64, precision: Precision) -> Option<String> {
 /// The failure a record of an object the reader DID open reports when that record cannot be
 /// read: Hive's own class for data that is not what the table declares, which is the same
 /// class a text object with unreadable records is reported under.
-fn bad_data(relation: &Relation, reason: &str) -> Failure {
+pub(super) fn bad_data(relation: &Relation, reason: &str) -> Failure {
     Failure::user(format!(
         "HIVE_BAD_DATA: Error reading the data of {}.{}: {reason}",
         relation.database, relation.table

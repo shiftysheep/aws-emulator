@@ -241,23 +241,22 @@ const PLANE_KIND: &str = ::service_common::published_data_planes::LAMBDA_WEB_END
 /// One endpoint's data-plane listener: the address it answers on, and the handle that keeps
 /// it open.
 pub struct EndpointPlane {
-    /// The `host:port` a client on this machine dials, which the endpoint keeps beside its
-    /// published name ([`super::Endpoint::published_authority`]): the modelled `domainName`
-    /// is a dotted DNS name and carries no port.
+    /// The `host:port` the CORE says this listener is dialable at, which the endpoint keeps
+    /// beside the address it published ([`super::Endpoint::published_authority`]).
     authority: String,
-    /// The DNS name this endpoint is PUBLISHED under, which is what it reports as its
-    /// `domainName` ([`super::endpoint_domain`]).
+    /// The address this endpoint is PUBLISHED at, which is what it reports as its
+    /// `domainName` ([`super::endpoint_domain`]): the same listener, named as the
+    /// provisioning caller reaches it.
     domain_name: String,
     /// The engine-wide records of WHAT answers at [`EndpointPlane::authority`] and at
-    /// [`EndpointPlane::domain_name`], held for as long as this plane is: neither a
-    /// `host:port` nor a name in a zone of this emulator's own says which service answers
-    /// there, so an in-process client handed this endpoint's `domainName` resolves it
-    /// through those records. Never read: they are held because dropping them withdraws the
-    /// addresses, exactly as dropping the listener closes the port. Empty on an engine that
-    /// vends no such records.
+    /// [`EndpointPlane::domain_name`], held for as long as this plane is: a `host:port` says
+    /// which service answers there to nobody, so an in-process client handed this endpoint's
+    /// `domainName` resolves it through those records. Never read: they are held because
+    /// dropping them withdraws the addresses, exactly as dropping the listener closes the
+    /// port. Empty on an engine that vends no such records.
     _announced: Vec<::service_common::published_data_planes::AnnouncedPlane>,
     /// The engine-wide record of the plane an IN-PROCESS client reaches when it dials the
-    /// published NAME: a connection opened there is served by this endpoint's own handler,
+    /// published ADDRESS: a connection opened there is served by this endpoint's own handler,
     /// so a client inside this emulator that followed `domainName` is answered by the very
     /// endpoint that published it. `None` on an engine that vends no such records.
     _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
@@ -272,7 +271,7 @@ impl EndpointPlane {
         &self.authority
     }
 
-    /// The DNS name this endpoint is published under — its `domainName`.
+    /// The address this endpoint is published at — its `domainName`.
     #[must_use]
     pub fn domain_name(&self) -> &str {
         &self.domain_name
@@ -305,12 +304,18 @@ impl std::fmt::Debug for EndpointPlane {
 ///
 /// `None` when this engine vends no listener, which leaves the caller to answer with a
 /// modelled server error rather than publish an address nothing serves.
+///
+/// `reached` is the address the provisioning request reached this emulator at
+/// (`service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`), and `None`
+/// a caller that reached it at no address of its own: it decides which spelling of a
+/// WILDCARD bind the endpoint is published at, and nothing else
+/// ([`::service_common::data_plane_addressing::published_listener_authority_reached_at`]).
 pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ServiceState>,
     function: &super::FunctionKey,
     endpoint_name: &str,
-    domain_name: &str,
+    reached: Option<&str>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
 ) -> Option<EndpointPlane> {
     let listeners = super::shared_engine(engine)?.listeners();
@@ -353,42 +358,46 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     // interface for a wildcard bind — where `host()` would report `0.0.0.0`, an
     // address no client dials.
     let authority = listener.authority();
+    // The address this endpoint is PUBLISHED at — its `domainName` ([`super::endpoint_domain`]):
+    // this listener's own, named as the caller that provisioned it reaches it, which for a
+    // wildcard bind is the address that caller reached this emulator at and the core's reading
+    // for every other bind.
+    let domain_name = ::service_common::data_plane_addressing::published_listener_authority_reached_at(
+        &listener, reached,
+    );
     // Neither of the two addresses this endpoint answers at says which service answers
-    // there — the `host:port` is no endpoint hostname, and the published name sits in a zone
-    // of this emulator's own — so the one record of WHAT answers is the engine-wide one,
-    // written here for both and withdrawn when the port closes. The KIND is recorded with
-    // them ([`PLANE_KIND`]), because this service's signing name alone does not say which
-    // kind of `lambda` plane an address serves.
+    // there — a `host:port` is no endpoint hostname — so the one record of WHAT answers is
+    // the engine-wide one, written here for both and withdrawn when the port closes. The
+    // KIND is recorded with them ([`PLANE_KIND`]), because this service's signing name alone
+    // does not say which kind of `lambda` plane an address serves.
     let announced = ::service_common::published_data_planes::PublishedPlanes::of(engine)
         .map(|planes| {
-            [authority.as_str(), domain_name]
+            // One record per DISTINCT address: the two readings agree unless the operator
+            // bound a wildcard address, and a record held twice under one key is withdrawn by
+            // the first of the two that drops.
+            let mut addresses = vec![authority.clone()];
+            if domain_name != authority {
+                addresses.push(domain_name.clone());
+            }
+            addresses
                 .into_iter()
-                .map(|address| planes.announcing_plane_kind(address, SIGNING_NAME, PLANE_KIND))
+                .map(|address| planes.announcing_plane_kind(&address, SIGNING_NAME, PLANE_KIND))
                 .collect()
         })
         .unwrap_or_default();
-    // What an IN-PROCESS client reaches when it dials the published NAME: the modelled
-    // `domainName` carries no port, so such a client dials it over the scheme's own
-    // ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]), and a connection
-    // opened there is served by THIS endpoint's handler — the same handler, and therefore
-    // the same decision, the socket above serves.
+    // What an IN-PROCESS client reaches when it dials the published ADDRESS: a connection
+    // opened there is served by THIS endpoint's handler — the same handler, and therefore the
+    // same decision, the socket above serves.
     let dialable = ::service_common::dialable_data_planes::DialablePlanes::of(engine).map(|planes| {
         let plane = ::service_common::dialable_data_planes::served_in_process(
             ::std::sync::Arc::clone(&handler),
             None,
         );
-        planes.opening(
-            [::service_common::data_plane_addressing::host_port_authority(
-                domain_name,
-                ::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT,
-            )],
-            SIGNING_NAME,
-            &plane,
-        )
+        planes.opening([domain_name.clone()], SIGNING_NAME, &plane)
     });
     Some(EndpointPlane {
         authority,
-        domain_name: domain_name.to_string(),
+        domain_name,
         _announced: announced,
         _dialable: dialable,
         _listener: listener,
@@ -580,9 +589,9 @@ fn refused_before_the_endpoint(
 ///
 /// A loopback `Host` is read through this tree's one reading of that question
 /// (`service_common::data_plane_addressing::names_the_loopback_interface`), which is the
-/// reading the published `domainName` is composed against: RFC 6761 reserves `localhost`
-/// AND every name under it for the loopback interface, so a client that followed the
-/// published name and wrote it as its `Host` is served at the very address it resolved.
+/// reading the published `domainName` is held to ([`super::endpoint_domain`]), so a client
+/// that followed the published address and wrote it as its `Host` is served at the very
+/// address it dialled.
 fn host_allowed(host: &str) -> bool {
     if ::service_common::data_plane_addressing::names_the_loopback_interface(host) {
         return true;

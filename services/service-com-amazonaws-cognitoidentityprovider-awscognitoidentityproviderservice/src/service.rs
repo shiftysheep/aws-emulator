@@ -234,6 +234,10 @@ pub mod management_events;
 /// ([`crate::state::api_usage`]).
 pub mod api_usage;
 
+/// The layer that places the users of a started user import job once the clock has made
+/// that job's import due ([`due_user_imports::AfterDueUserImports`]).
+pub mod due_user_imports;
+
 /// The error code Amazon Cognito answers a bad parameter with, and the code this service
 /// gives a refusal the framework made before any handler ran. Restated beside the message
 /// it travels with, because a chosen [`Refused`] replaces the code and the message

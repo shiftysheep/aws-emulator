@@ -26,6 +26,7 @@ use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::image_version_availability_scope::poll_until_built;
 use crate::image_version_listing::list_versions;
 use crate::microvm_image_and_instance_paths::delete_image;
 use crate::microvm_lifecycle::{
@@ -393,8 +394,9 @@ async fn a_version_read_is_the_stored_record_and_tracks_the_build_clock() {
 }
 
 /// RULE: the read answers for the version the request NAMES, so each generation an image
-/// holds reads back its own stored configuration and its own status — the newest built
-/// generation ACTIVE and the one it replaced INACTIVE.
+/// holds reads back its own stored configuration and its own availability — a generation
+/// whose build succeeded is ACTIVE, and a further generation being built after it blocks
+/// nothing.
 #[tokio::test]
 async fn each_generation_of_an_image_reads_back_its_own_record() {
     let router = emulator();
@@ -406,7 +408,15 @@ async fn each_generation_of_an_image_reads_back_its_own_record() {
         json!({"description": "the first generation", "environmentVariables": {"GEN": "1"}}),
     )
     .await;
-    tokio::time::sleep(PAST_THE_SPAN).await;
+    // Looked at again until the build of that generation has SETTLED, so the case waits for
+    // the condition the clock owes rather than for any duration.
+    poll_until_built(
+        &router,
+        "the generation the create minted",
+        name,
+        FIRST_IMAGE_VERSION,
+    )
+    .await;
 
     // PUT semantics: the update mints the next MAJOR generation of the image, holding
     // the configuration the update carried rather than the create's.
@@ -416,10 +426,16 @@ async fn each_generation_of_an_image_reads_back_its_own_record() {
         json!({"description": "the second generation", "environmentVariables": {"GEN": "2"}}),
     )
     .await;
-    tokio::time::sleep(PAST_THE_SPAN).await;
-
     let first_version = FIRST_IMAGE_VERSION.to_string();
     let second_version = next_image_version([first_version.as_str()]);
+    poll_until_built(
+        &router,
+        "the generation the update minted",
+        name,
+        &second_version,
+    )
+    .await;
+
     assert_eq!(
         second["imageVersion"].as_str(),
         Some(second_version.as_str()),
@@ -427,15 +443,15 @@ async fn each_generation_of_an_image_reads_back_its_own_record() {
     );
 
     // Rows are the generations the image now holds, each with the response that minted
-    // it, the members that response shares with this read, and the status the build clock
-    // has left it in.
+    // it, the members that response shares with this read, and the availability the build
+    // clock has left it in.
     let rows: Vec<(&str, &str, &Value, &[&str], &str)> = vec![
         (
             "the generation the create minted",
             &first_version,
             &first,
             SHARED_WITH_THE_CREATE,
-            "INACTIVE",
+            "ACTIVE",
         ),
         (
             "the generation the update minted",
@@ -469,7 +485,7 @@ async fn each_generation_of_an_image_reads_back_its_own_record() {
         assert_eq!(
             read["status"].as_str(),
             Some(expected_status),
-            "case {case:?}: exactly the newest built generation is ACTIVE, got {:?}",
+            "case {case:?}: a generation's availability is its own, got {:?}",
             read["status"]
         );
     }

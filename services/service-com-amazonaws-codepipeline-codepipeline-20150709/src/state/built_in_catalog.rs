@@ -142,11 +142,11 @@ use super::*;
 /// What a STORED template in this table writes the console a deep link opens in as.
 ///
 /// A console link is a link into ONE console, which the table writes with this placeholder
-/// rather than with a host, because which base a link is FOLLOWED on is the reader's: a
+/// rather than with a host, because which console a link is READ in is the reader's: a
 /// listing publishes the placeholder as it stands, and the link an action's state resolves
-/// from the same entry is published on the base the environment answering that read
-/// announces for itself ([`super::announced_address::announced_base`]). So no entry carries
-/// a console of its own.
+/// from the same entry opens on the management console of the partition the Region read for
+/// belongs to ([`super::action_urls::console_base`]). So no entry carries a console of its
+/// own.
 pub const CATALOG_CONSOLE_PLACEHOLDER: &str = "{Console}";
 
 /// What a STORED template in this table writes the Region as, published as it stands by a

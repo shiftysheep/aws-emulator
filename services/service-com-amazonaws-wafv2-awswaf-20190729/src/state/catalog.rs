@@ -765,14 +765,32 @@ pub const MANAGED_RULE_GROUP_CATALOGUE: &[ManagedRuleGroupDescriptor] = &[
         50,
         AI_SECURITY_VERSIONS,
         NO_RETIRED_VERSIONS,
-        "Provides protection for generative AI applications against prompt \
-         injection, prompt attacks and other misuse of a model-backed endpoint. The \
-         rule group always runs its own inspections, and can also use Amazon Bedrock \
-         Guardrails to inspect web requests, or web requests and responses.",
+        "The AI Security rule group contains rules that classify LLM, MCP and \
+         Agent2Agent traffic, enforce compliance to the MCP and Agent2Agent \
+         protocols. It integrates with Amazon Bedrock Guardrails to evaluate content \
+         on both the request and the response, helping protect against prompt \
+         injection, jailbreak attempts, harmful content and sensitive data \
+         disclosure.",
         "AI security",
         "Detects and manages requests that are part of the misuse of a generative AI \
          application, optionally using Amazon Bedrock Guardrails to inspect them.",
         AI_SECURITY_RULES,
+        NO_TOKEN_LABELS,
+    ),
+    advanced(
+        "AWSManagedRulesAPISecurityRuleSet",
+        "api-security",
+        50,
+        API_SECURITY_VERSIONS,
+        NO_RETIRED_VERSIONS,
+        "The API Security rule group contains rules that detect JWT attack \
+         constructs such as unsigned tokens, key confusion and key identifier \
+         injection, and behavioral attacks for object level authorization abuse, \
+         enumeration, credential stuffing, and probing of API routes and arguments.",
+        "API security",
+        "Detects and manages requests that attack the APIs a protected resource \
+         serves, from forged JSON web tokens to the behaviour of an abusive client.",
+        API_SECURITY_RULES,
         NO_TOKEN_LABELS,
     ),
 ];
@@ -917,6 +935,11 @@ pub(super) const ANTI_DDOS_VERSIONS: &[ManagedRuleGroupRelease] =
 /// The versions offered of `AWSManagedRulesAISecurityRuleSet`. See
 /// [`BOT_CONTROL_VERSIONS`].
 pub(super) const AI_SECURITY_VERSIONS: &[ManagedRuleGroupRelease] =
+    &[release("Version_1.0", "2025-11-18T00:00:00Z")];
+
+/// The versions offered of `AWSManagedRulesAPISecurityRuleSet`. See
+/// [`BOT_CONTROL_VERSIONS`].
+pub(super) const API_SECURITY_VERSIONS: &[ManagedRuleGroupRelease] =
     &[release("Version_1.0", "2025-11-18T00:00:00Z")];
 
 /// One [`MANAGED_RULE_GROUP_CATALOGUE`] entry, of the AWS vendor: a RULE SET its
@@ -1464,6 +1487,20 @@ pub(super) const ANTI_DDOS_RULES: &[PublishedManagedRule] = &[
 pub(super) const AI_SECURITY_RULES: &[PublishedManagedRule] = &[
     block("AISecurityInspection"),
     block("BedrockGuardrailsInspection"),
+];
+
+/// The rules of `AWSManagedRulesAPISecurityRuleSet`.
+///
+/// What the group detects is what the group's own published description states: the
+/// JWT attack constructs a forged or confused token carries, and the behaviour of a
+/// client abusing the API itself — so the group runs one rule for each of those two
+/// detections. Their names and actions are what THIS catalogue publishes for the
+/// group, stable per call and per rule, the same reading as [`AI_SECURITY_RULES`]:
+/// the vendor's own rule list for this group is not among the ones this catalogue
+/// cites. No label is cited for either rule, the same reading as [`ATP_RULES`].
+pub(super) const API_SECURITY_RULES: &[PublishedManagedRule] = &[
+    block("JWTAttackConstructs"),
+    count("BehavioralAPIAttacks"),
 ];
 
 /// One version of a group, named `name` and last updated at `last_update` (see

@@ -5,8 +5,10 @@
 //! inside the governance environment that owns it, so `GetControlGroup` reports the very
 //! record this create wrote. An environment or a framework version no create minted is the
 //! modelled `ResourceNotFoundException`, an identifier the framework version already holds is
-//! the modelled `ConflictException`, and a framework version already holding as many groups as
-//! it may is refused. This is the ONLY file to touch for this operation.
+//! the modelled `ConflictException`, an identifier outside the id rules this service holds a
+//! new group to — its length and its case — is refused as the modelled `ValidationException`,
+//! and a framework version already holding as many groups as it may is refused. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -152,6 +154,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The identifier a group is created under is held to a NARROWER ceiling than the
+        // modelled `ControlID` length the boundary validator enforced
+        // ([`crate::state::MAX_CONTROL_GROUP_ID_LENGTH`]), so an identifier this service could
+        // never hold is refused for its length before any owner is resolved and before
+        // anything is stored: the request is wrong whatever the store holds.
+        let control_id_length = input.control_id.chars().count();
+        if control_id_length > crate::state::MAX_CONTROL_GROUP_ID_LENGTH {
+            return Err(CreateControlGroupErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::control_group_id_too_long_message(control_id_length),
+                },
+            )
+            .into());
+        }
+        // An identifier a group is created under is written in the case AWS's own managed
+        // control identifiers are written in, which the modelled pattern (whose character class
+        // admits both cases) does not express, so a create naming a lower-cased one is refused
+        // here as well — stating the identifier it would have to resend.
+        if crate::state::control_group_id_is_lower_cased(&input.control_id) {
+            return Err(CreateControlGroupErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::control_group_id_not_upper_case_message(
+                        &input.control_id,
+                    ),
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateControlGroupErrorModeled::InternalServerException(InternalServerException {
                 message: crate::state::no_store_message(),

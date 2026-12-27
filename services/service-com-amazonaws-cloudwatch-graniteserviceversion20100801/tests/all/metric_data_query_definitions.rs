@@ -9,9 +9,13 @@
 //! Region the request is signed for and the page size asked for — rather than over one recorded
 //! request:
 //!
-//! * **a definition is persisted and reported back as it was written**: a create mints the id,
-//!   stamps both instants and answers the ARN of the resource; the reader reports every member
-//!   the write left, expression included, and the listing reports the summary members without it.
+//! * **a definition is persisted and reported back as it was written**: a write with no `Id`
+//!   mints one, stamps both instants and answers the ARN of the resource; the reader reports every
+//!   member the write left, expression included, and the listing reports the summary members
+//!   without it.
+//! * **a write saves the definition under the `Id` it addresses it by**, creating it when the
+//!   Region holds none under that id and replacing the one it holds when it does — so repeating
+//!   one write leaves the Region holding one definition, which is what `@idempotent` means.
 //! * **an update replaces the path, the expression and the type and keeps the identity and the
 //!   creation time** (`PutMetricDataQueryDefinition`: "An update replaces the path, expression,
 //!   and type, and keeps the creation time.").
@@ -22,8 +26,10 @@
 //!   trailing slash, no empty folder name, at most 1,015 bytes encoded as UTF-8.
 //! * **a definition belongs to the Region it was written in**: the same id and the same path in
 //!   another Region name another Region's definition.
-//! * **an id this Region holds no definition under is a not-found** for the reader and for an
-//!   update, while the delete succeeds whether or not a definition was there to remove.
+//! * **an id this Region holds no definition under is a not-found** for the reader, while the
+//!   delete succeeds whether or not a definition was there to remove.
+//! * **a definition's tags are read and written through the tagging operations**, which address
+//!   it by the ARN its writer and reader report.
 //! * **the listing pages through every definition of the Region exactly once, in path order**,
 //!   and owes a token only while one is left over.
 
@@ -504,9 +510,11 @@ async fn an_id_no_definition_of_the_region_holds_is_a_not_found() {
     };
     let id = text(&created(&router, &row).await, "Id");
 
-    // The rows differ along WHICH id is named and which operation names it: an id nothing ever
-    // minted, the id of a definition that was deleted, and the id of a definition of ANOTHER
-    // Region — each asked for through the reader and through an update.
+    // The rows differ along WHICH id is named: an id nothing ever minted, the id of a definition
+    // that was deleted, and the id of a definition of ANOTHER Region — each asked of the READER,
+    // the one operation that names a definition without writing it. A write naming such an id
+    // saves the definition under it instead of refusing
+    // (`a_write_saves_the_definition_under_the_id_it_addresses`).
     ok(
         &router,
         "DeleteMetricDataQueryDefinition",
@@ -538,45 +546,34 @@ async fn an_id_no_definition_of_the_region_holds_is_a_not_found() {
     ];
 
     for (case, missing, region) in rows {
-        for operation in [
-            "GetMetricDataQueryDefinition",
-            "PutMetricDataQueryDefinition",
-        ] {
-            let mut request = json!({"Id": missing.clone()});
-            if operation == "PutMetricDataQueryDefinition" {
-                request["Path"] = Value::from("team/web/updated");
-                request["Expression"] = Value::from("m1");
-                request["Type"] = Value::from("SQL");
-            }
-            let (status, body) = call_in_region(&router, region, operation, &request).await;
-            assert_eq!(
-                status, 404,
-                "case {case:?} through {operation}: expected HTTP 404, got {status} with body \
-                 {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "ResourceNotFoundException",
-                "case {case:?} through {operation}: expected the not-found class, got {body}"
-            );
-            assert_eq!(
-                text(&body, "ResourceType"),
-                "MetricDataQueryDefinition",
-                "case {case:?} through {operation}: expected the kind of resource named, got \
-                 {body}"
-            );
-            assert_eq!(
-                text(&body, "ResourceId"),
-                missing,
-                "case {case:?} through {operation}: expected the id the request named, got {body}"
-            );
-            assert_eq!(
-                error_message(&body),
-                format!("No query found with id '{missing}'."),
-                "case {case:?} through {operation}: expected the id the request named stated in \
-                 the message, got {body}"
-            );
-        }
+        let operation = "GetMetricDataQueryDefinition";
+        let request = json!({"Id": missing.clone()});
+        let (status, body) = call_in_region(&router, region, operation, &request).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?} through {operation}: expected HTTP 404, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?} through {operation}: expected the not-found class, got {body}"
+        );
+        assert_eq!(
+            text(&body, "ResourceType"),
+            "MetricDataQueryDefinition",
+            "case {case:?} through {operation}: expected the kind of resource named, got {body}"
+        );
+        assert_eq!(
+            text(&body, "ResourceId"),
+            missing,
+            "case {case:?} through {operation}: expected the id the request named, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("No query found with id '{missing}'."),
+            "case {case:?} through {operation}: expected the id the request named stated in the \
+             message, got {body}"
+        );
     }
 }
 
@@ -1136,4 +1133,426 @@ async fn a_region_already_holding_every_definition_it_can_hold_refuses_another()
         "case \"an update at the capacity\": an update adds no definition and is served, got \
          {updated}"
     );
+}
+
+/// The ids a write addresses a definition by, spanning what the member admits: its shortest and
+/// longest values and each character class its expression allows
+/// (`smithy_query(query="shape",shape="DefinitionId")` — length 1..64, pattern
+/// `^[a-zA-Z0-9-]{1,64}$`), the uuid form among them, since a caller that mints its own
+/// identifiers sends one of those.
+fn addressed_ids() -> Vec<(&'static str, String)> {
+    vec![
+        ("the shortest id the member admits", "q".to_string()),
+        (
+            "the longest id the member admits",
+            "q".repeat(cloudwatch::MAX_DEFINITION_ID_LEN),
+        ),
+        (
+            "a uuid the caller minted itself",
+            "4593c38f-43cd-43fe-85f2-59df5646579e".to_string(),
+        ),
+        ("digits alone", "1234567890".to_string()),
+        (
+            "letters of both cases and hyphens",
+            "Team-Web-Latency-01".to_string(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_write_saves_the_definition_under_the_id_it_addresses() {
+    for (case, id) in addressed_ids() {
+        assert!(
+            is_definition_id(&id),
+            "case {case:?}: the row's id {id:?} must be a value the member admits"
+        );
+        // A fresh emulator per row, so the Region holds no definition under the row's id and the
+        // write that names it is the write that creates it.
+        let router = build_router();
+        let mut request = create_request("team/web/latency", "AVG(METRICS())", "METRIC_MATH");
+        request["Id"] = Value::from(id.clone());
+
+        let created = ok(&router, "PutMetricDataQueryDefinition", &request).await;
+        assert_eq!(
+            text(&created, "Id"),
+            id,
+            "case {case:?}: expected the definition saved under the id the write addressed it by, \
+             got {created}"
+        );
+        assert_eq!(
+            text(&created, "Arn"),
+            expected_arn(DEFAULT_REGION, &id),
+            "case {case:?}: expected the ARN of that definition, got {created}"
+        );
+        assert_eq!(
+            (
+                text(&created, "Path"),
+                text(&created, "Expression"),
+                text(&created, "Type")
+            ),
+            (
+                "team/web/latency".to_string(),
+                "AVG(METRICS())".to_string(),
+                "METRIC_MATH".to_string()
+            ),
+            "case {case:?}: expected the query the write saved, got {created}"
+        );
+        let created_at = number(&created, "CreatedAt");
+        assert!(
+            created_at.is_some() && created_at == number(&created, "UpdatedAt"),
+            "case {case:?}: expected a definition nothing has updated yet to carry one instant on \
+             both members, got {created}"
+        );
+
+        // Read back through the reader: what the write answered is what the store holds.
+        let read = ok(
+            &router,
+            "GetMetricDataQueryDefinition",
+            &json!({"Id": id.clone()}),
+        )
+        .await;
+        assert_eq!(
+            read, created,
+            "case {case:?}: expected the reader to report the definition the write answered, got \
+             {read}"
+        );
+
+        // Repeating that very write addresses the same definition rather than creating a second
+        // one, which is what `@idempotent` means for this operation.
+        let repeated = ok(&router, "PutMetricDataQueryDefinition", &request).await;
+        assert_eq!(
+            (text(&repeated, "Id"), number(&repeated, "CreatedAt")),
+            (id.clone(), created_at),
+            "case {case:?}: expected the repeat to leave the same definition with its creation \
+             time, got {repeated}"
+        );
+        let listed = ok(&router, "ListMetricDataQueryDefinitions", &json!({})).await;
+        assert_eq!(
+            listed_paths(&listed),
+            vec!["team/web/latency".to_string()],
+            "case {case:?}: expected the repeated write to leave one definition, got {listed}"
+        );
+
+        // And a write that moves it replaces the path while keeping the identity and the instant
+        // it was created at.
+        let mut moved = create_request("team/web/moved", "m1", "SQL");
+        moved["Id"] = Value::from(id.clone());
+        let updated = ok(&router, "PutMetricDataQueryDefinition", &moved).await;
+        assert_eq!(
+            (
+                text(&updated, "Id"),
+                text(&updated, "Path"),
+                number(&updated, "CreatedAt")
+            ),
+            (id.clone(), "team/web/moved".to_string(), created_at),
+            "case {case:?}: expected the write to replace the path and keep the identity and the \
+             creation time, got {updated}"
+        );
+    }
+}
+
+/// One tag as the wire carries it.
+fn tag(key: &str, value: &str) -> Value {
+    json!({"Key": key, "Value": value})
+}
+
+/// The tags `ListTagsForResource` reports for `arn`, in the order it reports them.
+async fn listed_tags(router: &MultiServiceRouter, arn: &str) -> Vec<(String, String)> {
+    let body = ok(router, "ListTagsForResource", &json!({"ResourceARN": arn})).await;
+    body.get("Tags")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| (text(entry, "Key"), text(entry, "Value")))
+        .collect()
+}
+
+/// Whether `body` carries no member at all, which is what the two tagging writes answer with
+/// (`TagResourceOutput` and `UntagResourceOutput` model none).
+fn carries_no_member(body: &Value) -> bool {
+    body.as_object().is_none_or(serde_json::Map::is_empty)
+}
+
+/// One tagging row: how the create addressed the definition, the tags it submitted, and the tag
+/// set the definition must then hold.
+struct TaggedDefinition {
+    /// What this row is, named in every assertion.
+    case: &'static str,
+    /// The `Id` the create addresses the definition by, or `None` to have one minted.
+    id: Option<&'static str>,
+    /// The `Tags` member the create carries, or `Value::Null` for a create that carries none.
+    submitted: Value,
+    /// The key-value pairs the definition must then hold, in order.
+    applied: Vec<(String, String)>,
+}
+
+#[tokio::test]
+async fn a_definitions_tags_are_read_and_written_through_its_arn() {
+    // The rows differ along how the definition was addressed — an id the caller sent and one the
+    // service minted — and along the tags its create applied: none at all, one and several.
+    let rows: Vec<TaggedDefinition> = vec![
+        TaggedDefinition {
+            case: "a minted id, no tags at the create",
+            id: None,
+            submitted: Value::Null,
+            applied: pairs(&[]),
+        },
+        TaggedDefinition {
+            case: "a minted id, one tag at the create",
+            id: None,
+            submitted: json!([{"Key": "team", "Value": "web"}]),
+            applied: pairs(&[("team", "web")]),
+        },
+        TaggedDefinition {
+            case: "an id the caller sent, several tags at the create",
+            id: Some("Team-Web-Latency-01"),
+            submitted: json!([{"Key": "team", "Value": "web"}, {"Key": "tier", "Value": "edge"}]),
+            applied: pairs(&[("team", "web"), ("tier", "edge")]),
+        },
+        TaggedDefinition {
+            case: "an id the caller sent, no tags at the create",
+            id: Some("4593c38f-43cd-43fe-85f2-59df5646579e"),
+            submitted: Value::Null,
+            applied: pairs(&[]),
+        },
+    ];
+
+    for TaggedDefinition {
+        case,
+        id,
+        submitted,
+        applied,
+    } in rows
+    {
+        let router = build_router();
+        let mut request = create_request("team/web/tagged", "m1", "SQL");
+        if let Some(id) = id {
+            request["Id"] = Value::from(id);
+        }
+        if !submitted.is_null() {
+            request["Tags"] = submitted.clone();
+        }
+        let definition = ok(&router, "PutMetricDataQueryDefinition", &request).await;
+        let arn = text(&definition, "Arn");
+        let definition_id = text(&definition, "Id");
+
+        let reported = listed_tags(&router, &arn).await;
+        assert_eq!(
+            reported, applied,
+            "case {case:?}: expected the tags the create applied to be reported for {arn}, got \
+             {reported:?}"
+        );
+
+        // A key the definition does not carry is appended, and the write answers nothing.
+        let added = ok(
+            &router,
+            "TagResource",
+            &json!({"ResourceARN": arn, "Tags": [tag("env", "prod")]}),
+        )
+        .await;
+        assert!(
+            carries_no_member(&added),
+            "case {case:?}: expected TagResource to answer no member, got {added}"
+        );
+        let mut expected = applied.clone();
+        expected.push(("env".to_string(), "prod".to_string()));
+        let reported = listed_tags(&router, &arn).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the tag the write added to be held, got {reported:?}"
+        );
+
+        // And removing it leaves the set the create applied.
+        let removed = ok(
+            &router,
+            "UntagResource",
+            &json!({"ResourceARN": arn, "TagKeys": ["env"]}),
+        )
+        .await;
+        assert!(
+            carries_no_member(&removed),
+            "case {case:?}: expected UntagResource to answer no member, got {removed}"
+        );
+        let reported = listed_tags(&router, &arn).await;
+        assert_eq!(
+            reported, applied,
+            "case {case:?}: expected the removed key to be gone, got {reported:?}"
+        );
+
+        // Nothing the tagging did touched the definition itself.
+        let read = ok(
+            &router,
+            "GetMetricDataQueryDefinition",
+            &json!({"Id": definition_id}),
+        )
+        .await;
+        assert_eq!(
+            (text(&read, "Path"), text(&read, "Arn")),
+            ("team/web/tagged".to_string(), arn.clone()),
+            "case {case:?}: expected the definition to be unchanged by its tagging, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_definition_is_tagged_through_the_arn_of_the_region_it_belongs_to() {
+    let router = build_router();
+    let path = "team/web/latency";
+
+    // The same path in two Regions is two definitions, each addressed by the ARN that carries its
+    // own Region — so a tag written through one ARN is held by one of them.
+    let mut written: Vec<(&str, String, String)> = Vec::new();
+    for (region, value) in [(DEFAULT_REGION, "east"), (OTHER_REGION, "west")] {
+        let mut request = create_request(path, "m1", "SQL");
+        request["Tags"] = json!([tag("region", value)]);
+        let definition = ok_in_region(&router, region, "PutMetricDataQueryDefinition", &request)
+            .await;
+        written.push((region, text(&definition, "Id"), text(&definition, "Arn")));
+    }
+
+    for (region, id, arn) in &written {
+        assert_eq!(
+            *arn,
+            expected_arn(region, id),
+            "case {region:?}: expected the definition's ARN to carry its own Region, got {arn}"
+        );
+        let expected = pairs(&[(
+            "region",
+            if *region == DEFAULT_REGION {
+                "east"
+            } else {
+                "west"
+            },
+        )]);
+        // The request below is signed for the default Region whichever ARN it names: the ARN is
+        // what addresses the resource.
+        let reported = listed_tags(&router, arn).await;
+        assert_eq!(
+            reported, expected,
+            "case {region:?}: expected the tags of that Region's definition, got {reported:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_arn_naming_no_definition_is_refused_as_each_tagging_operation_words_it() {
+    let router = build_router();
+    let held = text(
+        &ok(
+            &router,
+            "PutMetricDataQueryDefinition",
+            &create_request("team/web/held", "m1", "SQL"),
+        )
+        .await,
+        "Id",
+    );
+    let deleted = text(
+        &ok(
+            &router,
+            "PutMetricDataQueryDefinition",
+            &create_request("team/web/deleted", "m1", "SQL"),
+        )
+        .await,
+        "Id",
+    );
+    ok(
+        &router,
+        "DeleteMetricDataQueryDefinition",
+        &json!({"Id": deleted.clone()}),
+    )
+    .await;
+
+    // The rows differ along WHY the ARN addresses no definition: an id nothing minted, the id of
+    // a definition that was deleted, and the id of a definition of ANOTHER Region than the one
+    // the ARN carries.
+    let missing: Vec<(&str, String)> = vec![
+        (
+            "an id nothing minted",
+            expected_arn(DEFAULT_REGION, "00000000-0000-4000-8000-000000000000"),
+        ),
+        (
+            "the id of a deleted definition",
+            expected_arn(DEFAULT_REGION, &deleted),
+        ),
+        (
+            "a held id under another Region",
+            expected_arn(OTHER_REGION, &held),
+        ),
+    ];
+
+    for (case, arn) in missing {
+        for (operation, request) in tagging_requests(&arn) {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?} through {operation}: expected HTTP 404, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?} through {operation}: expected the not-found class, got {body}"
+            );
+            assert_eq!(
+                (text(&body, "ResourceType"), text(&body, "ResourceId")),
+                ("MetricDataQueryDefinition".to_string(), arn.clone()),
+                "case {case:?} through {operation}: expected the kind and the ARN the request \
+                 named, got {body}"
+            );
+        }
+    }
+
+    // A resource part whose id no definition could be called names no definition at all rather
+    // than an absent one, which each operation words for itself: the two writes in fixed text of
+    // their own, the read in the requirement its member carries.
+    let unusable: Vec<(&str, String)> = vec![
+        (
+            "an id one character past the longest the member admits",
+            expected_arn(
+                DEFAULT_REGION,
+                &"q".repeat(cloudwatch::MAX_DEFINITION_ID_LEN + 1),
+            ),
+        ),
+        (
+            "an id built from characters the member does not admit",
+            expected_arn(DEFAULT_REGION, "not a definition id"),
+        ),
+    ];
+
+    for (case, arn) in unusable {
+        for (operation, request) in tagging_requests(&arn) {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidParameterValueException"),
+                "case {case:?} through {operation}: expected the parameter-value fault, got \
+                 {status} with {body}"
+            );
+            let expected = match operation {
+                "TagResource" => "ARN is invalid.".to_string(),
+                "UntagResource" => "resourceARN is invalid.".to_string(),
+                _ => format!("ResourceARN must be valid and belong to a CloudWatch resource: {arn}"),
+            };
+            assert_eq!(
+                error_message(&body),
+                expected,
+                "case {case:?} through {operation}: expected {expected:?}, got {body}"
+            );
+        }
+    }
+}
+
+/// One request per tagging operation for `arn`, so a row asserts the same ARN through all three.
+fn tagging_requests(arn: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("ListTagsForResource", json!({"ResourceARN": arn})),
+        (
+            "TagResource",
+            json!({"ResourceARN": arn, "Tags": [tag("env", "prod")]}),
+        ),
+        (
+            "UntagResource",
+            json!({"ResourceARN": arn, "TagKeys": ["env"]}),
+        ),
+    ]
 }

@@ -44,13 +44,12 @@ const REGION: &str = "us-east-1";
 /// here rather than read off the crate under test, so the rows assert the wording AWS uses.
 const NODE_NOT_FOUND: &str = "Specified cluster node not found";
 
-/// The sentence an operation whose subject is something INSIDE the cluster — here the node's
-/// volume attachment — states for a cluster ARN this account holds no cluster for: the
-/// condition alone, with no identifier echoed back and the error's class left to the
-/// response's error-code field. Spelled out here rather than read off the crate under test, so
-/// the rows assert the wording AWS uses. (That the lookup for the cluster RESOURCE states its
-/// class in front of it is the `cluster_lookup_refusal_sentence` suite's table.)
-const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+/// The sentence the lookup for a cluster addressed by its minted ARN states when this account
+/// holds no cluster for it: that lookup's own class in front of the condition, with no
+/// identifier echoed back. Spelled out here rather than read off the crate under test, so
+/// the rows assert the wording AWS uses. (That every operation resolving the ARN states it is
+/// the `cluster_lookup_refusal_sentence` suite's table.)
+const ARN_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
 
 /// A well-formed `ClusterArn` (pattern
 /// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12}$`) this account holds
@@ -142,7 +141,7 @@ async fn an_unresolvable_node_reference_is_refused_the_modelled_not_found() {
                 "NodeId": &node.instance_id,
                 "VolumeId": VOLUME,
             }),
-            CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
     ];
 

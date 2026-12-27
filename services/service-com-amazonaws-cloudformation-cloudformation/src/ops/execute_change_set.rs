@@ -267,7 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|change_set| {
                     (
                         change_set.change_set_id.clone(),
-                        change_set.template_body.clone(),
+                        // The document this execution DEPLOYS — the submitted body with the
+                        // snippets its `AWS::Include` transforms named spliced in — which is
+                        // the template whose parameters are resolved here.
+                        change_set.included_body().to_string(),
                         change_set.parameters.clone(),
                         // What a DRIFT-AWARE execution has to put back is read below, off
                         // the resources the stack has right now.
@@ -481,6 +484,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::resource_import`]).
             let imports_resources = change_set.change_set_type == change_set_type::IMPORT;
             let template_body = change_set.template_body.clone();
+            // ...and that body with the `AWS::Include` snippets the creation read spliced
+            // into it, which is the document the plan was computed from and the one this
+            // execution deploys ([`crate::state::StoredStack::included_template_body`]).
+            let included_template_body = change_set.included_template_body.clone();
             // The parameters this execution deploys: the change set's own values in force,
             // with every SSM-typed one carrying the value Parameter Store held when this
             // call resolved it just above.
@@ -699,6 +706,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stack.hold_previous_configuration(Some(stack.configuration()));
             }
             stack.set_template_body(template_body, processed_template);
+            // The spliced document travels with it: the body the stack deploys is the one
+            // the change set's creation processed, so the intrinsic reaches no service that
+            // owns a resource of this stack.
+            if let Some(included) = included_template_body {
+                stack.set_processed_template_body(included);
+            }
             stack.parameters = parameters;
             stack.capabilities = capabilities;
             // The tag set the stack's resources carry, read before the change set's own is

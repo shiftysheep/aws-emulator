@@ -53,15 +53,17 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// `ClientId` that names no app client at all: fixed text in full.
 const APP_CLIENT_NOT_FOUND: &str = "User pool client does not exist.";
 
-/// The sentence `UpdateUserPoolDomain` answers when the pool it names is not
-/// configured with the domain it names, because another stored pool holds it.
+/// The sentence the operations addressed by the `UserPoolId` + `Domain` pair —
+/// `UpdateUserPoolDomain` and `DeleteUserPoolDomain` — answer when the pool they name is not
+/// configured with the domain they name, because another stored pool holds it.
 const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
-/// The sentence `CreateUserPoolDomain` answers for a name ANOTHER pool holds.
-const DOMAIN_OF_ANOTHER_POOL_EXISTS: &str = "Domain already associated with another user pool.";
+/// The sentence `CreateUserPoolDomain` answers for a name that is already in use, whichever
+/// pool holds it.
+const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
 
 /// The sentence `DeleteUserPoolDomain` answers for every pair that resolves to no
-/// domain of the pool it names.
+/// LIVE domain at all.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
 /// The sentence `UpdateUserPoolDomain` answers for a pair that resolves nothing.
@@ -506,7 +508,7 @@ async fn a_domain_of_another_pool_is_a_parameter_mismatch_not_a_missing_resource
                 "CreateUserPoolDomain",
                 json!({ "UserPoolId": claimant, "Domain": domain }),
                 "InvalidParameterException",
-                DOMAIN_OF_ANOTHER_POOL_EXISTS,
+                DOMAIN_ALREADY_EXISTS,
             ),
             (
                 "removing a name another pool holds",
@@ -523,9 +525,8 @@ async fn a_domain_of_another_pool_is_a_parameter_mismatch_not_a_missing_resource
                 DOMAIN_NOT_CONFIGURED,
             ),
             // The controls: a name the claimant holds no domain under is each
-            // operation's own refusal, which the mismatch above must not be
-            // flattened into — the delete answers one sentence for every pair it
-            // cannot resolve, the reconfiguration its own.
+            // operation's own refusal for a pair that resolves NO live domain,
+            // which the cross-pool mismatch above must not be flattened into.
             (
                 "removing a name nothing created",
                 "DeleteUserPoolDomain",

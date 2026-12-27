@@ -59,10 +59,9 @@ const INDEX: &str = "ByGpk";
 /// these rows are held to: the invalid-token sentence, with no reason clause behind it.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// That sentence with the key schema's own mismatch behind it, which is what the read that
-/// DETAILS a mismatch states for a token of the TABLE's key attributes that is not that key.
-const START_KEY_MISMATCH_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// The clause the key schema states for a `Key` MEMBER that is not the table's primary key,
+/// which a refused resume token never carries behind its own sentence.
+const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
 /// attributes up to 32 levels deep", "Service, Account, and Table Quotas"), whole: the
@@ -156,56 +155,43 @@ fn nested(levels: usize) -> Value {
 async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_alone() {
     let router = seeded().await;
 
-    // Each row: HOW the token fails to be a key of the schema being paged, the index the
-    // read pages (`None` for the base table), and the whole message the read that DETAILS a
-    // mismatch against the TABLE's key schema (`Scan`) states for it.
-    let rows: Vec<(&str, Option<&str>, Value, &str)> = vec![
-        (
-            "a key attribute left out",
-            None,
-            json!({"pk": {"S": "p"}}),
-            START_KEY_MISMATCH_DETAILED,
-        ),
+    // Each row: HOW the token fails to be a key of the schema being paged, and the index the
+    // read pages (`None` for the base table). Every one of them earns the one fixed sentence,
+    // whichever read carries it.
+    let rows: Vec<(&str, Option<&str>, Value)> = vec![
+        ("a key attribute left out", None, json!({"pk": {"S": "p"}})),
         (
             "an attribute the schema declares no key for",
             None,
             json!({"title": {"S": "river song"}}),
-            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
         ),
         (
             "a key attribute of another type",
             None,
             json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
-            START_KEY_MISMATCH_DETAILED,
         ),
-        ("no attribute at all", None, json!({}), START_KEY_INVALID),
+        ("no attribute at all", None, json!({})),
         (
             "an index cursor missing the table's half",
             Some(INDEX),
             json!({"gpk": {"S": "g"}}),
-            START_KEY_INVALID,
         ),
         (
             "an index cursor carrying an attribute neither schema declares",
             Some(INDEX),
             json!({"gpk": {"S": "g"}, "pk": {"S": "p"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
         ),
     ];
 
-    for (case, index, token, by_scan) in rows {
+    for (case, index, token) in rows {
         for operation in ["Query", "Scan"] {
-            let expected = match operation {
-                "Query" => START_KEY_INVALID,
-                _ => by_scan,
-            };
+            let expected = START_KEY_INVALID;
             // The projection the read asks for does not decide the token: the default and
             // the one that projects nothing earn the same sentence.
             for select in [Value::Null, json!("COUNT")] {
@@ -229,6 +215,11 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_a
                 assert_eq!(
                     stated, expected,
                     "case {case:?}: expected exactly {expected:?}, got {stated:?}"
+                );
+                assert!(
+                    !stated.contains(KEY_SCHEMA_MISMATCH),
+                    "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} belongs to a `Key` \
+                     member rather than behind the sentence, got {stated:?}"
                 );
             }
         }

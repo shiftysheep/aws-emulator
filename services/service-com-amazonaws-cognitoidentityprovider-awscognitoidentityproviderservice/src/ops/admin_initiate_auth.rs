@@ -811,12 +811,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                 // needs to confirm it. `AuthParameters`: "Add `DEVICE_KEY` if you
                 // want to bypass multi-factor authentication with a remembered
                 // device" — the device the request presented, if any.
-                authentication_result.new_device_metadata = guard.track_sign_in_device(
+                guard.track_sign_in_device(
                     &input.user_pool_id,
                     &username,
                     auth_parameters.get(DEVICE_KEY).map(String::as_str),
                     &crate::state::DeviceOrigin::of(ctx.parts()),
                     now,
+                    &mut authentication_result,
                 );
                 Ok(AdminInitiateAuthOutput {
                     challenge_name: None,
@@ -1288,12 +1289,13 @@ async fn custom_sign_in(
                     &crate::state::Authentication::unstated(),
                 )
                 .ok_or_else(internal_error)?;
-            authentication_result.new_device_metadata = guard.track_sign_in_device(
+            guard.track_sign_in_device(
                 &input.user_pool_id,
                 &username,
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 &crate::state::DeviceOrigin::of(ctx.parts()),
                 now,
+                &mut authentication_result,
             );
             Ok(AdminInitiateAuthOutput {
                 challenge_name: None,

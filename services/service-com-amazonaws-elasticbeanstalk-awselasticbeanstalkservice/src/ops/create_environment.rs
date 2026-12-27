@@ -662,9 +662,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // an InvalidParameterValue error." A terminated environment no longer
         // holds its name.
         let name_taken = store
-            .environment_name_index
-            .get(&environment_name)
-            .and_then(|id| store.environments.get(id))
+            .environment_named(&region, &environment_name)
             .is_some_and(|existing| !existing.is_terminated());
         if name_taken {
             return Err(CreateEnvironmentError::invalid_parameter_value(format!(

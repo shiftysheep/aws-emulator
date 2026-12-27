@@ -28,13 +28,13 @@
 //! Beside them: an `Identifier` no tenant carries is `EntityNotFound`, and the verification
 //! is a REPORT — it changes nothing a later caller sees.
 //!
-//! The third rule is the one the DNS configuration decides for the tenant itself: a domain
-//! is reported `active` only once a viewer asking for it reaches the tenant — the domain
-//! resolves to the routing endpoint of the connection group the tenant is routed through AND
-//! the certificate it would be served over has been issued — and `inactive` until then. The
-//! association alone does neither, so a domain a create has just associated is `inactive`,
-//! and every path that serializes a tenant (the create, a read, a listing's summary, an
-//! update) reports the one status.
+//! The third rule is the one the tenant's own record carries: a domain is reported `active`
+//! once CloudFront can serve it — the certificate it would be served over exists, which is what
+//! the model's own status reasons are about — and `inactive` until then. The association alone
+//! does not make it servable, so a domain whose create asked CloudFront for a certificate is
+//! `inactive` until that certificate is issued, and every path that serializes a tenant (the
+//! create, a read, a listing's summary, an update) reports the one status. Where the customer's
+//! DNS record points is the FIRST rule's question and no part of this one.
 //!
 //! The rows differ along everything the rules generalise over: which endpoint the domain
 //! resolves to (the tenant's own connection group, another connection group, a
@@ -693,21 +693,22 @@ fn listed_summary<'a>(answer: &'a Answer, id: &str) -> &'a Node {
         .unwrap_or_else(|| panic!("the listing carries no summary for {id}: {}", answer.raw))
 }
 
-/// A tenant's domain is `active` only once a viewer asking for it reaches the tenant: the
-/// domain has to resolve to the routing endpoint of the connection group the tenant is
-/// routed through, and the certificate it is served over has to have been issued. So the
-/// domains a create has just associated are all `inactive` — the association is a claim on
-/// the name, not a route to it — and once the issuance the clock owes is due exactly the
-/// domain that points at the tenant's own routing endpoint reads `active`, while a domain
-/// pointing at another CloudFront endpoint and a domain in a zone this service holds no
-/// record for stay `inactive`.
+/// A tenant's domain is `active` once CloudFront can SERVE it: the certificate it is served
+/// over has to exist, which is what the model's own status reasons are about — the one
+/// `inactive` reason is `domain-control-not-established`, and every `active` one names the
+/// certificate covering the name. So the domains a create has just associated are all
+/// `inactive` while the certificate it asked CloudFront for is still being validated, and once
+/// that issuance falls due every one of them reads `active`, whatever the DNS record for it
+/// says: where the customer's record points is `VerifyDnsConfiguration`'s own question, which
+/// the rows above assert, and no part of the tenant's own status.
 ///
 /// The rows differ along what each domain resolves to (the tenant's own connection group,
 /// another connection group, a distribution's own edge domain, nothing at all), the case the
-/// name is written in, and its length; the four serialization paths — the create, the read,
-/// a listing's summary and an update — are each asserted to report the one status.
+/// name is written in, and its length — none of which decides the status; the four
+/// serialization paths (the create, the read, a listing's summary and an update) are each
+/// asserted to report the one status.
 #[tokio::test]
-async fn a_tenant_domain_is_active_only_once_it_points_at_the_tenants_routing_endpoint() {
+async fn a_tenant_domain_is_active_once_the_certificate_that_covers_it_is_issued() {
     let router = emulator();
     let distribution_id = multi_tenant_distribution(&router, "ref-domain-status").await;
     let (own_group, own_endpoint) = connection_group(&router, "domain-status-own").await;
@@ -760,18 +761,11 @@ async fn a_tenant_domain_is_active_only_once_it_points_at_the_tenants_routing_en
         created.raw
     );
 
-    // Once the issuance the clock owes is due, the DNS record decides each domain.
+    // Once the issuance the clock owes is due, every domain the certificate covers is served.
     let read = awaited_active_domain(&router, &tenant_id, &own_endpoint_mixed).await;
     let expected: Vec<(String, String)> = held
         .iter()
-        .map(|domain| {
-            let status = if domain.eq_ignore_ascii_case(&own_endpoint) {
-                DOMAIN_STATUS_ACTIVE
-            } else {
-                DOMAIN_STATUS_INACTIVE
-            };
-            (domain.clone(), status.to_string())
-        })
+        .map(|domain| (domain.clone(), DOMAIN_STATUS_ACTIVE.to_string()))
         .collect();
     let reported = domains_of(read.root());
     assert_eq!(

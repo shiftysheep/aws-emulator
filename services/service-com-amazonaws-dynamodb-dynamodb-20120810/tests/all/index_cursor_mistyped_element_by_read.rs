@@ -365,10 +365,8 @@ async fn the_mistyped_element_outranks_everything_else_wrong_with_the_token() {
 
     // The other side of RULE 2: a token whose every INDEX key element carries its declared
     // type is held to the shape of the schema being paged — a token SHORT of an element either
-    // schema declares earns the fixed sentence on either read, while one NAMING an attribute
-    // neither schema declares states a key element that order does not match, which the read
-    // that details a mismatch tells behind the sentence.
-    let detailed = format!("{INVALID}: The provided key element does not match the schema");
+    // schema declares and one NAMING an attribute neither schema declares are each no cursor of
+    // that order, so each earns the fixed sentence on either read.
     let shaped: Vec<(&str, Value, &str)> = vec![
         (
             "the index key alone, both table keys left out",
@@ -379,7 +377,7 @@ async fn the_mistyped_element_outranks_everything_else_wrong_with_the_token() {
             "a spare attribute beside the whole cursor",
             json!({"gpk": {"S": "OPEN"}, "gsk": {"N": "2"}, "pk": {"S": "one"},
                    "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            detailed.as_str(),
+            INVALID,
         ),
         (
             "the index sort key left out",
@@ -388,12 +386,9 @@ async fn the_mistyped_element_outranks_everything_else_wrong_with_the_token() {
         ),
         ("no attribute at all", json!({}), INVALID),
     ];
-    for (case, token, by_scan) in shaped {
+    for (case, token, stated_for_it) in shaped {
         for operation in ["Query", "Scan"] {
-            let expected = match operation {
-                "Query" => INVALID,
-                _ => by_scan,
-            };
+            let expected = stated_for_it;
             let case = format!("{case} on {operation}");
             let stated = refusal(
                 &router,

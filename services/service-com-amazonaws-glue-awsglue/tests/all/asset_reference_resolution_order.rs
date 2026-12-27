@@ -24,7 +24,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, catalog_refusal_document, emulator, error_code, error_message, ok};
 
 /// The longest `AssetIdentifier` the model accepts: "len 1..1087" on `AssetId`
 /// (`smithy_query operation=PutAttachment`), whose pattern `^[a-zA-Z0-9\-\:\/\.\_\*]+$` is
@@ -89,10 +89,10 @@ async fn glossary_term(router: &MultiServiceRouter, glossary_id: &str, name: &st
 }
 
 /// The `Message` this surface refuses an identifier it holds no asset under with, pinned
-/// exactly: the sentence itself, with the identifier from the request as its one variable
-/// part.
+/// exactly: the catalog's own refusal body around the sentence, with the identifier from the
+/// request as its one variable part.
 fn expected_asset_miss(identifier: &str) -> String {
-    format!("Asset not found: {identifier}")
+    catalog_refusal_document(&format!("Asset not found: {identifier}"))
 }
 
 /// The `Message` an association refuses a term id it holds no live term under with, worded

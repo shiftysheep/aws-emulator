@@ -34,7 +34,12 @@ pub struct AutomationExecution {
     pub automation_execution_status: Option<String>,
     pub step_executions: Option<Vec<StepExecution>>,
     pub step_executions_truncated: bool,
-    pub parameters: Option<std::collections::HashMap<String, Vec<String>>>,
+    /// "The key-value map of execution parameters, which were supplied when calling
+    /// StartAutomationExecution", held in an `indexmap::IndexMap` rather than a `HashMap` so
+    /// the entries are serialized in the order they were supplied in — the start's own
+    /// `Parameters` for an execution that walks the runbook, and the `TargetMaps` entry it was
+    /// derived from for a child of a rate-controlled start (`crate::state::automation`).
+    pub parameters: Option<insertion_ordered::HashMap<String, Vec<String>>>,
     pub outputs: Option<std::collections::HashMap<String, Vec<String>>>,
     pub failure_message: Option<String>,
     pub warning_message: Option<String>,
@@ -45,7 +50,9 @@ pub struct AutomationExecution {
     pub current_action: Option<String>,
     pub target_parameter_name: Option<String>,
     pub targets: Option<Vec<Target>>,
-    pub target_maps: Option<Vec<std::collections::HashMap<String, Vec<String>>>>,
+    /// "The specified key-value mapping of document parameters to target resources", echoed
+    /// back entry by entry in the order the start wrote them, in the same order-preserving map.
+    pub target_maps: Option<Vec<::indexmap::IndexMap<String, Vec<String>>>>,
     pub resolved_targets: Option<ResolvedTargets>,
     pub max_concurrency: Option<String>,
     pub max_errors: Option<String>,

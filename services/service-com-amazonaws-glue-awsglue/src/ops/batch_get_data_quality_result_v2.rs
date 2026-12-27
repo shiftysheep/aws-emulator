@@ -95,12 +95,15 @@ const MIN_RESULT_IDS: usize = 1;
 /// The most result ids one batch may address — see [`MIN_RESULT_IDS`].
 const MAX_RESULT_IDS: usize = 100;
 
-/// The member path a constraint clause names ONE element of `ResultIds` by: the list member as
-/// the wire spells it, lower-camel-cased, then the element's index and the list's own member
-/// step — the spelling the request walk gives a list element's leaf, so a clause this operation
-/// states itself reads exactly like one the boundary states for a pattern it CAN compile.
-fn result_ids_member_path(index: usize) -> String {
-    format!("resultIds.{index}.member")
+/// The most characters ONE result id may carry, from the element's own constraint (the member
+/// of `DataQualityResultV2IdList`, a `HashString` of `length 1..255`), enforced here for the
+/// reason [`MIN_RESULT_IDS`] is — exactly as the V1 batch read of results beside this one
+/// enforces the same element bound.
+const MAX_RESULT_ID_LENGTH: usize = 255;
+
+/// Whether one element of `ResultIds` is inside the bounds its own member declares.
+fn addresses_a_result(result_id: &str) -> bool {
+    (1..=MAX_RESULT_ID_LENGTH).contains(&result_id.chars().count())
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -181,28 +184,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member declares, or one without the grammar every data quality result id
         // carries, names no result that could ever have been published, so reporting it in
         // `ResultsNotFound` would tell the caller the request was well-formed and that the
-        // result simply does not exist.
-        if !(MIN_RESULT_IDS..=MAX_RESULT_IDS).contains(&input.result_ids.len()) {
+        // result simply does not exist. Each carries the error CLASS alone
+        // ([`rejected_result_ids`]): what the caller is told is that this `ResultIds` is not one
+        // this read serves, whichever of its requirements the element missed.
+        if !(MIN_RESULT_IDS..=MAX_RESULT_IDS).contains(&input.result_ids.len())
+            || !input.result_ids.iter().all(|result_id| {
+                addresses_a_result(result_id)
+                    && crate::service::is_modelled_hash_string(result_id)
+                    && crate::state::is_data_quality_result_id(result_id)
+            })
+        {
             return Err(rejected_result_ids());
-        }
-        for (index, result_id) in input.result_ids.iter().enumerate() {
-            if let Some(message) = crate::service::hash_string_pattern_refusal(
-                &result_ids_member_path(index),
-                result_id,
-            ) {
-                return Err(
-                    BatchGetDataQualityResultV2ErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(message),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
-            }
-            if !crate::state::is_data_quality_result_id(result_id) {
-                return Err(rejected_result_ids());
-            }
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

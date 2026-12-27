@@ -80,8 +80,8 @@ use ::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end::{
     WarehouseDatabase, WireSession,
 };
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    data_shares, database_principals, join_planning, query_plan, redshift_sql, table_distribution,
-    warehouse, TempRelations, MAX_SCHEMAS_PER_DATABASE,
+    data_shares, database_principals, join_planning, query_plan, redshift_sql, table_constraints,
+    table_distribution, warehouse, TempRelations, MAX_SCHEMAS_PER_DATABASE,
 };
 use ::service_common::sql_wire_planes::catalog_views;
 use ::service_common::sql_wire_planes::session::{command_tag, Answer};
@@ -574,15 +574,20 @@ impl ClusterSql {
         };
         match translated {
             // A `CREATE TABLE` of this dialect carries the storage attributes of
-            // this warehouse, and the reading above took them off the statement
-            // the engine runs: they are recorded once the table is really there,
+            // this warehouse, and the KEYS this warehouse catalogues without
+            // enforcing; the reading above took both off the statement the
+            // engine runs, so each is recorded once the table is really there,
             // because the catalogue this warehouse publishes is what reports
-            // them and the engine keeps no account of them.
+            // them and the engine keeps no account of either.
             Translated::Run(sql) => {
+                session.bind_relation_resolution(&sql);
                 let ran = run_on_the_database(session, view, statement, &sql);
                 if matches!(&ran, Reading::Answered(DialectReading::Answered(_))) {
                     if let Some(attributes) = warehouse_statements::storage_attributes(statement) {
                         session.record_storage(attributes);
+                    }
+                    if let Some(declared) = table_constraints::declared(statement) {
+                        session.record_constraints(declared);
                     }
                 }
                 ran
@@ -602,6 +607,7 @@ impl ClusterSql {
                     )));
                 }
                 held.temporary.insert(relation.to_ascii_lowercase());
+                session.bind_relation_resolution(&sql);
                 run_on_the_database(session, view, statement, &sql)
             }
             Translated::CreateSchema {

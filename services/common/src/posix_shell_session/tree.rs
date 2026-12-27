@@ -53,6 +53,19 @@ impl ShellSession {
         )
     }
 
+    /// Whether `path` names something no filesystem these sessions stand for resolves — a
+    /// component past `NAME_MAX`, or a whole path past `PATH_MAX`, both counted in BYTES
+    /// ([`crate::posix_shell_volume::path_within_the_limits`]) — as the refusal every
+    /// operation on such a path reports, and `None` for a path inside both.
+    ///
+    /// Asked BEFORE the tree is touched, by every file operation of the shared utilities: a
+    /// path a filesystem cannot resolve is not a path that is missing, so it is reported as the
+    /// `ENAMETOOLONG` it is rather than as a path there is nothing at.
+    pub(super) fn name_refusal(&self, path: &str) -> Option<FileRefusal> {
+        (!crate::posix_shell_volume::path_within_the_limits(&self.at(path)))
+            .then_some(FileRefusal::NameTooLong)
+    }
+
     /// The ABSOLUTE path `path` names, as a machine resolves one: a path a program named
     /// without a directory is taken against the directory the session is in, and `.` and `..`
     /// are resolved away (`crate::posix_shell_volume::resolved_path`).
@@ -114,6 +127,35 @@ impl ShellSession {
         match &self.volume {
             Some(volume) => volume.read_bytes(&self.at(path)),
             None => Some(self.files.get(&file_path(&self.at(path))?)?.clone().into_bytes()),
+        }
+    }
+
+    /// [`Self::read_path_bytes`] for a reader that states how many bytes of the file it will
+    /// take: `wanted` is that count, and `None` is a reader that states none.
+    ///
+    /// It differs for a character DEVICE only, which has no end of its own and answers as many
+    /// bytes as the read asks it for
+    /// ([`crate::posix_shell_volume::ShellVolume::read_bytes_up_to`]) — so a utility taking a
+    /// stated number of bytes off one (`head -c <n> /dev/zero`) is answered that many instead
+    /// of the block a reader naming no count gets. The count is the program's own text, so it
+    /// is weighed against the allowance this run holds for its caller
+    /// ([`ShellSession::holding_at_most`]) before anything is materialised: a device read is
+    /// one of the places a line can make this process hold bytes, and it spends the same
+    /// allowance the captures and the kept streams do.
+    pub(super) fn read_path_bytes_up_to(
+        &self,
+        path: &str,
+        wanted: Option<usize>,
+    ) -> Option<Vec<u8>> {
+        match (&self.volume, wanted) {
+            (Some(volume), Some(wanted)) => {
+                let asked = match self.stream_room() {
+                    Some(room) => wanted.min(room),
+                    None => wanted,
+                };
+                volume.read_bytes_up_to(&self.at(path), asked)
+            }
+            _ => self.read_path_bytes(path),
         }
     }
 
@@ -373,8 +415,9 @@ impl ShellSession {
     /// makes one and then enters it or asks about it finds the directory it just made, as it
     /// does on a host. The only answer that is not success is a FILE already holding that
     /// path, or a tree already holding as many directories as it holds files
-    /// ([`Bounds::files`]), which is the ceiling at that growth site — and a path of an
-    /// environment whose storage is read-only there
+    /// ([`Bounds::files`]), which is the ceiling at that growth site — reached as the walk
+    /// proceeds, so a path of very many components is refused before its ancestors are held
+    /// rather than after — and a path of an environment whose storage is read-only there
     /// ([`Self::outside_the_writable_directories`]).
     pub(super) fn tree_make_directories(&mut self, path: &str) -> bool {
         let resolved = self.at(path);
@@ -395,6 +438,19 @@ impl ShellSession {
         let mut made: Vec<String> = Vec::new();
         let mut walked = String::new();
         for segment in key.split('/').filter(|segment| !segment.is_empty()) {
+            // The ceiling BEFORE this ancestor is held, not after the whole path has been
+            // walked: the components are the program's own text, so a path naming more of
+            // them than the tree may hold costs this process the ancestors it may hold and
+            // no more.
+            if self
+                .made_directories
+                .len()
+                .saturating_add(made.len())
+                .saturating_add(1)
+                > self.config.bounds.files
+            {
+                return false;
+            }
             if walked.is_empty() {
                 if absolute {
                     walked.push('/');
@@ -407,9 +463,6 @@ impl ShellSession {
                 return false;
             }
             made.push(walked.clone());
-        }
-        if self.made_directories.len().saturating_add(made.len()) > self.config.bounds.files {
-            return false;
         }
         self.made_directories.extend(made);
         true

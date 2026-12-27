@@ -12,9 +12,8 @@
 //! (`BadRequestException`) from an uninitialized account (`UninitializedAccountException`)
 //! from a missing resource (`ResourceNotFoundException`) by the code alone.
 //!
-//! A store comes up holding an onboarding of NO account, and `InitializeService` is what
-//! records one, so a row that needs an account this service holds no initialization of needs
-//! nothing of its own, and a row that recorded an onboarding states that precondition again
+//! A store comes up holding the initialization of the account this emulator serves, so a row
+//! that needs an account this service holds no initialization of states that precondition
 //! through `Mgn::withdraw_initialization`, which takes that record back out. What the gate
 //! serves for an account whose onboarding IS recorded is
 //! `account_gate_serves_the_served_account.rs`, and what it refuses for an account with no

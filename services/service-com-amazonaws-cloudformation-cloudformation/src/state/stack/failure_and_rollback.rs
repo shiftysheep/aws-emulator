@@ -418,6 +418,41 @@ impl StoredStack {
             .collect()
     }
 
+    /// Open the unwind a failed CREATE owes, in the form the request that started it asked
+    /// for.
+    ///
+    /// `OnFailure` "determines what action will be taken if stack creation fails", and the
+    /// action it named is what the create gets WHENEVER that failure lands: `DELETE` takes the
+    /// stack itself away (`DELETE_IN_PROGRESS`, settling on `DELETE_COMPLETE` once the
+    /// resources it made are gone), and every other value rolls the create back
+    /// ([`Self::begin_rollback`], which is the documented default). A request that asked for
+    /// the failed state to be kept never reaches here — the caller said what it wanted left
+    /// behind.
+    ///
+    /// Both unwinds take down what the create had made in the services that own those
+    /// resources, which is the caller's to drive ([`provisioning::unwind`]) before the terminal
+    /// status falls due; the difference is the status the stack walks to, and whether it is
+    /// still there under its name afterwards.
+    ///
+    /// The ONE place that reading is made, because a create fails at several instants — in the
+    /// call that started it, and later, when a wait for an owning service runs out, a withheld
+    /// resource's own create is refused, a success signal does not arrive or a rollback trigger
+    /// fires — and a client that asked for one action and polls for what it asks for must not
+    /// get another because of WHEN the failure happened to land.
+    pub fn begin_failed_create_unwind(&mut self, now: SystemTime, reason: String) {
+        if self.deletes_itself_on_failure() {
+            self.begin_transition(
+                now,
+                status::DELETE_IN_PROGRESS,
+                status::DELETE_COMPLETE,
+                Some(new_operation_id()),
+                self.client_request_token.clone(),
+            );
+            return;
+        }
+        self.begin_rollback(now, reason);
+    }
+
     /// Open the ROLLBACK a failed create owes: the stack moves to `ROLLBACK_IN_PROGRESS`
     /// carrying the reason the create failed, and `ROLLBACK_COMPLETE` becomes due one
     /// [`STATUS_TRANSITION_DELAY`] later.

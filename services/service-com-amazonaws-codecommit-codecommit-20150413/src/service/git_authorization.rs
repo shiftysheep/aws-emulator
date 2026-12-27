@@ -75,6 +75,7 @@
 //! The decision is taken with no guard of this service's own store held, and it
 //! writes to neither store it reads.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use ::base64::Engine as _;
@@ -290,34 +291,37 @@ pub struct GitPrincipal {
 impl GitPrincipal {
     /// Whether the policies in force permit `action` on the repository `resource`
     /// for the authorization step about `reference` — `None` for a step that is
-    /// about no particular reference.
-    pub fn permits(&self, action: &str, resource: &str, reference: Option<&str>) -> bool {
-        self.decide(action, resource, reference).is_ok()
+    /// about no particular reference — with `tags` the tags that repository carries
+    /// at request time.
+    pub fn permits(
+        &self,
+        action: &str,
+        resource: &str,
+        reference: Option<&str>,
+        tags: &BTreeMap<String, String>,
+    ) -> bool {
+        self.decide(action, resource, reference, tags).is_ok()
     }
 
     /// The same decision with its reason: `Err` carries the clause naming which of
     /// IAM's rules refused the step, which is what the refusal's sentence closes with.
     ///
-    /// [`REFERENCES_KEY`] is declared as a key this request MODELS whether or not
-    /// this step carries a value for it, which is what makes IAM's `IfExists` and
-    /// `Null` readings of it decidable: absence means the step carries no reference,
-    /// not that the key is unknown here.
+    /// The condition context is this service's one context
+    /// ([`crate::service::condition_context`]): the repository's tags as they stand, and
+    /// [`REFERENCES_KEY`] declared whether or not this step carries a value for it, which
+    /// is what makes IAM's `IfExists` and `Null` readings of it decidable — absence means
+    /// the step carries no reference, not that the key is unknown here.
     pub fn decide(
         &self,
         action: &str,
         resource: &str,
         reference: Option<&str>,
+        tags: &BTreeMap<String, String>,
     ) -> Result<(), String> {
-        let context: Vec<(String, String)> = reference
-            .map(|reference| vec![(REFERENCES_KEY.to_string(), reference.to_string())])
-            .unwrap_or_default();
-        let published = [REFERENCES_KEY];
-        // An identity-based document states no `Principal` element, so the decision
-        // rests on the action, the resource and the condition context.
-        let request = iam::Request::new(action, resource, &[])
-            .with_context(&context)
-            .with_published_keys(&published);
-        self.policies.decide(action, &request)
+        let context =
+            crate::service::condition_context::ConditionContext::new(Some(tags), reference);
+        self.policies
+            .decide(action, &context.request(action, resource))
     }
 }
 

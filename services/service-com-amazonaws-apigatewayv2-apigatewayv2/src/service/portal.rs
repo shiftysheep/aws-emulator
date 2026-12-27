@@ -220,7 +220,7 @@ fn resolve<'s, 'r>(
 ///   answered by this plane. (A portal this emulator could open no socket for carries its own
 ///   path there instead, which the path-style resolution above claims.)
 /// * the default domain it publishes — the address this service announced for the portal
-///   ([`crate::state::published_portal_default_domain_name`]), which a consumer writes in a
+///   ([`crate::state::portal_default_domain_name`]), which a consumer writes in a
 ///   `Host` header;
 /// * and the `DomainName` the account brought ("You can provide a custom domain to override
 ///   this value").

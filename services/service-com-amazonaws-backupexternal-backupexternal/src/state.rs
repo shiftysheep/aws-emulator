@@ -21,6 +21,7 @@ use crate::ops::types::{
     ApplianceListMember, ApplianceNetworkConfigurationForCreate,
     ApplianceNetworkConfigurationForGetAppliance, ApplianceNetworkConfigurationForUpdate,
     ApplianceNodeListMember, GetAgentUpgradeSettingsOutput, GetApplianceOutput, GetNodeOutput,
+    GetResourceProviderOutput, ResourceProviderConfiguration, ResourceTargetConfigurations,
     VerifiedApplianceNodeListMember,
 };
 
@@ -32,6 +33,8 @@ mod appliance_role;
 mod create_idempotency;
 /// The NODES an appliance holds, and how a listing of them is paged.
 mod nodes;
+/// The RESOURCE PROVIDERS an appliance holds, and the lifecycle of their synchronisation.
+mod resource_providers;
 /// The `AwsTagMap` constraints no boundary walk applies.
 mod tag_constraints;
 
@@ -39,6 +42,7 @@ pub use appliance_image::*;
 pub use appliance_role::*;
 pub use create_idempotency::*;
 pub use nodes::*;
+pub use resource_providers::*;
 pub use tag_constraints::*;
 
 /// The ARN namespace (and SigV4 signing name) of this service, as the model's
@@ -156,6 +160,12 @@ pub struct ComAmazonawsBackupexternalBackupexternalState {
     /// parameters is refused rather than answered with that appliance
     /// ([`CreateTokenRecord`]). Scoped by region, like the appliance itself.
     pub create_tokens: BTreeMap<String, CreateTokenRecord>,
+    /// Every resource provider this emulator holds, keyed by its own `ResourceProviderArn` —
+    /// the store `CreateResourceProvider` mints into, `GetResourceProvider` reads and
+    /// `StartResourceProviderSync` starts a synchronisation on. Each record holds the
+    /// `ClientToken` its create carried, so a repeat under one token is answered with the
+    /// provider that call minted rather than minting a second one.
+    pub resource_providers: BTreeMap<String, ResourceProvider>,
     /// The secret THIS store's pagination tokens are authenticated under, so a `NextToken`
     /// this service never issued names no page.
     pub page_token_key: PageTokenKey,
@@ -391,10 +401,11 @@ impl AgentUpgradeSettings {
     }
 }
 
-/// A management-status transition the clock owes an appliance.
+/// A status transition the clock owes a stored resource: an appliance's management status,
+/// or a resource provider's own status.
 #[derive(Debug, Clone)]
 pub struct PendingTransition {
-    /// The management status the appliance reaches when this falls due.
+    /// The status the resource reaches when this falls due.
     pub status: String,
     /// When it falls due, on the emulator's own clock.
     pub due: Instant,
@@ -638,9 +649,41 @@ impl Appliance {
         FORCE_DELETABLE_STATUSES.contains(&self.management_status.as_str())
     }
 
+    /// Whether this appliance holds a node that could still CONFIRM its deletion.
+    ///
+    /// A deletion waits for the appliance to confirm it — that wait is what
+    /// `DeleteApplianceInput$Force` is the way around ("delete the appliance without waiting
+    /// for the appliance to confirm the deletion") — and it is the deployed nodes that
+    /// confirm: an appliance that holds none, because no node ever came up on it or because
+    /// every node it held is already gone, has nothing to wait for. A node standing in
+    /// [`NODE_STATUS_DELETED`] is itself gone, so it confirms nothing either.
+    #[must_use]
+    pub fn awaits_deletion_confirmation(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.management_status != NODE_STATUS_DELETED)
+    }
+
+    /// Delete this appliance as a plain (unforced) `DeleteAppliance` asks for it: the wait
+    /// for a confirmation is entered only while there is a node to confirm it
+    /// ([`Appliance::awaits_deletion_confirmation`]), and otherwise the deletion is complete
+    /// as of this call.
+    ///
+    /// The record carries the status either way, so the delete's own answer and every later
+    /// read agree about where the appliance stands.
+    pub fn request_deletion(&mut self, now: Instant, now_at: SystemTime) {
+        if self.awaits_deletion_confirmation() {
+            self.begin_deletion(now, now_at);
+        } else {
+            self.delete_without_waiting(now_at);
+        }
+    }
+
     /// Start the deletion of this appliance: it enters `DELETING`, and the clock owes it
     /// `DELETED` a span later — which is the wait for the appliance to confirm the
-    /// deletion that `DeleteApplianceInput$Force` is the way around.
+    /// deletion that `DeleteApplianceInput$Force` is the way around, entered only while a
+    /// node of this appliance can still confirm it
+    /// ([`Appliance::awaits_deletion_confirmation`]).
     pub fn begin_deletion(&mut self, now: Instant, now_at: SystemTime) {
         self.management_status = STATUS_DELETING.to_string();
         self.pending = Some(PendingTransition::due_after_span(
@@ -650,8 +693,9 @@ impl Appliance {
         ));
     }
 
-    /// Delete this appliance "without waiting for the appliance to confirm the deletion",
-    /// which is what `Force` asks for: it is `DELETED` as of this call, with nothing owed.
+    /// Delete this appliance "without waiting for the appliance to confirm the deletion":
+    /// it is `DELETED` as of this call, with nothing owed. That is what `Force` asks for,
+    /// and also where a plain delete of an appliance with nothing to confirm it lands.
     pub fn delete_without_waiting(&mut self, now_at: SystemTime) {
         self.management_status = STATUS_DELETED.to_string();
         self.pending = None;
@@ -792,6 +836,7 @@ impl ComAmazonawsBackupexternalBackupexternalState {
         for appliance in self.appliances.values_mut() {
             appliance.settle(now);
         }
+        self.settle_resource_providers(now);
     }
 
     /// The appliance `arn` names in `region`, or `None` when this emulator holds no such
@@ -810,13 +855,16 @@ impl ComAmazonawsBackupexternalBackupexternalState {
     ///
     /// The one read behind every operation addressed by a `TaggableResourceArn`, so a
     /// listing of a resource's tags cannot disagree with the tags the resource's own read
-    /// reports. The APPLIANCE is the only resource this emulator holds — the operations that
-    /// mint a node, a resource provider or a resource target are not implemented yet — so an
+    /// reports. The APPLIANCE and the RESOURCE PROVIDER are the resources this emulator mints
+    /// — the operations that mint a node or a resource target are not implemented yet — so an
     /// ARN of any other taggable resource resolves to nothing rather than to an empty set of
     /// tags.
     #[must_use]
     pub fn resource_tags(&self, region: &str, arn: &str) -> Option<&BTreeMap<String, String>> {
-        Some(&self.appliance(region, arn)?.tags)
+        if let Some(appliance) = self.appliance(region, arn) {
+            return Some(&appliance.tags);
+        }
+        Some(&self.resource_provider(region, arn)?.requested.tags)
     }
 
     /// The appliance `arn` names in `region` for a caller that may change it, or `None` when

@@ -868,6 +868,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.volume_configurations.as_deref().unwrap_or_default(),
         );
 
+        // "The discoveryName is the name of the new Cloud Map service that Amazon ECS creates
+        // for this Amazon ECS service. This must be unique within the Cloud Map namespace": the
+        // namespace's MEMBERSHIP decides whether this configuration's names are free, and that
+        // membership lives in the Cloud Map store — so it is read here, before this service's
+        // store is locked, under the same lock order the reads above follow
+        // ([`crate::state::taken_discovery_name_refusal`]). What it says is acted on once the
+        // cluster and the name this create asks for have resolved, so a create that names
+        // neither is still refused for those first.
+        let taken_discovery_name = crate::state::taken_discovery_name_refusal(
+            &*self.engine,
+            &region,
+            &cluster_name,
+            &name,
+            input.service_connect_configuration.as_ref(),
+        );
+
         // The capacity the account's Amazon EC2 instances owe their clusters: an instance
         // launched into a cluster was registered by the agent on it, whether or not anybody
         // called, so the capacity this placement runs on is in place before the scheduler
@@ -1346,6 +1362,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the Cloud Map read taken before the lock, acted on now that the cluster and the
+        // name have resolved and this create is not the repeat of one already answered: a
+        // `services[]` entry asking to publish a discovery name the namespace already holds a
+        // Cloud Map service under names a service Amazon ECS cannot create, so the create is
+        // refused and nothing is stored for it
+        // ([`crate::state::taken_discovery_name_refusal`]).
+        if let Some(message) = taken_discovery_name {
+            return Err(CreateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // "The daemon scheduling strategy deploys exactly one task on each active
         // container instance", so a daemon's desired count is the capacity its cluster
         // holds that a placement can be made on rather than a number the request carries
@@ -1503,6 +1532,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             enable_execute_command: input.enable_execute_command,
             // The value this create leaves the service reporting, as stored.
             availability_zone_rebalancing,
+            // Whether this create SET the member or only reported its default: a create that
+            // named no value set nothing, so the service never had one set and the next update
+            // that names none settles it at the off position
+            // ([`crate::state::az_rebalancing_after_update`]).
+            availability_zone_rebalancing_set: input.availability_zone_rebalancing.is_some(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

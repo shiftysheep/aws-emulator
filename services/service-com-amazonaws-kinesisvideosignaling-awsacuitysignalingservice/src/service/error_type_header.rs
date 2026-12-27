@@ -9,13 +9,13 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: BadRequestException
+//! x-amzn-errortype: InvalidArgumentException
 //!
 //! {"message":"Invalid request body"}
 //! ```
 //!
 //! That is what the framework's renderers write at every layer of this endpoint — an
-//! operation's modelled error, the front door's own refusal of a body
+//! operation's modelled error, the shared validator's refusal of a body
 //! ([`super::body_rejection`]), this service's wording for a refusal the framework raised
 //! ([`super::EmulatedService::override_refusal`]), a routing failure, and a transport failure
 //! detected up front — and this crate appends nothing to it and rewrites it at no layer.

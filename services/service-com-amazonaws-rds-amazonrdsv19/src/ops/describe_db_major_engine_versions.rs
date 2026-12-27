@@ -482,6 +482,17 @@ const LIFECYCLE_CALENDAR: &[MajorVersionLifecycle] = &[
         "2028-04-30",
         Some("2029-07-31"),
     ),
+    // The line this engine is compatible with the MySQL 8.4 LTS release in. Standard support
+    // for it runs to the end of that community line, the same day this calendar publishes for
+    // the RDS for MySQL 8.4 family, and Amazon RDS Extended Support picks it up from there for
+    // the three years the offering runs.
+    lifecycle(
+        "aurora-mysql",
+        "8.4",
+        "2025-12-01",
+        "2032-04-30",
+        Some("2035-04-30"),
+    ),
     // --- Aurora PostgreSQL ------------------------------------------------
     lifecycle(
         "aurora-postgresql",

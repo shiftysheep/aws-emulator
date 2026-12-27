@@ -242,20 +242,20 @@ async fn resume_pass(
         stack.schedule_resource_events(&deleted.transitions);
         stack.record_materialised_resources(deleted.resources);
         if let Some(failure) = deleted.failure {
+            // ...in the failed status of the unwind in flight
+            // ([`super::super::failed_status_of`]), which is the one the create's own
+            // `OnFailure` opened.
+            let failed_status = super::super::failed_status_of(&stack.status);
             // Reported once this teardown has asked about every resource it still can
             // ([`super::super::StoredStack::hold_teardown_failure`]).
             if !stack.hold_teardown_failure(
                 &deleted.transitions,
                 &deleted.removing,
                 &deleted.refused,
-                super::super::status::ROLLBACK_FAILED,
+                failed_status,
                 &failure,
             ) {
-                stack.fail_transition(
-                    SystemTime::now(),
-                    super::super::status::ROLLBACK_FAILED,
-                    failure,
-                );
+                stack.fail_transition(SystemTime::now(), failed_status, failure);
             }
         }
     }

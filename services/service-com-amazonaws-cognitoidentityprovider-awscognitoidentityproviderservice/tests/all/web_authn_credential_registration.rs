@@ -410,6 +410,18 @@ fn holds_registration(engine: &Arc<engine::InMemoryEngine>, challenge: &str) -> 
     guard.web_authn_registrations.contains_key(challenge)
 }
 
+/// Whether the store holds a registration for `challenge` that NO response has
+/// answered yet: the ceremony is still outstanding, so the response that answers
+/// it registers its passkey.
+fn registration_is_outstanding(engine: &Arc<engine::InMemoryEngine>, challenge: &str) -> bool {
+    let service_state = state::service_state(&**engine).expect("this service's state");
+    let guard = service_state.lock();
+    guard
+        .web_authn_registrations
+        .get(challenge)
+        .is_some_and(|registration| registration.registered_credential_id.is_none())
+}
+
 /// Plant `count` passkey credentials on the stored user, standing for ones
 /// completed registrations stored, so a row can drive a quota this suite would
 /// otherwise need that many registrations to reach.
@@ -1194,6 +1206,147 @@ async fn a_token_that_names_no_signed_in_user_registers_nothing() {
         assert!(
             stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username).is_empty(),
             "case {case:?}: no passkey is registered"
+        );
+    }
+}
+
+/// One table row: the registrations one signed-in caller starts BEFORE any of
+/// them is answered, and the order the responses to them arrive in.
+#[derive(Clone, Copy, Debug)]
+struct OutstandingCase {
+    case: &'static str,
+    /// The passkey providers the registrations are started for, named by their
+    /// row in [`REGISTERED`]; one started registration per entry.
+    started: &'static [usize],
+    /// The order the responses arrive in, as positions in `started`.
+    answered: &'static [usize],
+}
+
+/// Each row holds several registrations of one caller outstanding at once and
+/// answers them in a different order: the order they were started in, newest
+/// first, and two orders that interleave an early ceremony with later ones. The
+/// counts differ too, so the rule is asserted over more than one outstanding
+/// ceremony depth.
+const OUTSTANDING: [OutstandingCase; 4] = [
+    OutstandingCase {
+        case: "two outstanding registrations answered in the order they were started",
+        started: &[0, 1],
+        answered: &[0, 1],
+    },
+    OutstandingCase {
+        case: "two outstanding registrations answered newest first",
+        started: &[2, 3],
+        answered: &[1, 0],
+    },
+    OutstandingCase {
+        case: "three outstanding registrations answered out of order",
+        started: &[1, 2, 0],
+        answered: &[2, 0, 1],
+    },
+    OutstandingCase {
+        case: "four outstanding registrations answered out of order",
+        started: &[0, 1, 2, 3],
+        answered: &[2, 0, 3, 1],
+    },
+];
+
+/// RULE: every `StartWebAuthnRegistration` of one access token mints a ceremony
+/// of its OWN, and a ceremony stays answerable until its own response answers it
+/// or the clock retires it — so answering one registration leaves every other
+/// outstanding registration of that caller answerable, and each response
+/// registers the passkey it presents whatever order the responses arrive in.
+/// `WebAuthnChallengeNotFoundException` is reserved for a challenge that is
+/// stale or was never issued, so none of these is refused with it.
+///
+/// The rows differ along how many ceremonies are outstanding at once and the
+/// order the responses arrive in.
+#[tokio::test]
+async fn registrations_outstanding_at_once_are_each_answerable() {
+    for row in OUTSTANDING {
+        let case = row.case;
+        let Emulator { engine, router } = emulator();
+        let signed_in = signed_in(&router, "outstanding").await;
+
+        // Every registration is started BEFORE any of them is answered, so each
+        // response below is presented while the others are still in flight.
+        let mut challenges: Vec<String> = Vec::new();
+        for _ in row.started {
+            challenges.push(start_challenge(&router, &signed_in.access_token, case).await);
+        }
+        for (slot, challenge) in challenges.iter().enumerate() {
+            assert!(
+                registration_is_outstanding(&engine, challenge),
+                "case {case:?}: registration {slot} must be outstanding once started"
+            );
+        }
+        let distinct: std::collections::BTreeSet<&str> =
+            challenges.iter().map(String::as_str).collect();
+        assert_eq!(
+            distinct.len(),
+            challenges.len(),
+            "case {case:?}: each registration carries a challenge of its own, got {challenges:?}"
+        );
+
+        for (ordinal, &slot) in row.answered.iter().enumerate() {
+            let provider = REGISTERED[row.started[slot]];
+            complete_ok(
+                &router,
+                &signed_in.access_token,
+                &provider.document(&challenges[slot]),
+                case,
+            )
+            .await;
+
+            // The ceremonies nobody has answered yet are untouched by this one.
+            for &later in &row.answered[ordinal + 1..] {
+                assert!(
+                    registration_is_outstanding(&engine, &challenges[later]),
+                    "case {case:?}: answering registration {slot} must leave registration \
+                     {later} outstanding"
+                );
+            }
+            // The record of the ceremony just answered is retired by the CLOCK,
+            // not by this call, so the retry of that response still resolves it.
+            assert!(
+                holds_registration(&engine, &challenges[slot]),
+                "case {case:?}: the answered registration {slot} stays stored"
+            );
+
+            let registered: Vec<String> =
+                stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username)
+                    .into_iter()
+                    .map(|credential| credential.credential_id)
+                    .collect();
+            let expected: Vec<String> = row.answered[..=ordinal]
+                .iter()
+                .map(|&answered| REGISTERED[row.started[answered]].credential_id.to_string())
+                .collect();
+            assert_eq!(
+                registered, expected,
+                "case {case:?}: one passkey per answered registration, in the order they were \
+                 answered, got {registered:?}"
+            );
+        }
+
+        // READ BACK through an implemented reader: the passkeys the caller now
+        // holds are what a further `StartWebAuthnRegistration` reports as
+        // `excludeCredentials`.
+        let options = start_options(&router, &signed_in.access_token, case).await;
+        let excluded: Vec<String> = options["excludeCredentials"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: the options carry excludeCredentials"))
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let expected: Vec<String> = row
+            .answered
+            .iter()
+            .map(|&answered| REGISTERED[row.started[answered]].credential_id.to_string())
+            .collect();
+        assert_eq!(
+            excluded, expected,
+            "case {case:?}: every registered passkey is excluded from a further registration, \
+             got {excluded:?}"
         );
     }
 }

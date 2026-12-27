@@ -4,8 +4,9 @@
 //! there.
 //!
 //! The rule under test: **every address this service OPENED a listener at for a resource — the
-//! address a viewer dials a distribution's published `DomainName` at, and a connection group's
-//! `RoutingEndpoint` — is recorded, in the one engine-wide register of published data planes,
+//! address a viewer dials a distribution's published `DomainName` at, and the address a
+//! connection group's tenants are served at — is recorded, in the one engine-wide register of
+//! published data planes,
 //! as an address THIS service answers at, and that record is withdrawn when the resource is
 //! deleted and its port closes.** Nobody can read a service off a `host:port`, so that register
 //! is what another plane asks before reading such a request's PATH as one of its own
@@ -30,8 +31,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::connection_groups::create_connection_group;
 use crate::distribution_lifecycle::{
-    awaited_deployment, config, create_distribution, delete_distribution, edge_listener_authority,
-    is_reachable_authority, update_distribution, Config, API_VERSION,
+    awaited_deployment, config, connection_group_listener_authority, create_distribution,
+    delete_distribution, edge_listener_authority, is_reachable_authority, update_distribution,
+    Config, API_VERSION,
 };
 
 /// The signing name every address of this service is recorded under, which is the key the
@@ -73,8 +75,16 @@ async fn created_distribution(
     (id, address, created.header("etag").to_string())
 }
 
-/// Create one connection group and answer its `RoutingEndpoint`.
-async fn created_group_endpoint(router: &MultiServiceRouter, name: &str) -> String {
+/// Create one connection group and answer `(Id, the address its tenants are served at)`.
+///
+/// The address is not a modelled member: what the group PUBLISHES is the DNS name a tenant's
+/// own domain is pointed at, and the address that name is served at is the listener this
+/// emulator opened for the group — which is the address the register under test records.
+async fn created_group_address(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+) -> String {
     let request = format!(
         "<CreateConnectionGroupRequest \
          xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
@@ -86,13 +96,12 @@ async fn created_group_endpoint(router: &MultiServiceRouter, name: &str) -> Stri
         "case {name:?}: expected HTTP 201 from CreateConnectionGroup, got {} with {}",
         created.status, created.raw
     );
-    created
+    let id = created
         .root()
-        .find_text("RoutingEndpoint")
-        .unwrap_or_else(|| {
-            panic!("case {name:?}: the created group reports no RoutingEndpoint: {}", created.raw)
-        })
-        .to_string()
+        .find_text("Id")
+        .unwrap_or_else(|| panic!("case {name:?}: the created group reports no Id: {}", created.raw))
+        .to_string();
+    connection_group_listener_authority(engine, name, &id)
 }
 
 /// Every address this service publishes resolves, in the engine-wide register, to this
@@ -109,7 +118,7 @@ async fn a_published_address_resolves_to_this_service_until_its_port_closes() {
     let (first_id, first_domain, first_etag) = created_distribution(&router, &engine, &first).await;
     let (_second_id, second_domain, _second_etag) =
         created_distribution(&router, &engine, &second).await;
-    let group_endpoint = created_group_endpoint(&router, "published-address-group").await;
+    let group_endpoint = created_group_address(&router, &engine, "published-address-group").await;
 
     // Each address is one a client can DIAL — the `host:port` of a listener of this
     // emulator's own — which is the class of address nothing can read a service off, and so
@@ -120,7 +129,7 @@ async fn a_published_address_resolves_to_this_service_until_its_port_closes() {
             "the address another distribution's edge is served at",
             second_domain.as_str(),
         ),
-        ("a connection group's RoutingEndpoint", group_endpoint.as_str()),
+        ("the address a connection group is served at", group_endpoint.as_str()),
     ];
     for (case, address) in addresses {
         assert!(
@@ -196,7 +205,7 @@ async fn a_published_address_resolves_to_this_service_until_its_port_closes() {
             "the address another distribution's edge is served at",
             second_domain.as_str(),
         ),
-        ("a connection group's RoutingEndpoint", group_endpoint.as_str()),
+        ("the address a connection group is served at", group_endpoint.as_str()),
     ] {
         let answering = published.answering_service(address);
         assert_eq!(

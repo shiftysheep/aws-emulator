@@ -152,14 +152,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // only the policies the model names are ever stored, because a set
         // carrying any other value would carry a delivery rule no send could
         // apply.
-        let tls_policy = match input.delivery_options.and_then(|options| options.tls_policy) {
-            Some(policy) if !TLS_POLICY_VALUES.contains(&policy.as_str()) => {
+        let delivery_options = input.delivery_options;
+        if let Some(policy) = delivery_options
+            .as_ref()
+            .and_then(|options| options.tls_policy.as_deref())
+        {
+            if !TLS_POLICY_VALUES.contains(&policy) {
                 return Err(invalid_delivery_options(format!(
                     "Invalid TLS policy: {policy}"
                 )));
             }
-            supplied => supplied,
-        };
+        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // See `verify_email_identity.rs`: an engine with no store for this
@@ -185,10 +188,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        // A PUT: the set's delivery options become exactly what this request
-        // carries, so a request supplying a policy replaces whatever the set held
-        // and one supplying none leaves it carrying none.
-        configuration_set.tls_policy = tls_policy;
+        // A PUT of the set's `DeliveryOptions` SUB-RESOURCE: the set's delivery
+        // options become exactly what this request carries. `DeliveryOptions` is an
+        // optional member of the request, so a request that states the structure
+        // replaces whatever the set held, and one that states NO structure at all
+        // leaves the set with no delivery options — the sub-resource is removed, and
+        // no read of the set reports it afterwards.
+        configuration_set.delivery_options = delivery_options;
         // The set's delivery options belong to the ACCOUNT's set, so the change is published
         // to the account's configuration-set registry: the SES v2 surface reports the TLS
         // policy this call wrote, and none where this call left the set carrying none. The

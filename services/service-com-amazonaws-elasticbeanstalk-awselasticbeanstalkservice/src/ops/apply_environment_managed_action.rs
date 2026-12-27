@@ -148,7 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The Region the call was made in, which is the one whose environments
+        // it can name: an environment belongs to the Region it was created in
+        // (`crate::state::resolve_environment_id`).
+        let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ApplyEnvironmentManagedActionError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",
@@ -173,6 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::running_environment`.
         let environment_id = store
             .running_environment_id_for(
+                &region,
                 input.environment_id.as_deref(),
                 input.environment_name.as_deref(),
             )

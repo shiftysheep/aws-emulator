@@ -335,6 +335,28 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["AliasName"],
         pattern: r"^[A-Za-z0-9-_]+$",
     },
+    // `AWS::SupportAuthZ::SupportPermit`'s `Name` is `CreateSupportPermit$name`, the name the
+    // permit is stored under and the segment its ARN carries, over the alphabet AWS Support
+    // Authorization publishes for that member
+    // (`smithy_query(query="operation", operation="CreateSupportPermit",
+    // model_path="services/service-com-amazonaws-supportauthz-supportauthz/smithy-model/\
+    // com-amazonaws-supportauthz-supportauthz.json")`: `Name`'s
+    // `@pattern("^[a-zA-Z0-9]{1,256}$")`), which this type's schema states verbatim, anchors,
+    // bounds and all — so a name carrying a hyphen, or longer than the form admits, is one no
+    // permit could be created under and none of this account's ARNs could carry.
+    PatternedProperty {
+        resource_type: crate::state::template::SUPPORTAUTHZ_SUPPORT_PERMIT,
+        property: &["Name"],
+        pattern: r"^[a-zA-Z0-9]{1,256}$",
+    },
+    // `AWS::SupportAuthZ::SupportPermit`'s `SupportCaseDisplayId` is that call's
+    // `supportCaseDisplayId`, the support case the permit was raised for, over the alphabet that
+    // member publishes (`^[a-zA-Z0-9:/-]{1,512}$`).
+    PatternedProperty {
+        resource_type: crate::state::template::SUPPORTAUTHZ_SUPPORT_PERMIT,
+        property: &["SupportCaseDisplayId"],
+        pattern: r"^[a-zA-Z0-9:/-]{1,512}$",
+    },
     // `AWS::RedshiftServerless::Snapshot` has no row: `CreateSnapshot` publishes no pattern for
     // either of the names it takes (`namespaceName`, `snapshotName` are plain strings in that
     // model), so there is no published form a declaration of that type could be held to here.

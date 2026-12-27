@@ -400,8 +400,9 @@ impl<Eng> PutImage<Eng> {
             // The tag points at another manifest, and this repository does not allow that
             // tag to be overwritten: its mutability governs the tags the ACCOUNT pushed, so a
             // tag this registry wrote on the account's behalf (the one a pull through cache
-            // publishes an imported image under) takes this push and becomes the account's
-            // with it (`crate::state::tag_origin`).
+            // publishes an imported image under) is not refused — such a push is taken and
+            // what it does to the tag is the cache's refresh to decide
+            // (`crate::state::tag_origin`).
             Some(tag)
                 if repo.digest_of_tag(tag).is_some()
                     && !repo.tag_accepts_another_manifest(tag) =>
@@ -493,7 +494,9 @@ impl<Eng> PutImage<Eng> {
 
         // Attaching the tag detaches it from whatever held it: the image it was taken
         // from stays addressable by its digest, now untagged. The tag is the ACCOUNT'S from
-        // here on, whoever wrote it before (`crate::state::tag_origin`).
+        // here on, unless the pull through cache that published it still refreshes it, in
+        // which case the tag keeps resolving to the cached manifest while the pushed one
+        // stays addressable by its own digest (`crate::state::tag_origin`).
         if let Some(tag) = input.image_tag.as_deref() {
             repo.publish_pushed_tag(tag, &digest);
         }

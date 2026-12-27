@@ -552,8 +552,9 @@ async fn approving_each_step_in_turn_walks_the_workflow_to_completed() {
 }
 
 /// RULE 2: declining the step an execution is waiting on cancels the execution, FAILS
-/// that step — its own negative outcome, which `canceled` does not say — leaves the steps
-/// behind it unreached, and releases the plan.
+/// that step — its own negative outcome, which `canceled` does not say, recorded on the
+/// timeline as that step's own `stepFailed` event — leaves the steps behind it unreached,
+/// and releases the plan.
 #[tokio::test]
 async fn declining_a_step_cancels_the_execution_and_releases_the_plan() {
     let case = "decline the first of two approvals";
@@ -609,9 +610,12 @@ async fn declining_a_step_cancels_the_execution_and_releases_the_plan() {
     assert_eq!(
         events,
         vec![
+            // The step's own negative outcome is accounted for on the timeline before the
+            // execution-level event that says what that outcome did to the execution.
             "executionPending",
             "executionStarted",
             "stepPendingApproval",
+            "stepFailed",
             "executionCanceled"
         ],
         "case {case:?}: expected the recorded timeline, got {events:?}"

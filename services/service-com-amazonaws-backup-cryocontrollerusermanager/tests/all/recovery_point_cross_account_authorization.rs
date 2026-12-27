@@ -31,7 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::recovery_point_deletion::{listed_points, start_point};
 use crate::vault_and_backup_job::{
-    call_reported, create_vault, error_code, string_at, ACCOUNT, PAST_SETTLE, REGION,
+    call_reported, completed_recovery_point, create_vault, error_code, string_at, ACCOUNT, REGION,
 };
 
 /// The vault whose stored point the controls use.
@@ -208,7 +208,9 @@ pub(crate) async fn stored_point(router: &MultiServiceRouter) -> String {
     }
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
     let stored = start_point(router, VAULT, &resource, None).await;
-    std::thread::sleep(PAST_SETTLE);
+    // The backup settles a span after the start that accepted it, so the point it wrote is
+    // looked at again until it reports the completion the clock owes it.
+    completed_recovery_point(router, "the stored point", VAULT, &stored).await;
     stored
 }
 

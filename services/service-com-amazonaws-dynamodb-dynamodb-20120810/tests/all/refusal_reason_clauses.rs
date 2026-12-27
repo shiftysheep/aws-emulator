@@ -77,13 +77,8 @@ const START_KEY_INVALID: &str = "The provided starting key is invalid";
 const START_KEY_NOT_THE_SCHEMA: &str = START_KEY_INVALID;
 
 /// The clause the schema states for a key member that is not the table's primary key, which a
-/// resume token's refusal carries BEHIND its own sentence on the read that details a mismatch
-/// against that schema, and never instead of it.
+/// resume token's refusal never carries: a cursor earns the invalid-token sentence alone.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
-
-/// That whole message: the two halves, joined.
-const START_KEY_MISMATCH_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
 
 
 /// An emulator holding that table, with the index above and one stored item.
@@ -143,33 +138,32 @@ async fn refused(router: &MultiServiceRouter, case: &str, operation: &str, body:
 async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
     let router = seeded().await;
 
-    // Each row: HOW the token fails to be a key of the schema being paged, the index the
-    // read pages (none for the base table), and the whole message the read that DETAILS a
-    // mismatch against the TABLE's key schema (`Scan`) states for it.
+    // Each row: HOW the token fails to be a key of the schema being paged, and the index the
+    // read pages (none for the base table). Every one of them earns the one fixed sentence.
     let rows: Vec<(&str, Option<&str>, Value, &str)> = vec![
         (
             "an attribute the base-table schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a declared key element left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "p"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a key element carrying the other key's type",
             None,
             json!({"pk": {"S": "p"}, "sk": {"S": "1"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "no attribute at all",
@@ -188,16 +182,13 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
             Some(INDEX),
             json!({"tenant": {"S": "OPEN"}, "pk": {"S": "p"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
     ];
 
-    for (case, index, token, by_scan) in rows {
+    for (case, index, token, stated_for_it) in rows {
         for operation in ["Query", "Scan"] {
-            let expected = match operation {
-                "Query" => START_KEY_NOT_THE_SCHEMA,
-                _ => by_scan,
-            };
+            let expected = stated_for_it;
             let case = format!("{case} on {operation}");
             let mut request = json!({"TableName": TABLE, "ExclusiveStartKey": token.clone()});
             if let Some(index) = index {
@@ -221,11 +212,10 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
                 "case {case:?}: every refusal of the token opens with the invalid-token \
                  sentence, got {stated:?}"
             );
-            assert_eq!(
-                stated.contains(NOT_THE_SCHEMA),
-                expected == START_KEY_MISMATCH_DETAILED,
-                "case {case:?}: the key-schema clause stands behind that sentence only where \
-                 the read details a mismatch, got {stated:?}"
+            assert!(
+                !stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the key-schema clause belongs to a `Key` member rather than \
+                 behind that sentence, got {stated:?}"
             );
         }
     }

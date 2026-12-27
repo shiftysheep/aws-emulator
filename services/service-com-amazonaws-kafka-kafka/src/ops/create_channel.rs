@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The refusal carries the service's one fixed not-found sentence, as every
         // other operation that answers `NotFoundException` does; the parameter at
         // fault is named by `NotFoundException$InvalidParameter`.
-        if state.cluster_in(&region, &input.cluster_arn).is_none() {
+        if state.cluster_in(&region, &input.cluster_arn, now).is_none() {
             return Err(
                 CreateChannelErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
@@ -341,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Resolved under the same lock the presence gate above took, so the record
         // is minted from the cluster this call already found.
-        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn) else {
+        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn, now) else {
             return Err(
                 CreateChannelErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),

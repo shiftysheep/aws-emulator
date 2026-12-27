@@ -244,17 +244,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         );
                     };
                     (
-                        project
-                            .configuration
-                            .extraction
-                            .clone()
-                            .unwrap_or_else(insights::default_extraction),
+                        // The project's own `ExtractionConfiguration`, which is what defines
+                        // the standard extraction this job writes. `CreateProject` requires
+                        // it, so a project holds one; the fallback is for a stored project
+                        // that somehow carries none.
+                        Some(
+                            project
+                                .configuration
+                                .extraction
+                                .clone()
+                                .unwrap_or_else(insights::default_extraction),
+                        ),
                         // What the project asks for that this emulator does not carry out,
                         // so the job can report it rather than claim it was done.
                         insights::unapplied_configurations(&project.configuration),
                     )
                 }
-                None => (insights::default_extraction(), Vec::new()),
+                // A submit that names no project names no `ExtractionConfiguration` either:
+                // that member is the project's, so a job running under blueprints alone has
+                // no standard extraction to produce and writes none. The blueprints' own
+                // custom extraction is its whole output.
+                None => (None, Vec::new()),
             };
             // The blueprints the job extracts the custom half with: the ones the request
             // named, else the ones the project associates with itself.

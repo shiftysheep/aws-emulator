@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which is given back before the environment's own resources are released
         // in the services that own them: that reaches those services in process,
         // and no state of this service is read while it runs.
-        let (output, released) = self.begin(&input, &state)?;
+        let (output, released) = self.begin(&input, &region, &state)?;
         // "Terminates the specified environment": the resources Elastic
         // Beanstalk created for it are deleted where they live, so a client
         // watching Amazon EC2 sees its instances shut down and a client watching
@@ -277,6 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironm
     fn begin(
         &self,
         input: &TerminateEnvironmentInput,
+        region: &str,
         state: &::engine::ServiceState<
             crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
         >,
@@ -302,6 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironm
 
         let environment_id = store
             .environment_id_for(
+                region,
                 input.environment_id.as_deref(),
                 input.environment_name.as_deref(),
             )

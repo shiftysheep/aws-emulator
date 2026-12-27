@@ -66,6 +66,11 @@
 //!   expression that type requires included, and each route is wired to the function it names
 //!   as that api's own `AWS_PROXY` integration ([`websocket_route`]).
 //!
+//! * An `AWS::Serverless::Application` whose `Location` addresses a template becomes the
+//!   `AWS::CloudFormation::Stack` that deploys it — `TemplateURL` is that location — so the
+//!   child is a stack of its own, with its own resources; only a location naming the application
+//!   in the AWS Serverless Application Repository addresses no template ([`application`]).
+//!
 //! ## A deployment's logical id carries a content hash
 //!
 //! An `AWS::ApiGateway::Deployment` is immutable once created, so "AWS SAM … creates a new
@@ -104,11 +109,11 @@
 //!
 //! ## What is left as declared
 //!
-//! An `AWS::Serverless::Application` resolves its template from the AWS Serverless
-//! Application Repository, which needs an outbound connection this emulator does not make,
-//! so such a declaration is
-//! left exactly as the template spells it rather than expanded into resources nothing
-//! computed. A connector whose grant is a policy on its
+//! An `AWS::Serverless::Application` whose `Location` names the application in the AWS
+//! Serverless Application Repository rather than addressing a template needs an outbound lookup
+//! this emulator does not make, so such a declaration is
+//! left exactly as the template spells it rather than expanded into a stack addressing
+//! nothing. A connector whose grant is a policy on its
 //! DESTINATION rather than on the source's role is left as declared for the same reason, with
 //! its `Permissions` judged all the same ([`connector`]). The same
 //! holds for an event type this
@@ -162,6 +167,10 @@ mod connector;
 
 /// The AWS AppSync estate an `AWS::Serverless::GraphQLApi` declaration becomes.
 mod graphql_api;
+
+/// The NESTED STACK an `AWS::Serverless::Application` declaration becomes: the stack that
+/// deploys the template its `Location` addresses.
+mod application;
 
 /// The ASYNCHRONOUS-INVOCATION targets a function declares — its dead-letter target and its
 /// `EventInvokeConfig` destinations — the resources they expand into and the grants the
@@ -835,9 +844,22 @@ fn expanded_resources(
                     &declaration.get("Properties").cloned().unwrap_or(Value::Null),
                 );
             }
-            // A type the transform does not expand (an `AWS::Serverless::Application`,
-            // whose template lives in the Serverless Application Repository) stays exactly
-            // as declared, and so does every resource the template writes out itself.
+            // An APPLICATION is the nested stack that deploys the template its `Location`
+            // addresses ([`application`]); one whose location names the application in the AWS
+            // Serverless Application Repository addresses no template, so it is left as
+            // declared, as every type this module does not expand is.
+            Some(application::APPLICATION) => {
+                match application::expanded(declaration) {
+                    Some(stack) => {
+                        primary.insert(logical_id.clone(), stack);
+                    }
+                    None => {
+                        primary.insert(logical_id.clone(), declaration.clone());
+                    }
+                }
+            }
+            // A type the transform does not expand stays exactly as declared, and so does
+            // every resource the template writes out itself.
             _ => {
                 primary.insert(logical_id.clone(), declaration.clone());
             }

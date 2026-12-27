@@ -596,7 +596,9 @@ pub fn enum_map_keys_violation<'k>(
 /// `channelSubtype` of the channel-subtype-config deletion, the `config` of the
 /// communication-limits and communication-time deletions, the `campaignDeletionPolicy`
 /// of the instance-config deletion, the encryption type of an onboarding job's
-/// encryption config and the operator of the campaign listing's instance filter —
+/// encryption config, the operator of the campaign listing's instance filter and the
+/// `instanceLimitsHandling` of the communication-limits override both writers of that
+/// override carry (the campaign create and the communication-limits update) —
 /// refuses an off-catalog value through here, so the one rule is worded one way however
 /// many operations hold to it, whether the member is required or optional: a member the
 /// request never sent is nothing to weigh.

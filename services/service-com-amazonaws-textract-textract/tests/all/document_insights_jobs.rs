@@ -115,6 +115,33 @@ async fn s3_put(router: &MultiServiceRouter, path: &str, body: &[u8]) -> u16 {
     router.dispatch(request).await.status().as_u16()
 }
 
+/// Every key `ListObjectsV2` reports under `prefix`: what the output location really holds,
+/// read the way a client reads it.
+async fn listed_keys(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "https://s3.{REGION}.amazonaws.com/{BUCKET}?list-type=2&prefix={prefix}"
+        ))
+        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .header("authorization", S3_AUTHORIZATION)
+        .body(bytes::Bytes::new())
+        .expect("the request builds");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let document = String::from_utf8_lossy(response.body().as_ref()).to_string();
+    assert_eq!(
+        status, 200,
+        "the listing of {prefix:?} must answer 200, got {status} with {document:?}"
+    );
+    document
+        .split("<Key>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</Key>").next())
+        .map(str::to_string)
+        .collect()
+}
+
 /// An `ExtractionConfiguration` naming the granularity levels, geometry and text formats
 /// given, and whether an additional file is produced.
 fn extraction(
@@ -790,8 +817,10 @@ async fn the_extraction_configuration_decides_what_the_output_carries() {
     );
 }
 
-/// RULE: a job can be submitted with blueprints alone, and then it extracts under the
-/// default configuration and the schemas those blueprints carry.
+/// RULE: a job can be submitted with blueprints alone, and then the blueprints' own schemas
+/// are the whole of what it extracts: `ExtractionConfiguration` is a member of a PROJECT, so
+/// a submit that names none defines no standard extraction and the job writes none — its
+/// custom extraction and the metadata that indexes it are its whole output.
 #[tokio::test]
 async fn a_job_can_be_submitted_with_blueprints_and_no_project() {
     let router = staged("insights/blueprints-only.png").await;
@@ -816,22 +845,43 @@ async fn a_job_can_be_submitted_with_blueprints_and_no_project() {
         "the job must succeed, got {answer}"
     );
 
-    let document = output_document(&router, "blueprints with no project", &job_arn).await;
-    // The default configuration extracts at every level the model declares.
-    let types: BTreeSet<String> = document
-        .get("Elements")
+    // No standard extraction: nothing defined what to extract at what granularity, so there
+    // is no such object and the job's metadata names none.
+    let (status, _) = s3_get(
+        &router,
+        &format!(
+            "insights/{}/{}",
+            job_id_of(&job_arn),
+            insights::STANDARD_OUTPUT_OBJECT
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "a job that runs under blueprints alone writes no standard extraction, got HTTP \
+         {status}"
+    );
+    let metadata = output_object(
+        &router,
+        "blueprints with no project",
+        &job_arn,
+        insights::JOB_METADATA_OBJECT,
+    )
+    .await;
+    let segment = metadata
+        .get("output_metadata")
         .and_then(Value::as_array)
+        .and_then(|assets| assets.first())
+        .and_then(|asset| asset.get("segment_metadata"))
+        .and_then(Value::as_array)
+        .and_then(|segments| segments.first())
         .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|element| string_member(element, "Type"))
-        .collect();
-    for level in ["DOCUMENT", "PAGE", "LINE", "WORD"] {
-        assert!(
-            types.contains(level),
-            "the default configuration extracts the {level} level, got {types:?}"
-        );
-    }
+        .unwrap_or(Value::Null);
+    assert!(
+        segment.get("standard_path").is_none(),
+        "the metadata names no standard extraction where none was written, got {metadata}"
+    );
+
     // And the blueprint's own field is extracted from the page.
     let fields = inference_result(&router, "blueprints with no project", &job_arn).await;
     assert_eq!(
@@ -1041,20 +1091,23 @@ async fn an_input_in_an_unsupported_format_refuses_the_start() {
             "case {case:?}: a refused submit must create no job, got {answer}"
         );
     }
-    // Nothing was written under the output location at all — not even the access-check
-    // object, because the submit was refused before the location was checked.
-    let (status, _) = s3_get(&router, &format!("insights/{}", insights::ACCESS_CHECK_OBJECT)).await;
+    // Nothing was written under the output location at all: the submit was refused, so
+    // there is no result to store there and nothing else is ever stored there.
+    let mut expected: Vec<String> = rows.iter().map(|(_, key, _)| (*key).to_string()).collect();
+    expected.sort();
+    let mut left = listed_keys(&router, "insights/").await;
+    left.sort();
     assert_eq!(
-        status, 404,
-        "a refused submit must write nothing under the output location, got HTTP {status}"
+        left, expected,
+        "a refused submit must write nothing under the output location, found {left:?}"
     );
 }
 
 /// RULE: whether a job's results CAN be written where the request asked for them is
-/// established when the job is submitted — by writing the access-check object there — so an
-/// output location the object store answers it would not take that write into refuses the
-/// START with the modelled `AccessDeniedException`, and one it accepts is left carrying that
-/// object.
+/// established when the job is submitted — by writing them — so an output location the
+/// object store answers it would not take a write into refuses the START with the modelled
+/// `AccessDeniedException` and is left holding nothing, while one it accepts holds the job's
+/// own results and nothing besides.
 #[tokio::test]
 async fn an_output_location_that_cannot_be_written_refuses_the_start() {
     let router = staged("insights/access-check.png").await;
@@ -1126,19 +1179,16 @@ async fn an_output_location_that_cannot_be_written_refuses_the_start() {
             "case {case:?}: a refused submit must create no job, got {answer}"
         );
     }
-    // Nothing — not even the access-check object — appears under the denied prefix.
-    let (status, _) = s3_get(
-        &router,
-        &format!("{denied_prefix}/{}", insights::ACCESS_CHECK_OBJECT),
-    )
-    .await;
-    assert_eq!(
-        status, 404,
-        "a denied prefix must hold no access-check object, got HTTP {status}"
+    // Nothing at all appears under the denied prefix: a location that would not take the
+    // write is left exactly as it was.
+    let left = listed_keys(&router, &format!("{denied_prefix}/")).await;
+    assert!(
+        left.is_empty(),
+        "a denied prefix must be left holding nothing, found {left:?}"
     );
 
-    // A prefix the same policy says nothing about: the start is taken on, and the
-    // access-check object the probe wrote is there to be fetched.
+    // A prefix the same policy says nothing about: the start is taken on, and what stands
+    // under it is the job's own output — every key below the job's own folder.
     let allowed_prefix = "insights";
     let job_arn = start_job(
         &router,
@@ -1146,19 +1196,14 @@ async fn an_output_location_that_cannot_be_written_refuses_the_start() {
         &submit(&format!("{BUCKET}/{allowed_prefix}")),
     )
     .await;
-    let (status, body) = s3_get(
-        &router,
-        &format!("{allowed_prefix}/{}", insights::ACCESS_CHECK_OBJECT),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "a writable prefix must be left carrying the access-check object, got HTTP {status}"
-    );
+    let job_folder = format!("{allowed_prefix}/{}/", job_id_of(&job_arn));
+    let written = listed_keys(&router, allowed_prefix).await;
     assert!(
-        body.is_empty(),
-        "the access-check object carries no content, got {} bytes",
-        body.len()
+        !written.is_empty()
+            && written
+                .iter()
+                .all(|key| key.starts_with(&job_folder) || key == "insights/access-check.png"),
+        "a writable prefix must hold the job's own output and nothing else, found {written:?}"
     );
     let answer = settled(&router, "a writable output prefix", &job_arn).await;
     assert_eq!(

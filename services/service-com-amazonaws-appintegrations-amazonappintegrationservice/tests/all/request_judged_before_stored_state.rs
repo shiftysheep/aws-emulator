@@ -265,8 +265,9 @@ async fn a_data_integration_create_is_judged_on_its_kms_key_before_the_stored_st
 }
 
 /// Every `ExecutionConfiguration` the mode rule refuses: the named mode's own block
-/// missing, the other mode's block carried instead, both carried at once, and an
-/// on-demand window that names no instant or ends before it starts.
+/// missing, the other mode's block carried instead, both carried at once, an on-demand
+/// window that names no instant or ends before it starts, and a schedule whose start date
+/// names no instant either.
 fn illegal_execution_configurations() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -293,6 +294,16 @@ fn illegal_execution_configurations() -> Vec<(&'static str, Value)> {
             json!({
                 "ExecutionMode": "ON_DEMAND",
                 "OnDemandConfiguration": { "StartTime": "yesterday" },
+            }),
+        ),
+        (
+            "a FirstExecutionFrom that names no instant",
+            json!({
+                "ExecutionMode": "SCHEDULED",
+                "ScheduleConfiguration": {
+                    "ScheduleExpression": "rate(1 hour)",
+                    "FirstExecutionFrom": "yesterday",
+                },
             }),
         ),
         (

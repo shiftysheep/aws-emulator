@@ -236,6 +236,16 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::LakeFormation::TagAssociation",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // One statement of a Lambda layer version's resource-based policy: added, read and
+    // removed through that service's own `AddLayerVersionPermission`, `GetLayerVersionPolicy`
+    // and `RemoveLayerVersionPermission`. Every property of a grant is part of the statement
+    // itself and the owning service publishes nothing that changes one in place, so its
+    // provider declares NO update handler; a grant is reached through the layer version it is
+    // on rather than enumerated, so it declares no list handler either.
+    (
+        "AWS::Lambda::LayerVersionPermission",
+        &[handler::CREATE, handler::READ, handler::DELETE],
+    ),
     // The AWS Elemental MediaTailor channel assembly resources and the playback configuration.
     // Each of them is created, read, changed in place, enumerated and removed through the
     // owning service's own API — `CreateChannel`/`DescribeChannel`/`UpdateChannel`/
@@ -389,6 +399,15 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     // does — AWS IoT's own `CreateJobTemplate` declares `jobTemplateId` and `description`
     // required, and neither is something that service picks for a template.
     ("AWS::IoT::JobTemplate", &["Description", "JobTemplateId"]),
+    // `AWS::Lambda::LayerVersionPermission`: a grant IS the action it allows, on the layer
+    // version it is on, to the principal it is made to — the reference publishes `Action`,
+    // `LayerVersionArn` and `Principal` with "Required: Yes", and none of them is something the
+    // owning service picks for a grant — so a model carrying any of them alone describes no
+    // grant at all.
+    (
+        "AWS::Lambda::LayerVersionPermission",
+        &["Action", "LayerVersionArn", "Principal"],
+    ),
     // `AWS::Logs::LogStream`: a log stream is a stream INSIDE one log group, so the group it
     // belongs to is required; the stream's own name follows the generated-name rule.
     ("AWS::Logs::LogStream", &["LogGroupName"]),
@@ -590,6 +609,17 @@ const DECLARED_IDENTIFIERS: &[(&str, DeclaredIdentifiers)] = &[
             // the request supplied, so the schema publishes that id as a second way to name
             // one.
             additional: &[&["KeyPairId"]],
+        },
+    ),
+    (
+        "AWS::Lambda::LayerVersionPermission",
+        DeclaredIdentifiers {
+            // A grant is one statement OF one layer version's policy, and the type carries no
+            // name of its own: its schema points `primaryIdentifier` at the read-only
+            // `/properties/Id`, which names both halves — the layer version the statement is
+            // on and the statement's own id.
+            primary: &["Id"],
+            additional: &[],
         },
     ),
     (

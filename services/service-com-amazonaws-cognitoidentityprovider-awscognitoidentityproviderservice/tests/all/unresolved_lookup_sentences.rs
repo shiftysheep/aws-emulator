@@ -214,10 +214,12 @@ async fn a_domain_removal_reports_the_pair_it_cannot_resolve() {
     .await;
 
     // The rows differ along the form and length of the name, along what it resolves to
-    // elsewhere in the store, and along whether the pool half is stored at all. Every one of
-    // them resolves to no domain of the pool the request names, which is ONE refusal class
-    // however the resolution failed. The lengths are the published bounds of `DomainType`,
-    // length 1..63 (`smithy_query(query="shape",shape="DomainType")`).
+    // elsewhere in the store, and along whether the pool half is stored at all. What the
+    // refusal reports is whether the NAME resolves: a name that resolves to no live domain is
+    // ONE refusal class however the resolution failed, and the two rows whose name DOES
+    // resolve — to a live domain of another pool — are the mispairing of the two parameters,
+    // which is refused whatever the pool half names. The lengths are the published bounds
+    // of `DomainType`, length 1..63 (`smithy_query(query="shape",shape="DomainType")`).
     let longest = format!("d{}", "x".repeat(62));
     let rows: Vec<(&str, String, String, &str)> = vec![
         (
@@ -245,8 +247,8 @@ async fn a_domain_removal_reports_the_pair_it_cannot_resolve() {
             NO_SUCH_DOMAIN,
         ),
         (
-            "a name ANOTHER pool holds",
-            holder.clone(),
+            "a name ANOTHER pool holds, on a pool nothing created",
+            absent_pools()[1].clone(),
             "neighbour-prefix".to_string(),
             // The one row whose name RESOLVES: nothing is missing, so what is refused is the
             // PAIR rather than a lookup that found nothing.

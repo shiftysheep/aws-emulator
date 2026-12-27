@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What the two versions an alias SPLITS its invocations between have to agree on.
+//!
+//! "You can also map an alias to split invocation requests between two versions. Use the
+//! `RoutingConfig` parameter to specify a second version and the percentage of invocation
+//! requests that it receives" (`CreateAlias`). The alias is ONE identity to the clients that
+//! invoke it, so a setting that decides how an invocation is CARRIED OUT — which principal
+//! the run acts as, where a failed asynchronous event is written — cannot differ between the
+//! two versions: an invocation would otherwise be carried out one way or the other depending
+//! on how the draw happened to fall, which is a difference the caller of the alias can
+//! neither see nor control.
+//!
+//! So the versions a routing configuration spans are held to AWS's documented criteria for a
+//! weighted alias: both are published versions, and they carry the same execution role and
+//! the same dead-letter configuration — a target on one side and none on the other being a
+//! difference like any other. Each criterion is one sentence of fixed text, because what the
+//! caller has to do about it is the same whatever the two versions carried.
+//!
+//! The reading is shared by every operation that takes a `RoutingConfig` (`CreateAlias`,
+//! `UpdateAlias`), so one condition has one wording wherever it is reached.
+
+use super::FunctionRecord;
+
+/// The refusal a `RoutingConfig` whose versions do not share one execution role gets.
+///
+/// Fixed text as AWS words it: the versions the request specified, and the requirement they
+/// broke.
+pub const WEIGHTED_ALIAS_ROLE_MISMATCH_MESSAGE: &str =
+    "Specified versions must be associated with the same execution role";
+
+/// The refusal a `RoutingConfig` whose versions do not share one dead-letter configuration
+/// gets.
+///
+/// Fixed text in the shape of its sibling above, for the same reason and under the same
+/// lead-in: one routing configuration is judged against several criteria, each of them about
+/// the PAIR of versions the request named, and the caller acts on any of them by making the
+/// two agree — so nothing of either value belongs in the sentence.
+pub const WEIGHTED_ALIAS_DEAD_LETTER_MISMATCH_MESSAGE: &str =
+    "Specified versions must be associated with the same dead letter queue configuration";
+
+/// The sentence refusing an alias that would split its invocations between `primary` and
+/// `additional` — `None` when the two versions agree on everything such an alias requires,
+/// and for a version this store holds no configuration for, which the caller has already
+/// refused as a version the function does not have.
+///
+/// The criteria are read in the order they are stated, so a pair differing in more than one
+/// of them is refused on the first: each sentence names one requirement, and a caller that
+/// fixes it asks again.
+#[must_use]
+pub fn weighted_versions_refusal(
+    record: &FunctionRecord,
+    primary: &str,
+    additional: &str,
+) -> Option<String> {
+    let primary_config = record.config_of(primary)?;
+    let additional_config = record.config_of(additional)?;
+    // A function RUNS AS the execution role its configuration names
+    // (`FunctionConfiguration$Role`), so two versions under one alias that name different
+    // roles would give that one identifier two sets of permissions, chosen by how an
+    // invocation happened to be routed.
+    if primary_config.role != additional_config.role {
+        return Some(WEIGHTED_ALIAS_ROLE_MISMATCH_MESSAGE.to_string());
+    }
+    // The dead-letter configuration is where an asynchronous invocation's event goes when
+    // every attempt at it failed ("the queue or topic where Lambda sends asynchronous events
+    // when they fail processing"), so two versions naming different targets — or one naming a
+    // target and the other none — would send one alias's failed events to two places.
+    if dead_letter_target(primary_config) != dead_letter_target(additional_config) {
+        return Some(WEIGHTED_ALIAS_DEAD_LETTER_MISMATCH_MESSAGE.to_string());
+    }
+    None
+}
+
+/// The dead-letter target one version is configured with, as the comparison above reads it:
+/// the ARN the configuration names, and nothing for a version carrying no configuration or
+/// an empty target — the one `TargetArn` value that names no resource, which is how a
+/// configuration is CLEARED, so a version cleared of its target and one that never had one
+/// are the same configuration.
+fn dead_letter_target(config: &super::FunctionConfig) -> Option<&str> {
+    config
+        .dead_letter_config
+        .as_ref()
+        .and_then(|dead_letter| dead_letter.target_arn.as_deref())
+        .filter(|target| !target.is_empty())
+}

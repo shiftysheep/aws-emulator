@@ -42,7 +42,10 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::ops::types::{ConnectorProperty, CustomAuthenticationProperties};
+use crate::ops::types::{
+    ConnectorAuthorizationCodeProperties, ConnectorOAuth2Properties, ConnectorProperty,
+    CustomAuthenticationProperties,
+};
 
 /// The connection types the service publishes as REST-reached applications, in the order the
 /// catalog declares them. Each is a type a create may name and a type a read describes; the
@@ -190,23 +193,166 @@ pub fn rest_connector_credential_descriptors() -> HashMap<String, Property> {
 }
 
 /// The authentication the CONNECTOR of such a type declares, reported beside the credential
-/// descriptors composed from it: the one authentication type its credentials are keyed by, and
-/// the parameter that key names, which the connector sends in a request header.
+/// descriptors composed from it: the authentication types the provider's own API takes, and the
+/// parameters of the kind it takes them under.
+///
+/// A connector reached with the key its provider ISSUED declares that key and the place in the
+/// request it is sent in — the key its own catalog records where the service records one
+/// ([`CONNECTOR_PROFILES`](super::CONNECTOR_PROFILES)), and the key every connector reached that
+/// way is published with where it does not. A connector authorized through the provider's own
+/// AUTHORIZATION SERVER declares that server's own exchange instead: the grant its flow obtains
+/// a token by, the endpoints of the provider the exchange addresses and the credentials of the
+/// client application it is called with.
 #[must_use]
-pub fn published_rest_connector_authentication() -> ConnectorAuthenticationConfiguration {
+pub fn published_rest_connector_authentication(
+    authentication_types: &[&str],
+    profile: Option<&ConnectorProfile>,
+) -> ConnectorAuthenticationConfiguration {
+    let authorized_by_the_provider =
+        authentication_types.contains(&AUTHENTICATION_TYPE_OAUTH2);
     ConnectorAuthenticationConfiguration {
         __type: Some(CONNECTOR_AUTHENTICATION_CONFIGURATION_TYPE_TAG.to_string()),
-        authentication_types: vec![AUTHENTICATION_TYPE_CUSTOM.to_string()],
-        o_auth2_properties: None,
+        authentication_types: authentication_types
+            .iter()
+            .map(|kind| (*kind).to_string())
+            .collect(),
+        o_auth2_properties: authorized_by_the_provider
+            .then(|| declared_oauth2_exchange(profile)),
         basic_authentication_properties: None,
-        custom_authentication_properties: Some(CustomAuthenticationProperties {
-            authentication_parameters: vec![ConnectorProperty {
-                name: REST_CONNECTOR_CREDENTIAL_KEY.to_string(),
-                required: true,
-                property_type: PROPERTY_TYPE_SECRET.to_string(),
-                property_location: Some(PROPERTY_LOCATION_HEADER.to_string()),
-                ..ConnectorProperty::default()
-            }],
+        custom_authentication_properties: (!authorized_by_the_provider).then(|| {
+            CustomAuthenticationProperties {
+                authentication_parameters: declared_credentials(profile),
+            }
         }),
     }
 }
+
+/// The credential parameters such a connector declares: the keys its own catalog records, each
+/// with where the request carries it, the key it is sent under and the template it is written
+/// into — and, for a connector the catalog records none of its own for, the key every connector
+/// reached with a provider-issued key is published with.
+fn declared_credentials(profile: Option<&ConnectorProfile>) -> Vec<ConnectorProperty> {
+    let declared: Vec<ConnectorProperty> = profile
+        .map(|profile| {
+            profile
+                .credentials
+                .iter()
+                .map(|credential| ConnectorProperty {
+                    name: credential.name.to_string(),
+                    required: credential.required,
+                    property_type: PROPERTY_TYPE_SECRET.to_string(),
+                    property_location: credential.property_location.map(ToString::to_string),
+                    key_override: credential.key_override.map(ToString::to_string),
+                    format: credential.format.map(ToString::to_string),
+                    ..ConnectorProperty::default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if declared.is_empty() {
+        return vec![ConnectorProperty {
+            name: REST_CONNECTOR_CREDENTIAL_KEY.to_string(),
+            required: true,
+            property_type: PROPERTY_TYPE_SECRET.to_string(),
+            property_location: Some(PROPERTY_LOCATION_HEADER.to_string()),
+            ..ConnectorProperty::default()
+        }];
+    }
+    declared
+}
+
+/// The exchange a connector authorized through the provider's own authorization server declares:
+/// the authorization-code grant, whose leg sends the user to that provider for a single-use code
+/// and exchanges it at the provider's token endpoint, with the addresses the connector's own
+/// catalog records for both endpoints, the credentials of the client application the exchange is
+/// called with, and the access its token is asked for.
+fn declared_oauth2_exchange(profile: Option<&ConnectorProfile>) -> ConnectorOAuth2Properties {
+    let address = |published: &[PublishedValue]| {
+        published
+            .first()
+            .map(|published| published.value.to_string())
+    };
+    ConnectorOAuth2Properties {
+        o_auth2_grant_type: OAUTH2_GRANT_AUTHORIZATION_CODE.to_string(),
+        client_credentials_properties: None,
+        jwt_bearer_properties: None,
+        authorization_code_properties: Some(ConnectorAuthorizationCodeProperties {
+            authorization_code_url: Some(ConnectorProperty {
+                name: AUTHORIZATION_CODE_URL_PARAMETER.to_string(),
+                required: true,
+                default_value: profile.and_then(|profile| address(profile.authorization_code_urls)),
+                property_type: PROPERTY_TYPE_USER_INPUT.to_string(),
+                ..ConnectorProperty::default()
+            }),
+            token_url: Some(ConnectorProperty {
+                name: TOKEN_URL_PARAMETER.to_string(),
+                required: true,
+                default_value: profile.and_then(|profile| address(profile.token_urls)),
+                property_type: PROPERTY_TYPE_USER_INPUT.to_string(),
+                ..ConnectorProperty::default()
+            }),
+            authorization_code: Some(ConnectorProperty {
+                name: AUTHORIZATION_CODE_PARAMETER.to_string(),
+                required: true,
+                property_type: PROPERTY_TYPE_USER_INPUT.to_string(),
+                ..ConnectorProperty::default()
+            }),
+            redirect_uri: None,
+            request_method: Some(TOKEN_EXCHANGE_METHOD.to_string()),
+            content_type: Some(TOKEN_EXCHANGE_CONTENT_TYPE.to_string()),
+            client_id: Some(ConnectorProperty {
+                name: CLIENT_ID_PARAMETER.to_string(),
+                required: true,
+                property_type: PROPERTY_TYPE_USER_INPUT.to_string(),
+                ..ConnectorProperty::default()
+            }),
+            client_secret: Some(ConnectorProperty {
+                name: CLIENT_SECRET_PARAMETER.to_string(),
+                required: true,
+                property_type: PROPERTY_TYPE_SECRET.to_string(),
+                ..ConnectorProperty::default()
+            }),
+            scope: Some(ConnectorProperty {
+                name: SCOPE_PARAMETER.to_string(),
+                required: false,
+                default_value: profile
+                    .and_then(|profile| profile.scope)
+                    .map(ToString::to_string),
+                property_type: PROPERTY_TYPE_READ_ONLY.to_string(),
+                ..ConnectorProperty::default()
+            }),
+            prompt: None,
+            token_url_parameters: None,
+        }),
+    }
+}
+
+/// The parameter such a declaration names the endpoint the USER is sent to under, which is the
+/// member of the OAuth2 configuration the descriptor composed from it is reported under.
+const AUTHORIZATION_CODE_URL_PARAMETER: &str = "AuthorizationCodeUrl";
+
+/// The parameter it names the provider's token endpoint under; see
+/// [`AUTHORIZATION_CODE_URL_PARAMETER`].
+const TOKEN_URL_PARAMETER: &str = "TokenUrl";
+
+/// The parameter it names the single-use code under; see [`AUTHORIZATION_CODE_URL_PARAMETER`].
+const AUTHORIZATION_CODE_PARAMETER: &str = "AuthorizationCode";
+
+/// The parameter it names the client application's identifier under; see
+/// [`AUTHORIZATION_CODE_URL_PARAMETER`].
+const CLIENT_ID_PARAMETER: &str = "CLIENT_ID";
+
+/// The parameter it names that application's credential under; see
+/// [`AUTHORIZATION_CODE_URL_PARAMETER`].
+const CLIENT_SECRET_PARAMETER: &str = "CLIENT_SECRET";
+
+/// The parameter it names the access the token is asked for under; see
+/// [`AUTHORIZATION_CODE_URL_PARAMETER`].
+const SCOPE_PARAMETER: &str = "Scope";
+
+/// The method the exchange posts the code to the provider's token endpoint with.
+const TOKEN_EXCHANGE_METHOD: &str = "POST";
+
+/// The media type that exchange posts its parameters as, which is the one an OAuth2 token
+/// endpoint takes them in.
+const TOKEN_EXCHANGE_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";

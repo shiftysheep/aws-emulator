@@ -87,7 +87,7 @@
 use super::types::*;
 
 use crate::service::validation;
-use crate::state::{identifier_value, invalid_argument, store_unavailable};
+use crate::state::{invalid_argument, store_unavailable};
 use ::aws_smithy_types::Document;
 use ::service_common::document_fingerprint::append_document_fields;
 use ::service_common::document_text_search::{query_terms, SearchableText};
@@ -522,16 +522,18 @@ impl Filter<'_> {
             holds &= match operator.as_str() {
                 OPERATOR_EQ => {
                     let wanted = text_operand(field, operand)?;
-                    carries(held.as_deref(), |value| value == wanted)
+                    carries(held.as_deref(), |value| value.named_by(wanted))
                 }
                 OPERATOR_NE => {
                     let unwanted = text_operand(field, operand)?;
                     held.as_deref()
-                        .is_some_and(|values| !values.iter().any(|value| value == unwanted))
+                        .is_some_and(|values| !values.iter().any(|value| value.named_by(unwanted)))
                 }
                 OPERATOR_IN => {
                     let wanted = in_operands(field, operand)?;
-                    carries(held.as_deref(), |value| wanted.contains(&value))
+                    carries(held.as_deref(), |value| {
+                        wanted.iter().any(|candidate| value.named_by(candidate))
+                    })
                 }
                 OPERATOR_PREFIX if field != FIELD_IDENTIFIER => {
                     return Err(format!(
@@ -541,7 +543,7 @@ impl Filter<'_> {
                 }
                 OPERATOR_PREFIX => {
                     let prefix = text_operand(field, operand)?;
-                    carries(held.as_deref(), |value| value.starts_with(prefix.as_str()))
+                    carries(held.as_deref(), |value| value.begins_with(prefix))
                 }
                 unsupported => {
                     return Err(format!(
@@ -559,7 +561,7 @@ impl Filter<'_> {
 /// A field the record does not carry holds NO value, so it satisfies none of `$eq`,
 /// `$in` and `$prefix` — and satisfies `$ne`, which is why that operator is the one
 /// written against the values directly.
-fn carries(held: Option<&[String]>, predicate: impl Fn(&String) -> bool) -> bool {
+fn carries(held: Option<&[Held]>, predicate: impl Fn(&Held) -> bool) -> bool {
     held.is_some_and(|values| values.iter().any(predicate))
 }
 
@@ -615,30 +617,132 @@ fn in_operands<'a>(field: &str, operand: &'a Document) -> Result<Vec<&'a String>
         .collect()
 }
 
-/// The values `record` holds for the field a condition names.
+/// One value a record holds for a filter field, carrying the comparison that value's own
+/// modelled type documents.
+///
+/// A condition compares a caller's operand against a record's value the way the service
+/// compares values of that member's type, not byte for byte: a type documented
+/// case-insensitive is matched with case folded, and a type whose documentation names the
+/// spellings a filter takes for it is matched through those spellings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Held {
+    /// Compared as the record carries it: a record type, a descriptor slot key, a version
+    /// string, a provenance source and a URI identifier are all matched exactly, their
+    /// types documenting no other comparison.
+    Exact(String),
+    /// A `DomainName` — "FQDN per RFC-1035/1123, case-insensitive, at least two labels" —
+    /// so it is matched with ASCII case folded; a domain name's labels are letters,
+    /// digits and hyphens, so folding ASCII folds the whole name.
+    Domain(String),
+    /// A `ProvenanceRelation`, whose own documentation states what the `provenance`
+    /// filter takes for it: "these values or `authoritative`, `discovered` and
+    /// `federated`, in any case".
+    Relation(String),
+}
+
+impl Held {
+    /// The value as the record carries it.
+    fn published(&self) -> &str {
+        match self {
+            Held::Exact(value) | Held::Domain(value) | Held::Relation(value) => value,
+        }
+    }
+
+    /// Whether `operand` names this value, under the comparison its type documents. An
+    /// operand naming no relation at all names no relation value, so a `provenance`
+    /// condition whose operand is a source matches sources only.
+    fn named_by(&self, operand: &str) -> bool {
+        match self {
+            Held::Exact(value) => value == operand,
+            Held::Domain(value) => value.eq_ignore_ascii_case(operand),
+            Held::Relation(value) => canonical_relation(operand)
+                .is_some_and(|relation| value.eq_ignore_ascii_case(relation)),
+        }
+    }
+
+    /// Whether this value begins with `prefix`, under that same comparison: a prefix of a
+    /// case-insensitive name is matched with case folded too.
+    fn begins_with(&self, prefix: &str) -> bool {
+        match self {
+            Held::Domain(value) => value
+                .to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase()),
+            other => other.published().starts_with(prefix),
+        }
+    }
+}
+
+/// What a `provenance` condition names when it names a relation: each value of the
+/// model's `ProvenanceRelation` beside the alternative spelling that enum's own
+/// documentation gives the filter — "The `provenance` filter on SearchPublicRecords and
+/// ARD takes these values or `authoritative`, `discovered` and `federated`, in any case" —
+/// paired with the relation of the same meaning, a record "published to the registry by
+/// the record's owner" being the authoritative one.
+///
+/// The left column is the model's own `PROVENANCE_RELATION_VALUES`, which the unit test
+/// below checks this table against.
+const PROVENANCE_RELATIONS: &[(&str, &str)] = &[
+    ("publishedFrom", "authoritative"),
+    ("discoveredFrom", "discovered"),
+    ("federatedFrom", "federated"),
+];
+
+/// The relation `operand` names, in either documented spelling and any case, or `None`
+/// when it names no relation of the model at all.
+fn canonical_relation(operand: &str) -> Option<&'static str> {
+    PROVENANCE_RELATIONS
+        .iter()
+        .find(|(relation, alternative)| {
+            operand.eq_ignore_ascii_case(relation) || operand.eq_ignore_ascii_case(alternative)
+        })
+        .map(|(relation, _)| *relation)
+}
+
+/// The values `record` holds for the field a condition names, each with the comparison
+/// its type documents.
 ///
 /// Four of the fields are single-valued members of `PublicRecord` and carry one value or
 /// none. Two are set-valued: `descriptorType` carries the record's descriptor slot keys
 /// (`DescriptorMap`'s own keys), and `provenance` carries what each `ProvenanceLink` of
 /// each trust manifest publishes — its `relation` and the `sourceId` it names.
-fn field_values(record: &PublicRecord, field: &str) -> Vec<String> {
+fn field_values(record: &PublicRecord, field: &str) -> Vec<Held> {
     match field {
-        FIELD_IDENTIFIER => vec![identifier_value(&record.identifier).to_string()],
-        FIELD_DOMAIN => record.domain.clone().into_iter().collect(),
-        FIELD_RECORD_TYPE => vec![record.record_type.clone()],
-        FIELD_RECORD_VERSION => record.record_version.clone().into_iter().collect(),
+        // The identifier union carries either the domain the record is published under,
+        // which is a `DomainName`, or its URI, which carries no such rule.
+        FIELD_IDENTIFIER => vec![match &record.identifier {
+            Identifier::Domain(domain) => Held::Domain(domain.clone()),
+            Identifier::Uri(uri) => Held::Exact(uri.clone()),
+        }],
+        FIELD_DOMAIN => record
+            .domain
+            .clone()
+            .into_iter()
+            .map(Held::Domain)
+            .collect(),
+        FIELD_RECORD_TYPE => vec![Held::Exact(record.record_type.clone())],
+        FIELD_RECORD_VERSION => record
+            .record_version
+            .clone()
+            .into_iter()
+            .map(Held::Exact)
+            .collect(),
         FIELD_DESCRIPTOR_TYPE => record
             .descriptors
             .iter()
             .flatten()
-            .map(|(slot, _)| slot.clone())
+            .map(|(slot, _)| Held::Exact(slot.clone()))
             .collect(),
         FIELD_PROVENANCE => record
             .trust_manifests
             .iter()
             .flatten()
             .flat_map(|manifest| manifest.provenance.iter().flatten())
-            .flat_map(|link| [link.relation.clone(), link.source_id.clone()])
+            .flat_map(|link| {
+                [
+                    Held::Relation(link.relation.clone()),
+                    Held::Exact(link.source_id.clone()),
+                ]
+            })
             .collect(),
         // Unreachable: a field the grammar does not name is refused before this is
         // reached.
@@ -778,4 +882,60 @@ fn resume_offset(token: &str, key: &PageTokenKey, criteria: &str) -> Option<usiz
         return None;
     }
     offset.parse::<usize>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The relation table names every value of the model's own enum, and only those: it
+    /// is the left column of [`PROVENANCE_RELATIONS`] that a record's `relation` is
+    /// matched against, so a relation the model gains and this table does not would be
+    /// matched by no documented spelling at all.
+    #[test]
+    fn the_relation_table_covers_the_models_own_relation_values() {
+        let mut tabled: Vec<&str> = PROVENANCE_RELATIONS
+            .iter()
+            .map(|(relation, _)| *relation)
+            .collect();
+        tabled.sort_unstable();
+        let mut modelled: Vec<&str> = PROVENANCE_RELATION_VALUES.to_vec();
+        modelled.sort_unstable();
+        assert_eq!(
+            tabled, modelled,
+            "expected the table to name {modelled:?}, got {tabled:?}"
+        );
+    }
+
+    /// Every documented spelling of a relation, in any case, names that relation, and a
+    /// value that is no documented spelling names none.
+    #[test]
+    fn a_documented_spelling_in_any_case_names_its_relation() {
+        for (relation, alternative) in PROVENANCE_RELATIONS {
+            for spelling in [
+                relation.to_string(),
+                alternative.to_string(),
+                relation.to_ascii_uppercase(),
+                alternative.to_ascii_uppercase(),
+                relation.to_ascii_lowercase(),
+                alternative.to_ascii_lowercase(),
+            ] {
+                let named = canonical_relation(&spelling);
+                assert_eq!(
+                    named,
+                    Some(*relation),
+                    "case {spelling:?}: expected {relation:?}, got {named:?}"
+                );
+            }
+        }
+        // Values no documented spelling covers: a relation's stem without the alternative
+        // the documentation pairs with it, a source, and an empty operand.
+        for spelling in ["published", "from", "https://partner.example/registry", ""] {
+            let named = canonical_relation(spelling);
+            assert_eq!(
+                named, None,
+                "case {spelling:?}: expected no relation, got {named:?}"
+            );
+        }
+    }
 }

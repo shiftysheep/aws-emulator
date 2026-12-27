@@ -106,6 +106,43 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+/// The most BYTES one component of a path may carry — the `NAME_MAX` every filesystem these
+/// trees stand for publishes.
+///
+/// A FILESYSTEM fact rather than a bound of this emulator's: a name is counted in bytes, not in
+/// characters, so a name of 128 two-byte characters is past it while one of 255 ASCII characters
+/// is not, and an operation naming a longer component does not happen at all — the
+/// `ENAMETOOLONG` a kernel answers ([`super::posix_shell_files::FileRefusal::NameTooLong`]).
+/// The limit is per COMPONENT: a path may be far longer than this, which is what
+/// [`VolumeLimits::path_bytes`] bounds.
+pub const MAX_NAME_BYTES: usize = 255;
+
+/// The most BYTES a whole PATH may carry — the `PATH_MAX` of the filesystems these trees stand
+/// for.
+///
+/// The other half of what `ENAMETOOLONG` is answered for: "the length of a pathname exceeds
+/// `PATH_MAX`, or a pathname component is longer than `NAME_MAX`" (POSIX, `errno`). A path past
+/// it is one no filesystem resolves, so no operation on it happens at all — which is also what
+/// bounds the ancestors a `mkdir -p` of a caller-written path walks.
+pub const MAX_PATH_BYTES: usize = 4096;
+
+/// Whether every component of `path` is inside [`MAX_NAME_BYTES`].
+///
+/// One reading for every caller — the trees below and the sessions that work over them — so a
+/// name one of them accepts is not a name another refuses.
+#[must_use]
+pub fn name_within_the_limit(path: &str) -> bool {
+    path.split('/')
+        .all(|component| component.len() <= MAX_NAME_BYTES)
+}
+
+/// Whether `path` is one a filesystem resolves at all: its own length inside
+/// [`MAX_PATH_BYTES`] and every component of it inside [`MAX_NAME_BYTES`].
+#[must_use]
+pub fn path_within_the_limits(path: &str) -> bool {
+    path.len() <= MAX_PATH_BYTES && name_within_the_limit(path)
+}
+
 /// How much one volume may hold. Every field is the EMULATOR's number: the programs are
 /// caller-supplied text, so what one of them can store is bounded here.
 #[derive(Debug, Clone, Copy)]
@@ -622,6 +659,10 @@ pub struct ShellVolume {
     /// Where the bytes of the machine's BLOCK DEVICES come from, for a tree whose owner gave it
     /// one ([`ShellVolume::with_block_device_bytes`]).
     block_devices: Option<Arc<dyn BlockDeviceBytes>>,
+    /// How many bytes ONE COUNTED read of a character device of this tree may materialise
+    /// ([`ShellVolume::read_bytes_up_to`]), which is [`MAX_DEVICE_READ_BYTES`] unless the
+    /// component holding the tree stated another ([`ShellVolume::reading_devices_up_to`]).
+    device_read_bytes: usize,
     limits: VolumeLimits,
 }
 
@@ -763,11 +804,17 @@ pub fn random_device_bytes(wanted: usize) -> Vec<u8> {
 /// The bytes a read of the character device at the resolved `path` answers, and `None` for a
 /// path that is no such device — which is then whatever else the tree holds there.
 fn character_device_bytes(path: &str) -> Option<Vec<u8>> {
+    character_device_bytes_of(path, MAX_DEVICE_READ_BYTES)
+}
+
+/// [`character_device_bytes`] in the extent the reader asked for: `wanted` bytes of what the
+/// device at `path` yields.
+fn character_device_bytes_of(path: &str, wanted: usize) -> Option<Vec<u8>> {
     if RANDOM_DEVICES.contains(&path) {
-        return Some(random_device_bytes(MAX_DEVICE_READ_BYTES));
+        return Some(random_device_bytes(wanted));
     }
     if path == ZERO_DEVICE {
-        return Some(vec![0_u8; MAX_DEVICE_READ_BYTES]);
+        return Some(vec![0_u8; wanted]);
     }
     None
 }
@@ -804,8 +851,22 @@ impl ShellVolume {
             streams: None,
             writes: None,
             block_devices: None,
+            device_read_bytes: MAX_DEVICE_READ_BYTES,
             limits,
         }
+    }
+
+    /// The same tree, where one COUNTED read of a character device may materialise `bytes` of
+    /// what that device yields ([`Self::read_bytes_up_to`]) rather than the
+    /// [`MAX_DEVICE_READ_BYTES`] every tree answers one with by default.
+    ///
+    /// The component holding the tree is the one that knows what a read of it may cost: a
+    /// session whose ANSWER may carry a large block is one whose commands may read a block that
+    /// size out of a device.
+    #[must_use]
+    pub fn reading_devices_up_to(mut self, bytes: usize) -> Self {
+        self.device_read_bytes = bytes;
+        self
     }
 
     /// The same tree, with `sink` as where a write to one of its own files is reported
@@ -1038,11 +1099,12 @@ impl ShellVolume {
 
     /// `path` as this tree resolves it: absolute, with the empty, `.` and `..` segments a
     /// path may carry resolved ([`resolved_path`]), or `None` for a path this tree does not
-    /// accept — a relative one (a session has no working directory of its own), or one past
-    /// [`VolumeLimits::path_bytes`].
+    /// accept — a relative one (a session has no working directory of its own), one past
+    /// [`VolumeLimits::path_bytes`], or one whose own NAME is past what a filesystem holds
+    /// ([`MAX_NAME_BYTES`]).
     #[must_use]
     pub fn resolve(&self, path: &str) -> Option<String> {
-        if path.len() > self.limits.path_bytes {
+        if path.len() > self.limits.path_bytes || !name_within_the_limit(path) {
             return None;
         }
         resolved_path(path)
@@ -1227,6 +1289,28 @@ impl ShellVolume {
     pub fn read(&self, path: &str) -> Option<String> {
         self.read_bytes(path)
             .map(|contents| String::from_utf8_lossy(&contents).into_owned())
+    }
+
+    /// [`Self::read_bytes`] for a reader that states how many bytes of the file it will take:
+    /// `wanted` is that count.
+    ///
+    /// It differs for one kind of path only — a character DEVICE, which has no size and answers
+    /// as many bytes as a read asks it for ("a read from `/dev/zero` returns as many bytes
+    /// containing the value zero as were requested"): such a read answers exactly `wanted`
+    /// bytes, up to [`VolumeLimits::device_read_bytes`], instead of the block a reader that
+    /// states no count is answered. Every other path reads exactly as [`Self::read_bytes`]
+    /// reads it, because a FILE's own bytes are all there are of it.
+    #[must_use]
+    pub fn read_bytes_up_to(&self, path: &str, wanted: usize) -> Option<Vec<u8>> {
+        let resolved = self.resolve(path)?;
+        if self.mounts.iter().all(|mount| !mount.holds(&resolved)) {
+            if let Some(bytes) =
+                character_device_bytes_of(&resolved, wanted.min(self.device_read_bytes))
+            {
+                return Some(bytes);
+            }
+        }
+        self.read_bytes(path)
     }
 
     /// The BYTES the file at `path` holds, which is the file itself — `None` for the paths
@@ -1981,7 +2065,115 @@ impl ShellVolume {
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryKind, LinkOutcome, ShellVolume, VolumeLimits, ROOT};
+    use super::{
+        name_within_the_limit, EntryKind, LinkOutcome, ShellVolume, VolumeLimits, MAX_NAME_BYTES,
+        ROOT, ZERO_DEVICE,
+    };
+
+    /// RULE: one component of a path may carry up to `NAME_MAX` BYTES — not characters — and a
+    /// tree takes no path with a longer component at all.
+    ///
+    /// The rows span what the rule generalises over: the unit the length is counted in (ASCII,
+    /// two-byte and four-byte characters), the published bound and one byte past it, and where
+    /// in the path the long component sits.
+    #[test]
+    fn a_name_is_bounded_in_bytes_and_a_longer_one_is_taken_nowhere() {
+        // (case, the path, whether every component of it is inside the bound)
+        let rows: Vec<(String, String, bool)> = vec![
+            (
+                "the published bound in ASCII".to_string(),
+                format!("/{}", "a".repeat(MAX_NAME_BYTES)),
+                true,
+            ),
+            (
+                "one ASCII byte past it".to_string(),
+                format!("/{}", "a".repeat(MAX_NAME_BYTES + 1)),
+                false,
+            ),
+            (
+                // 127 two-byte characters and one ASCII character come to 255 BYTES, which is
+                // inside the bound although it is 128 characters.
+                "the bound as two-byte characters".to_string(),
+                format!("/{}z", "\u{e9}".repeat((MAX_NAME_BYTES - 1) / 2)),
+                true,
+            ),
+            (
+                // 128 two-byte characters come to 256 bytes.
+                "one byte past it as two-byte characters".to_string(),
+                format!("/{}", "\u{e9}".repeat(MAX_NAME_BYTES.div_ceil(2))),
+                false,
+            ),
+            (
+                // 64 four-byte characters come to 256 bytes.
+                "one byte past it as four-byte characters".to_string(),
+                format!("/{}", "\u{1f600}".repeat(MAX_NAME_BYTES.div_ceil(4))),
+                false,
+            ),
+            (
+                "a long component in the MIDDLE of the path".to_string(),
+                format!("/under/{}/below", "a".repeat(MAX_NAME_BYTES + 1)),
+                false,
+            ),
+            (
+                "many components, each inside the bound".to_string(),
+                format!(
+                    "/{}/{}",
+                    "a".repeat(MAX_NAME_BYTES),
+                    "b".repeat(MAX_NAME_BYTES)
+                ),
+                true,
+            ),
+        ];
+        for (case, path, inside) in rows {
+            assert_eq!(
+                name_within_the_limit(&path),
+                inside,
+                "case {case:?}: expected inside={inside} for a path of {} bytes",
+                path.len()
+            );
+            let mut volume = ShellVolume::default();
+            assert_eq!(
+                volume.resolve(&path).is_some(),
+                inside,
+                "case {case:?}: a tree resolves exactly the paths whose names it can hold"
+            );
+            assert_eq!(
+                volume.make_directories(&path),
+                inside,
+                "case {case:?}: a directory of that name is made exactly when the name fits"
+            );
+        }
+    }
+
+    /// RULE: a COUNTED read of a character device answers exactly the bytes the reader asked
+    /// for, up to what the tree's owner says one such read may materialise; an uncounted read
+    /// answers the standard block.
+    #[test]
+    fn a_counted_read_of_a_device_answers_what_it_asked_for() {
+        let volume = ShellVolume::default().reading_devices_up_to(4_096);
+        // (case, the count the reader states, how many bytes it is answered)
+        let rows: [(&str, usize, usize); 4] = [
+            ("a short count", 10, 10),
+            ("the ceiling itself", 4_096, 4_096),
+            ("a count past the ceiling", 10_000, 4_096),
+            ("no bytes at all", 0, 0),
+        ];
+        for (case, wanted, expected) in rows {
+            let read = volume
+                .read_bytes_up_to(ZERO_DEVICE, wanted)
+                .unwrap_or_default();
+            assert_eq!(
+                read.len(),
+                expected,
+                "case {case:?}: expected {expected} bytes, got {}",
+                read.len()
+            );
+            assert!(
+                read.iter().all(|byte| *byte == 0),
+                "case {case:?}: the zero device yields zero bytes"
+            );
+        }
+    }
 
     /// A tree holding one file at `/held` of two bytes, for the hard-link cases below.
     fn with_a_file() -> ShellVolume {

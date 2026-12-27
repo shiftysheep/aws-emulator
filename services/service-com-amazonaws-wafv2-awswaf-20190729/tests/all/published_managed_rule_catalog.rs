@@ -51,10 +51,12 @@ use crate::web_acl_lifecycle::Waf;
 /// cited.
 ///
 /// The rows span the forms the publisher's own text takes: a sentence that opens
-/// "Contains rules…" and one that opens "This group contains rules…", a one-sentence
-/// entry and multi-sentence ones, and the PAIR of near-twin OS-family groups whose
-/// sentences differ only in their tails — the publisher states one text per entry,
-/// so neither is a template filled in from the group's name.
+/// "Contains rules…" and one that opens "This group contains rules…", the two that
+/// open with the group's own display name ("The WordPress Applications group…", "The
+/// API Security rule group…"), a one-sentence entry and multi-sentence ones, and the
+/// PAIR of near-twin OS-family groups whose sentences differ only in their tails —
+/// the publisher states one text per entry, so neither is a template filled in from
+/// the group's name.
 const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "AWSManagedRulesCommonRuleSet",
@@ -115,6 +117,22 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
          originating from VPN, proxies, Tor nodes, and hosting providers. This is \
          useful if you want to filter out viewers that may be trying to hide \
          their identity from your application.",
+    ),
+    (
+        "AWSManagedRulesAPISecurityRuleSet",
+        "The API Security rule group contains rules that detect JWT attack \
+         constructs such as unsigned tokens, key confusion and key identifier \
+         injection, and behavioral attacks for object level authorization abuse, \
+         enumeration, credential stuffing, and probing of API routes and arguments.",
+    ),
+    (
+        "AWSManagedRulesAISecurityRuleSet",
+        "The AI Security rule group contains rules that classify LLM, MCP and \
+         Agent2Agent traffic, enforce compliance to the MCP and Agent2Agent \
+         protocols. It integrates with Amazon Bedrock Guardrails to evaluate content \
+         on both the request and the response, helping protect against prompt \
+         injection, jailbreak attempts, harmful content and sensitive data \
+         disclosure.",
     ),
 ];
 

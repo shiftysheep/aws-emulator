@@ -184,21 +184,29 @@ struct Row {
     subresource: &'static str,
     /// The document the request carries.
     payload: String,
+    /// Whether the rule the document breaks is one the request ALONE decides, and so judged
+    /// ahead of the configuration the call addresses: a value that is wrong in itself can be
+    /// carried out on no configuration. A rule about the STATE the configuration is asked to
+    /// take is judged on the far side of it, so a bucket carrying none is answered about the
+    /// configuration instead.
+    judged_before_the_configuration: bool,
     /// The `<Code>` and `<Message>` the same request earns against a bucket that carries a
-    /// configuration — `None` for a document that breaks no rule of its own, where what it is
+    /// configuration — `None` for a document that breaks no rule at all, where what it is
     /// answered depends on the configuration's own lifecycle rather than on the payload.
     once_configured: Option<(&'static str, &'static str)>,
 }
 
-/// The rows whose document breaks a rule the HANDLER owns, or breaks none at all: the first are
-/// answered about the DOCUMENT even where the bucket carries no configuration, the last about the
-/// configuration that is not there.
+/// The rows whose document breaks a rule the HANDLER owns, or breaks none at all: a rule the
+/// request alone decides is answered even where the bucket carries no configuration, while a rule
+/// about the state that configuration is asked to take, and a document breaking no rule, are
+/// answered about the configuration that is not there.
 fn handler_rule_rows() -> Vec<Row> {
     vec![
         Row {
             case: "the annotation table, an encryption configuration beside a disable",
             subresource: "metadataAnnotationTable",
             payload: annotation_updates("DISABLED", Some(encryption_of("AES256", None)), None),
+            judged_before_the_configuration: false,
             once_configured: Some((
                 INVALID_REQUEST_CODE,
                 ANNOTATION_DISABLE_WITH_ENCRYPTION_MESSAGE,
@@ -208,12 +216,14 @@ fn handler_rule_rows() -> Vec<Row> {
             case: "the annotation table, the KMS algorithm with no key ARN beside it",
             subresource: "metadataAnnotationTable",
             payload: annotation_updates("ENABLED", Some(encryption_of("aws:kms", None)), None),
+            judged_before_the_configuration: true,
             once_configured: Some((INVALID_REQUEST_CODE, KMS_KEY_REQUIRED_MESSAGE)),
         },
         Row {
             case: "the inventory table, an encryption configuration beside a disable",
             subresource: "metadataInventoryTable",
             payload: inventory_updates("DISABLED", Some(encryption_of("AES256", None))),
+            judged_before_the_configuration: false,
             once_configured: Some((
                 INVALID_REQUEST_CODE,
                 INVENTORY_DISABLE_WITH_ENCRYPTION_MESSAGE,
@@ -223,24 +233,28 @@ fn handler_rule_rows() -> Vec<Row> {
             case: "the journal table, a retention below the published floor",
             subresource: "metadataJournalTable",
             payload: journal_updates("ENABLED", Some(1)),
+            judged_before_the_configuration: true,
             once_configured: Some((INVALID_REQUEST_CODE, INVALID_RECORD_EXPIRATION_MESSAGE)),
         },
         Row {
             case: "the annotation table, a document breaking no rule at all",
             subresource: "metadataAnnotationTable",
             payload: annotation_updates("DISABLED", None, None),
+            judged_before_the_configuration: true,
             once_configured: None,
         },
         Row {
             case: "the inventory table, a document breaking no rule at all",
             subresource: "metadataInventoryTable",
             payload: inventory_updates("DISABLED", None),
+            judged_before_the_configuration: true,
             once_configured: None,
         },
         Row {
             case: "the journal table, a document breaking no rule at all",
             subresource: "metadataJournalTable",
             payload: journal_updates("ENABLED", Some(7)),
+            judged_before_the_configuration: true,
             once_configured: None,
         },
     ]
@@ -357,6 +371,7 @@ async fn the_missing_configuration_is_answered_where_the_payload_breaks_no_rule(
             case,
             subresource,
             payload,
+            judged_before_the_configuration,
             once_configured,
         } = row;
         let bucket = bucket_of("metadata-precondition", index);
@@ -370,8 +385,8 @@ async fn the_missing_configuration_is_answered_where_the_payload_breaks_no_rule(
             payload,
         )
         .await;
-        match once_configured {
-            // A document that breaks a rule of its own: answered about the document, with the
+        match (*once_configured).filter(|_| *judged_before_the_configuration) {
+            // A rule the REQUEST ALONE decides: answered about the document, with the
             // bucket carrying no configuration at all.
             Some((code, message)) => {
                 assert_eq!(
@@ -383,7 +398,7 @@ async fn the_missing_configuration_is_answered_where_the_payload_breaks_no_rule(
                 );
                 assert_eq!(
                     refused.error_code(),
-                    *code,
+                    code,
                     "case {case:?}: expected the code {code:?} for the document's own rule, got \
                      {:?} in {:?}",
                     refused.error_code(),
@@ -391,12 +406,13 @@ async fn the_missing_configuration_is_answered_where_the_payload_breaks_no_rule(
                 );
                 assert_eq!(
                     refused.error_message(),
-                    *message,
+                    message,
                     "case {case:?}: expected the sentence {message:?}, got {:?}",
                     refused.error_message()
                 );
             }
-            // And one that breaks none: answered about the configuration that is not there.
+            // And one judged on the far side of the configuration, or breaking no rule at all:
+            // answered about the configuration that is not there.
             None => assert_the_configuration_is_not_found(&refused, case, &bucket),
         }
 

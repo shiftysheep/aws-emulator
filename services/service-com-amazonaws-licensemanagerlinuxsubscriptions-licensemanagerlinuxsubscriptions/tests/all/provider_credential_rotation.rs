@@ -26,44 +26,16 @@
 //! this service on one engine, so the value a row rotates the secret to is the value the
 //! handler reads.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
 use crate::harness::{
     create_secret, get_provider, harness_with_secrets_manager, jwt, list_providers, listed, member,
-    provider_arn, put_secret_value, register, stored_provider_count, terminal_provider_report,
-    token_header, Reply, ACTIVE, INVALID, PENDING, RED_HAT, TOKEN_REFUSAL_MESSAGE,
+    offline_token, provider_arn, put_secret_value, register, stored_provider_count,
+    terminal_provider_report, token_header, unix_seconds, Reply, ACTIVE, INVALID, PENDING, RED_HAT,
+    SSO_ISSUER, TOKEN_REFUSAL_MESSAGE,
 };
-
-/// The issuer an offline token names: the provider's single sign-on realm.
-const SSO_ISSUER: &str = "https://sso.example-provider.com/auth/realms/external";
-
-/// Whole seconds since the epoch — the NumericDate form `exp` and `nbf` are written in
-/// (RFC 7519 §2).
-fn unix_seconds(at: SystemTime) -> i64 {
-    at.duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs() as i64)
-        .unwrap_or_default()
-}
-
-/// An offline token whose payload declares the offline token type, the issuer and `window`:
-/// what makes it the credential a registration needs, plus the row's validity claims
-/// (`SecretArn`: "the secret contains your Red Hat Offline token").
-fn offline_token(window: &Value) -> String {
-    let mut payload = json!({
-        "typ": "Offline",
-        "iss": SSO_ISSUER,
-        "scope": "offline_access",
-    });
-    for (claim, value) in window
-        .as_object()
-        .expect("a row's window claims are a JSON object")
-    {
-        payload[claim] = value.clone();
-    }
-    jwt(&token_header(), &payload, false)
-}
 
 /// What the re-registration that read the rotated value must do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

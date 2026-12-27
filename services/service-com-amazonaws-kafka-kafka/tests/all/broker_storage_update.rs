@@ -820,7 +820,7 @@ async fn an_owed_change_lands_exactly_at_its_due_instant() {
     let cluster_arn = cluster.arn.clone();
     let mut state = store.lock();
     state
-        .register_cluster(cluster)
+        .register_cluster(cluster, created)
         .expect("a fresh registry accepts the first cluster");
     // Settled by the clock, not by a call: the cluster is ACTIVE once its
     // provisioning instant has passed.

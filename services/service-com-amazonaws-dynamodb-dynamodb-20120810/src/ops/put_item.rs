@@ -553,6 +553,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::TransactionLocks`]). Asked before the condition is read, because
         // what is held is the item itself.
         if store.transaction_locks.held(&region, &name, &key, now) {
+            // The rejection is COUNTED beside the answer it is stated with: one item-level
+            // request this table turned down for transaction contention, in the table's own
+            // series for them ([`crate::state::record_transaction_conflict`]).
+            crate::state::record_transaction_conflict(&mut store, &region, &name, now);
             return Err(PutItemErrorModeled::TransactionConflictException(
                 TransactionConflictException {
                     message: Some(crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),

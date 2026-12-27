@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePremiumRepository
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePremiumRepository`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePremiumRepository::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Inserts a PREMIUM repository into the public registry held in [`crate::state`] and
+//! reports what was inserted, for a registry that holds the standing premium repositories
+//! rest on — "your registry must be verified and have an approved custom registry alias;
+//! otherwise, the request fails with ValidationException" — which is read off this registry's
+//! own record, the same fact `DescribeRegistries` reports.
+//!
+//! The repository is created in the state a premium repository starts in
+//! ([`crate::state::REPOSITORY_STATE_DRAFT`]) and carries the Amazon Web Services Marketplace
+//! product ids the request listed, so the premium readers and writers beside this one
+//! (`SetRepositoryState`, `SetImageStatus`, `DeletePremiumRepository`) answer from the same
+//! record; its URI is composed per answer from the universal registry prefix this service
+//! publishes, the registry's alias and the repository's name
+//! ([`crate::state::registry_address`]).
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +189,237 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePremiumRepository` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePremiumRepositoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePremiumRepository"))
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
+        // Authorization comes first: an action the caller's identity-based policies do not
+        // allow is refused before this handler reads or writes anything, so no premium
+        // repository comes into existence for a refused create.
+        if let Some(denied) = crate::state::authorization::denied_on_repository(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.repository_name,
+        ) {
+            return Err(denied);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(server_error());
+        };
+
+        // The one rule on the product list the boundary validator cannot settle: how many
+        // entries the list carries is modelled, that no product is named twice is not
+        // (`crate::state::repeated_marketplace_product`). It is a fault in the REQUEST, so
+        // it is answered before anything of this registry is read or written.
+        if let Some(message) =
+            crate::state::repeated_marketplace_product(&input.marketplace_products)
+        {
+            return Err(invalid_parameter(message));
+        }
+
+        // `TooManyTagsException` documents the limit: "a repository can have up to 50 tags".
+        // The modelled `TagList` length (0..200) is wider, so it is enforced here, exactly
+        // as the free tier's create enforces it.
+        let requested_tags = input.tags.as_ref().map(Vec::len).unwrap_or(0);
+        if requested_tags > crate::state::MAX_TAGS_PER_REPOSITORY {
+            return Err(CreatePremiumRepositoryErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(crate::state::TOO_MANY_TAGS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let tags = match crate::state::stored_tags(input.tags.as_ref()) {
+            Ok(tags) => tags,
+            Err(problem) => return Err(tag_error(problem)),
+        };
+
+        // The STANDING premium repositories rest on: "your registry must be verified and have
+        // an approved custom registry alias; otherwise, the request fails with
+        // `ValidationException`". It is a fact about the REGISTRY rather than about the
+        // request, so it is read off this registry's own record
+        // (`ComAmazonawsEcrpublicSpencerfrontendserviceState::premium_vendor_standing`) — the
+        // same fact `DescribeRegistries` reports as `verified` / `premiumStatus`, so a reader
+        // of this registry and this create can never disagree about it — and it is consulted
+        // once the REQUEST has been read, so a caller is told about a parameter it can correct
+        // before being told about a standing it cannot. Nothing is created for a registry
+        // without it.
+        let premium_vendor_standing = state.lock().premium_vendor_standing;
+        if !premium_vendor_standing {
+            return Err(CreatePremiumRepositoryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::UNVERIFIED_REGISTRY_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let created_at = ::std::time::SystemTime::now();
+
+        // Where a client will FETCH the payload this create's catalog document publishes:
+        // the address this emulator serves its logo assets at, opened by the first write
+        // that publishes one. Awaited BEFORE the store guard below, because a lock held
+        // across an await would make this future non-`Send`.
+        let logo_asset_base = crate::state::logo_socket::logo_asset_base(
+            &*self.engine,
+            &state,
+            ctx,
+            input
+                .catalog_data
+                .as_ref()
+                .is_some_and(|catalog_data| catalog_data.logo_image_blob.is_some()),
+        )
+        .await;
+
+        // The ADDRESS this registry publishes, read before the store is locked because
+        // opening the socket that answers there is an await (`crate::state::gallery_socket`).
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
+
+        let mut store = state.lock();
+        // A repository is addressed by name AND tier, so what this create collides with is the
+        // PREMIUM repository of that name: "you can give a premium repository the same name as
+        // a free repository in the same registry"
+        // (`smithy_query(query="doc", shape="CreatePremiumRepositoryRequest",
+        // member="repositoryName")`), so a name this registry holds in the free tier is not a
+        // collision and the two repositories carry the two tiers' own ARNs.
+        if store.holds_repository_in(
+            &input.repository_name,
+            crate::state::PREMIUM_REPOSITORY_TYPE,
+        ) {
+            return Err(
+                CreatePremiumRepositoryErrorModeled::RepositoryAlreadyExistsException(
+                    RepositoryAlreadyExistsException {
+                        message: Some(
+                            store.repository_already_exists_message(&input.repository_name),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The store lives for the life of the process and a create is the only thing that
+        // adds a repository to it, so the count is capped on the same ceiling the free
+        // tier's create is capped on: both tiers are held in the one registry.
+        if store.repositories.len() >= crate::state::MAX_REPOSITORIES {
+            return Err(CreatePremiumRepositoryErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::repository_limit_message()),
+                },
+            )
+            .into());
+        }
+
+        // The catalog record this create resolves to, derived by the same helper
+        // `CreateRepository` and `PutRepositoryCatalogData` use: the catalog document is the
+        // same shape in either tier, so it is read the same way.
+        let record = crate::state::catalog_record_of(
+            &store.registry_id,
+            &input.repository_name,
+            input.catalog_data.as_ref(),
+            &logo_asset_base,
+        );
+        // A logo payload this registry will not publish is refused before the repository
+        // exists: the modelled byte cap is enforced at the boundary, and what remains is
+        // the service's own rule about the image itself.
+        if let Some(message) = crate::state::logo_asset::logo_violation(record.logo.as_ref()) {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
+        // Where this repository sits in the order this registry's repositories were created,
+        // which is the order a listing of them walks: the count of creates this registry has
+        // served, taken before the insert so no two repositories of either tier ever share a
+        // number.
+        store.repositories_created += 1;
+        let created_sequence = store.repositories_created;
+        let repository = crate::state::StoredRepository {
+            name: input.repository_name.clone(),
+            // A premium repository's ARN carries the premium tier's own resource type
+            // (`crate::state::premium_repository_arn`), which is what keeps it apart from the
+            // ARN of a free repository.
+            arn: crate::state::premium_repository_arn(&input.repository_name),
+            registry_id: store.registry_id.clone(),
+            // The tier this operation confers: a repository it creates is addressed as a
+            // PREMIUM one by every operation that selects a tier
+            // (`ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in`).
+            repository_type: crate::state::PREMIUM_REPOSITORY_TYPE.to_string(),
+            // "The repository starts in the DRAFT state, and you make it available with
+            // SetRepositoryState", so the state is written by this create rather than left
+            // for a reader to default.
+            state: Some(crate::state::REPOSITORY_STATE_DRAFT.to_string()),
+            // The products this repository's content is sold under, in the order the request
+            // listed them; every one of them is distinct by the rule checked above.
+            marketplace_products: input.marketplace_products.clone(),
+            created_at,
+            created_sequence,
+            catalog_data: record.catalog_data,
+            tags,
+            // A new repository carries no repository policy until
+            // `SetPremiumRepositoryPolicy` applies one.
+            policy_text: None,
+            images: ::std::collections::BTreeMap::new(),
+            tag_index: ::std::collections::BTreeMap::new(),
+            // A new repository holds no image layer until a `CompleteLayerUpload` against
+            // it finalises one.
+            layers: ::std::collections::BTreeMap::new(),
+            // A new repository is in no association until `AssociateRepositories` pairs it
+            // with a repository of the other tier.
+            associated_repository: None,
+            // The logo payload the catalog record this create supplied names, which is
+            // what `crate::service` serves at the `logoUrl` that record carries.
+            logo: record.logo,
+        };
+        // The repository's URI is composed per answer — this registry's URI, which is the
+        // universal prefix of the gallery this emulator serves, scoped by the registry's
+        // alias, followed by the name — rather than stored with the record.
+        let registry_uri = store.registry_uri(&gallery_authority);
+        let output = CreatePremiumRepositoryOutput {
+            premium_repository: Some(repository.as_premium_repository(&registry_uri)),
+            catalog_data: Some(repository.reported_catalog_data()),
+        };
+        store.insert_repository(repository);
+        drop(store);
+
+        Ok(output)
     }
 }
+
+/// The modelled refusal for a request parameter this registry will not accept, in the
+/// service's `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`
+/// template — the message is built by whatever decided the parameter was wrong.
+fn invalid_parameter(message: String) -> CreatePremiumRepositoryError {
+    CreatePremiumRepositoryErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled refusal for a `tags` list this registry cannot apply, each
+/// [`crate::state::TagProblem`] on the error this operation models for it.
+fn tag_error(problem: crate::state::TagProblem) -> CreatePremiumRepositoryError {
+    let message = Some(problem.message().to_string());
+    match problem {
+        crate::state::TagProblem::InvalidTagParameter(_) => {
+            CreatePremiumRepositoryErrorModeled::InvalidTagParameterException(
+                InvalidTagParameterException { message },
+            )
+        }
+        crate::state::TagProblem::TooManyTags(_) => {
+            CreatePremiumRepositoryErrorModeled::TooManyTagsException(TooManyTagsException {
+                message,
+            })
+        }
+    }
+    .into()
+}
+
+/// The modelled server fault for a state store this service could not reach.
+fn server_error() -> CreatePremiumRepositoryError {
+    CreatePremiumRepositoryErrorModeled::ServerException(ServerException {
+        message: Some("The ECR Public emulator could not reach its state store.".to_string()),
+    })
+    .into()
+}
+

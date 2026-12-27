@@ -43,17 +43,19 @@
 //! `GetMaintenanceWindowTask` reports nothing for, so a client that deployed the stack and then
 //! read the window's targets or tasks back would find none.
 //!
-//! ## What is NOT provisioned here
+//! ## Applying a CHANGED declaration
 //!
-//! The WINDOW and the TARGET have no UPDATE arm: the one call that changes a window
-//! (`UpdateMaintenanceWindow`) and the one that changes a target
-//! (`UpdateMaintenanceWindowTarget`) are both still scaffold stubs of that service, each with
-//! its own issue, so a changed declaration is reported as a change this emulator did not apply
-//! rather than as one it dropped ([`super::Provisioner::update`]). The target's `WindowId` and
-//! `ResourceType` are create-only either way — neither is a member of that update — which is
-//! why `template::replacement_properties` names them. The TASK does have one
-//! ([`update_ssm_maintenance_window_task`]), that service's `UpdateMaintenanceWindowTask`
-//! being what changes a registered task where it stands.
+//! All three types have an UPDATE path, because that service publishes one call per type that
+//! changes the resource where it stands, addressed by the id its create minted:
+//! `UpdateMaintenanceWindow`, `UpdateMaintenanceWindowTarget` and
+//! `UpdateMaintenanceWindowTask`, reached through the one entry point the three share
+//! ([`update_ssm_maintenance_window_resource`]). So a changed declaration of any of them is
+//! carried out on the resource the stack already has, which keeps the id the stack published —
+//! the window's `mw-…`, the target's and the task's UUID — and the properties no call of that
+//! service can change are create-only, which is why `template::replacement_properties` names
+//! the target's `WindowId` and `ResourceType` and the task's `WindowId` and `TaskType`: a
+//! declaration restating one of those asks for a different resource and is a replacement rather
+//! than a change reaching that path.
 //!
 //! The WINDOW's own `Tags` member is where the tags CloudFormation gives the resource travel
 //! ([`create_ssm_maintenance_window`]); the two registers take no tag member at all, so
@@ -76,9 +78,11 @@ pub(in crate::state) const SSM_MAINTENANCE_WINDOW_TASK: &str = "AWS::SSM::Mainte
 /// `X-Amz-Target` cannot drift apart.
 const CREATE_MAINTENANCE_WINDOW: &str = "CreateMaintenanceWindow";
 const GET_MAINTENANCE_WINDOW: &str = "GetMaintenanceWindow";
+const UPDATE_MAINTENANCE_WINDOW: &str = "UpdateMaintenanceWindow";
 const DELETE_MAINTENANCE_WINDOW: &str = "DeleteMaintenanceWindow";
 const REGISTER_TARGET: &str = "RegisterTargetWithMaintenanceWindow";
 const DESCRIBE_TARGETS: &str = "DescribeMaintenanceWindowTargets";
+const UPDATE_TARGET: &str = "UpdateMaintenanceWindowTarget";
 const DEREGISTER_TARGET: &str = "DeregisterTargetFromMaintenanceWindow";
 const REGISTER_TASK: &str = "RegisterTaskWithMaintenanceWindow";
 const GET_TASK: &str = "GetMaintenanceWindowTask";
@@ -172,6 +176,111 @@ pub(super) async fn create_ssm_maintenance_window(
     })
 }
 
+/// The same properties `UpdateMaintenanceWindow` takes
+/// (`smithy_query(operation="UpdateMaintenanceWindow")`), which is every one of the create's
+/// but the `Tags`: no member of that call carries a tag, so the labels CloudFormation gives
+/// the resource travel on their own ([`super::Provisioner::retag`]) while the window's
+/// configuration travels here.
+const UPDATED_WINDOW_MEMBERS: &[&str] = &[
+    "AllowUnassociatedTargets",
+    "Cutoff",
+    "Description",
+    "Duration",
+    "EndDate",
+    "Name",
+    "Schedule",
+    "ScheduleOffset",
+    "ScheduleTimezone",
+    "StartDate",
+];
+
+/// Apply a CHANGED declaration to the maintenance window, to a target registered with one or
+/// to a task registered with one — whichever of the three this resource is — through the one
+/// call of that service that changes it where it stands: `UpdateMaintenanceWindow`,
+/// `UpdateMaintenanceWindowTarget` or `UpdateMaintenanceWindowTask`, each addressed by the id
+/// the create minted, so the resource keeps the identity the stack published and everything
+/// registered with a window stays registered.
+///
+/// ONE entry point for the three, because the three changes are one shape — the declared
+/// members that call takes, the ids that address the resource, and `Replace` — so the request
+/// each describes is built by [`changed_registration`] and this is the only call made of it.
+pub(super) async fn update_ssm_maintenance_window_resource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    provisioner: Provisioner,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Created, Refusal> {
+    let (operation, request) = changed_registration(provisioner, resource, declared)?;
+    call_ssm(ctx, region, operation, &Value::Object(request))
+        .await
+        .map_err(|refusal| handler_refusal(operation, refusal))?;
+    Ok(Created::default())
+}
+
+/// The call one changed declaration is applied through, and the request it carries: the members
+/// that call takes as the declaration now states them, the id (or the pair of ids) that
+/// addresses the resource, and `Replace`.
+///
+/// `Replace` is set for all three: "if True, then all fields that are required by the
+/// `Create`/`Register` operation are also required for this API request" — and the members each
+/// of those calls requires are exactly the properties the matching resource TYPE requires a
+/// declaration to state — so what the resource carries is what the declaration now states
+/// rather than the declaration merged over what it had, which is what the stack's record of it
+/// then means.
+///
+/// A target and a task are each addressed by the WINDOW they belong to beside the id the
+/// register minted, and only the resource's own record carries both; a record naming no window
+/// names no resource of that window to change either, which is what the refusal reports. The
+/// WINDOW itself is addressed by its own physical id, which is the arm every other
+/// `Provisioner` falls into — unreachable, since [`super::Provisioner::update`] reaches this
+/// for the three maintenance-window types alone.
+fn changed_registration(
+    provisioner: Provisioner,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<(&'static str, Map<String, Value>), Refusal> {
+    let window_of = |for_what: &str| {
+        declared_window_id(resource).ok_or_else(|| Refusal {
+            code: DOES_NOT_EXIST.to_string(),
+            message: format!(
+                "the maintenance window {for_what}'s record carries no {WINDOW_ID} to address it \
+                 by"
+            ),
+        })
+    };
+    let (operation, mut request) = match provisioner {
+        Provisioner::SsmMaintenanceWindowTarget => {
+            let mut request = declared_request(declared, UPDATED_TARGET_MEMBERS);
+            request.insert(WINDOW_ID.to_string(), Value::String(window_of("target")?));
+            request.insert(
+                WINDOW_TARGET_ID.to_string(),
+                Value::String(resource.physical_resource_id.clone()),
+            );
+            (UPDATE_TARGET, request)
+        }
+        Provisioner::SsmMaintenanceWindowTask => {
+            let mut request = task_request(declared, UPDATED_TASK_MEMBERS);
+            request.insert(WINDOW_ID.to_string(), Value::String(window_of("task")?));
+            request.insert(
+                WINDOW_TASK_ID.to_string(),
+                Value::String(resource.physical_resource_id.clone()),
+            );
+            (UPDATE_TASK, request)
+        }
+        _ => {
+            let mut request = declared_request(declared, UPDATED_WINDOW_MEMBERS);
+            request.insert(
+                WINDOW_ID.to_string(),
+                Value::String(resource.physical_resource_id.clone()),
+            );
+            (UPDATE_MAINTENANCE_WINDOW, request)
+        }
+    };
+    request.insert("Replace".to_string(), Value::Bool(true));
+    Ok((operation, request))
+}
+
 /// Delete the maintenance window a stack created, by the id it was created under — this
 /// resource's physical id, which is what `Ref` returns for the type.
 ///
@@ -234,6 +343,13 @@ pub(super) async fn create_ssm_maintenance_window_target(
         attributes: BTreeMap::new(),
     })
 }
+
+/// The same properties `UpdateMaintenanceWindowTarget` takes
+/// (`smithy_query(operation="UpdateMaintenanceWindowTarget")`), which is every one of the
+/// register's but the two that ADDRESS the target rather than being values of it: `WindowId`
+/// is the window it belongs to and `ResourceType` the kind of target it is, neither a member
+/// of that call, which is why `template::replacement_properties` names both for this type.
+const UPDATED_TARGET_MEMBERS: &[&str] = &["Description", "Name", "OwnerInformation", "Targets"];
 
 /// Deregister the target a stack registered, addressed the way that service addresses one: by
 /// the WINDOW it belongs to and the id the register minted for it. Only the resource's own
@@ -313,9 +429,9 @@ fn declared_window_id(resource: &StoredResource) -> Option<String> {
 /// belongs to, what it runs and how, the targets it runs against, the role it runs under and
 /// the concurrency it is held to.
 ///
-/// `TaskInvocationParameters` is the one property whose MEMBERS are spelled differently on the
-/// two sides, which [`task_invocation_parameters`] maps; every other property is a member of
-/// the same name.
+/// `TaskInvocationParameters` and `LoggingInfo` are the two properties whose own MEMBERS are
+/// spelled differently on the two sides, which [`TASK_INVOCATION_PARAMETERS`] and
+/// [`LOGGING_INFO_MEMBERS`] map; every other property is a member of the same name.
 const TASK_MEMBERS: &[&str] = &[
     "AlarmConfiguration",
     "CutoffBehavior",
@@ -355,6 +471,24 @@ const UPDATED_TASK_MEMBERS: &[&str] = &[
     "TaskParameters",
 ];
 
+/// The property `LoggingInfo`, whose three members the type spells with the S3 noun each one
+/// is and the API with the member of its own shape, as
+/// `(the property's member, the request's member)`.
+///
+/// Source: the type's `LoggingInfo` against
+/// `smithy_query(query="shape", shape="LoggingInfo",
+/// model_path="services/service-com-amazonaws-ssm-amazonssm/smithy-model/\
+/// com-amazonaws-ssm-amazonssm.json")`, which takes the bucket as `S3BucketName`, its
+/// subfolder as `S3KeyPrefix` and the Region as `S3Region` and REQUIRES the first and the
+/// last, while the type publishes the three as `S3Bucket`, `S3Prefix` and `Region` — so a
+/// declaration carried through unmapped is one that service refuses for the two members it
+/// requires.
+const LOGGING_INFO_MEMBERS: &[(&str, &str)] = &[
+    ("Region", "S3Region"),
+    ("S3Bucket", "S3BucketName"),
+    ("S3Prefix", "S3KeyPrefix"),
+];
+
 /// The property `TaskInvocationParameters`, whose members a template spells with the resource
 /// noun of the shape each one is and the API with the TASK TYPE it belongs to, as
 /// `(the property's member, the request's member)`.
@@ -392,43 +526,6 @@ pub(super) async fn create_ssm_maintenance_window_task(
         physical_resource_id: Some(window_task_id),
         attributes: BTreeMap::new(),
     })
-}
-
-/// Apply a CHANGED declaration to the task the stack registered, through
-/// `UpdateMaintenanceWindowTask` — the one call that changes a task that exists, addressed by
-/// the window it belongs to and the id the register minted, so the task keeps its identity.
-///
-/// `Replace` is set: "if True, then all fields that are required by the
-/// `RegisterTaskWithMaintenanceWindow` operation are also required for this API request" —
-/// which is what makes the task carry exactly what the declaration now states rather than the
-/// declaration merged over what it had.
-pub(super) async fn update_ssm_maintenance_window_task(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    resource: &StoredResource,
-    declared: &Value,
-) -> Result<Created, Refusal> {
-    let Some(window_id) = declared_window_id(resource) else {
-        // The window the task belongs to is the one its own declaration names, and a record
-        // naming none names no task to change either.
-        return Err(Refusal {
-            code: DOES_NOT_EXIST.to_string(),
-            message: format!(
-                "the maintenance window task's record carries no {WINDOW_ID} to address it by"
-            ),
-        });
-    };
-    let mut request = task_request(declared, UPDATED_TASK_MEMBERS);
-    request.insert(WINDOW_ID.to_string(), Value::String(window_id));
-    request.insert(
-        WINDOW_TASK_ID.to_string(),
-        Value::String(resource.physical_resource_id.clone()),
-    );
-    request.insert("Replace".to_string(), Value::Bool(true));
-    call_ssm(ctx, region, UPDATE_TASK, &Value::Object(request))
-        .await
-        .map_err(|refusal| handler_refusal(UPDATE_TASK, refusal))?;
-    Ok(Created::default())
 }
 
 /// Deregister the task a stack registered, addressed the way that service addresses one: by
@@ -483,7 +580,20 @@ pub(super) async fn describe_ssm_maintenance_window_task(
                 .filter(|member| **member != "TaskInvocationParameters")
                 .map(|member| (*member, *member))
                 .collect();
-            Ok(Some(reported_as_properties(&answer, &reported)))
+            let mut properties = reported_as_properties(&answer, &reported);
+            // ...and it answers the logging destination under that API's own member names
+            // too, which ARE the three the type publishes under other names
+            // ([`LOGGING_INFO_MEMBERS`]): reported under the names the DECLARATION states, so
+            // a task carrying exactly what the template asked for is not read back as drifted.
+            if let Some(logging) = properties.get("LoggingInfo").cloned() {
+                if let Some(members) = properties.as_object_mut() {
+                    members.insert(
+                        "LoggingInfo".to_string(),
+                        as_declared_members(&logging, LOGGING_INFO_MEMBERS),
+                    );
+                }
+            }
+            Ok(Some(properties))
         }
         Err(refusal) if refusal.code == DOES_NOT_EXIST => Ok(None),
         Err(refusal) => Err(refusal),
@@ -491,36 +601,61 @@ pub(super) async fn describe_ssm_maintenance_window_task(
 }
 
 /// The request one task declaration describes: the members named identically on both sides,
-/// each exactly as the declaration resolved it, with `TaskInvocationParameters`' four members
-/// carried under the names that request takes them by.
+/// each exactly as the declaration resolved it, with the two properties whose own MEMBERS the
+/// two sides spell differently carried under the names that request takes them by
+/// ([`TASK_INVOCATION_PARAMETERS`], [`LOGGING_INFO_MEMBERS`]).
 fn task_request(properties: &Value, members: &[&str]) -> Map<String, Value> {
     let mut request = declared_request(properties, members);
-    if let Some(parameters) = request.get("TaskInvocationParameters").cloned() {
-        request.insert(
-            "TaskInvocationParameters".to_string(),
-            task_invocation_parameters(&parameters),
-        );
+    for (property, table) in [
+        ("TaskInvocationParameters", TASK_INVOCATION_PARAMETERS),
+        ("LoggingInfo", LOGGING_INFO_MEMBERS),
+    ] {
+        if let Some(declared) = request.get(property).cloned() {
+            request.insert(property.to_string(), as_request_members(&declared, table));
+        }
     }
     request
 }
 
-/// One `TaskInvocationParameters` document as `MaintenanceWindowTaskInvocationParameters`
-/// spells it: each of the four members the type publishes under the name its own task type
-/// carries in that request ([`TASK_INVOCATION_PARAMETERS`]).
-///
-/// A member neither side knows is carried through untouched: it is the declaration's, and a
-/// value that service refuses is reported as its own refusal rather than silently dropped.
-fn task_invocation_parameters(declared: &Value) -> Value {
-    let Some(declared) = declared.as_object() else {
-        return declared.clone();
-    };
-    let mut sent = Map::new();
-    for (property, value) in declared {
-        let member = TASK_INVOCATION_PARAMETERS
+/// One declared document under the member names the REQUEST spells them with: each member the
+/// table names carried under its counterpart there.
+fn as_request_members(declared: &Value, table: &'static [(&'static str, &'static str)]) -> Value {
+    renamed_members(declared, |property| {
+        table
             .iter()
             .find(|(declared_member, _)| *declared_member == property)
-            .map_or(property.as_str(), |(_, member)| *member);
-        sent.insert(member.to_string(), value.clone());
+            .map(|(_, member)| *member)
+    })
+}
+
+/// ...and the way back: one ANSWERED document under the member names the TYPE spells them
+/// with, which is what a declaration states and so what a drift read has to compare against.
+fn as_declared_members(
+    answered: &Value,
+    table: &'static [(&'static str, &'static str)],
+) -> Value {
+    renamed_members(answered, |member| {
+        table
+            .iter()
+            .find(|(_, request_member)| *request_member == member)
+            .map(|(property, _)| *property)
+    })
+}
+
+/// One document with each member the lookup renames carried under the name it answers, in the
+/// order the document states them.
+///
+/// A member the lookup does not know is carried through untouched: it is the declaration's (or
+/// that service's), and a value one side refuses is reported as its own refusal rather than
+/// silently dropped. A value that is not a structure at all is left exactly as it stands.
+fn renamed_members(document: &Value, renamed: impl Fn(&str) -> Option<&'static str>) -> Value {
+    let Some(members) = document.as_object() else {
+        return document.clone();
+    };
+    let mut mapped = Map::new();
+    for (name, value) in members {
+        let under = renamed(name).unwrap_or(name.as_str());
+        mapped.insert(under.to_string(), value.clone());
     }
-    Value::Object(sent)
+    Value::Object(mapped)
 }

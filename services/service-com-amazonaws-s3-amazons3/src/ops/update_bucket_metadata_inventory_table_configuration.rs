@@ -300,35 +300,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // And the pair this update carries, judged by the one place that rule lives
-        // ([`crate::state::metadata_table_encryption_beside_a_disable_refusal`], which the
-        // annotation table's update is judged by too): an encryption configuration beside a
-        // state that leaves no table behind describes nothing this call would provision — a
-        // pair of members of the request alone, and so judged with the arguments above.
-        if let Some(message) = crate::state::metadata_table_encryption_beside_a_disable_refusal(
-            &input.inventory_table_configuration.configuration_state,
-            input
-                .inventory_table_configuration
-                .encryption_configuration
-                .as_ref(),
-            crate::state::METADATA_INVENTORY_TABLE_NAME,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                message,
-            ));
-        }
-
         // The RESOURCE this update addresses is resolved next — the bucket, and then the
         // metadata configuration that bucket carries ("to use this operation, the bucket must
         // have an existing Amazon S3 Metadata configuration", this operation's own
-        // documentation) — so a request whose document breaks no rule of its own, about a
+        // documentation) — so a request whose arguments are each usable in themselves, about a
         // configuration that is not there, is answered about THAT rather than about a table no
         // configuration holds. Judged through the one reader the three table updates share
         // ([`crate::service::metadata_tables::addressed_configuration`]), and ahead of every
-        // rule below, which is what each of those rules is about: the STATE of a configuration
-        // that exists.
+        // rule below, which is what each of those rules is about: the STATE a configuration
+        // that exists is asked to take.
         //
         // A value outside a set the PUBLISHED SCHEMA confines it to is refused before this
         // handler runs at all (the request boundary words it), which is ahead of the arguments
@@ -359,6 +339,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.bucket,
                 ));
             }
+        }
+
+        // And the pair this update carries, judged by the one place that rule lives
+        // ([`crate::state::metadata_table_encryption_beside_a_disable_refusal`], which the
+        // annotation table's update is judged by too): an encryption configuration beside a
+        // state that leaves no table behind describes nothing this call would provision. It is
+        // a rule about the STATE the configuration is asked to take, so it is judged on the far
+        // side of that configuration: a bucket carrying none has no table this pair could
+        // describe, and is answered about the configuration instead.
+        if let Some(message) = crate::state::metadata_table_encryption_beside_a_disable_refusal(
+            &input.inventory_table_configuration.configuration_state,
+            input
+                .inventory_table_configuration
+                .encryption_configuration
+                .as_ref(),
+            crate::state::METADATA_INVENTORY_TABLE_NAME,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
         }
 
         // A table this creates falls due to be in service a span after this call, so a

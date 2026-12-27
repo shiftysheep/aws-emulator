@@ -376,7 +376,10 @@ impl RunAJob {
     /// it was included): the report is one document whichever way the job ended, and
     /// what a state machine's logging configuration decides is which members of a
     /// DELIVERED LOG EVENT carry execution data, not what the service writes into a
-    /// cause. Those documents are carried as the TEXT the invoked service answered with
+    /// cause — so a configuration that excludes that data has the DELIVERY drop those
+    /// members of this document from the record it carries it in
+    /// (`crate::state::logged_execution_data::redact`), and the cause the history reports
+    /// stays whole. Those documents are carried as the TEXT the invoked service answered with
     /// whichever revision of the pattern asked for them ([`RunAJob::json_text_at`]) —
     /// RECORDED: a reader of the delivered cause parses that member as a JSON STRING,
     /// where the task's own RESULT carries the parsed document for the second revision,

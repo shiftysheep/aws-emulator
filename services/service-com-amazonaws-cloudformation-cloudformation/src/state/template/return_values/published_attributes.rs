@@ -616,6 +616,13 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // states rather than minted by AWS Chatbot, so the naming rules compute it from the
         // declaration itself.
         CHATBOT_CUSTOM_ACTION => CHATBOT_CUSTOM_ACTION_ATTRIBUTES,
+        // An AWS Support Authorization support permit publishes the ARN that service stores it
+        // under — which this type's `Ref` returns too — and the identifier that ARN carries.
+        // Both are built from the `Name` the declaration states rather than minted by that
+        // service, so the naming rules compute them from the declaration itself; the status the
+        // permit is in and the instant it was created at reach the resource off that service's
+        // own report of the permit instead.
+        SUPPORTAUTHZ_SUPPORT_PERMIT => SUPPORTAUTHZ_SUPPORT_PERMIT_ATTRIBUTES,
         // An Amazon GameLift Servers build and a Realtime script each publish the id that
         // service minted and the ARN built around it, which are the two return values these
         // naming rules compute a stand-in for before the resource exists.

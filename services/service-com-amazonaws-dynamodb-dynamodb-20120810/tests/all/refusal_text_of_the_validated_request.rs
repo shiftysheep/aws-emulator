@@ -61,13 +61,8 @@ const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match th
                                      predicate";
 
 /// The clause the schema states for a `Key` MEMBER that is not the table's primary key, which
-/// a resume token's refusal carries BEHIND its own sentence on the read that details a
-/// mismatch against that schema, and never instead of it.
+/// a resume token's refusal never carries: a cursor earns the invalid-token sentence alone.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
-
-/// That whole message: the two halves, joined.
-const START_KEY_MISMATCH_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
 /// its own composite key, and a local one over the table's partition key.
@@ -159,26 +154,26 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
     // The rows span HOW the token fails to be a key of the schema being paged — a declared
     // key attribute left out, an attribute the schema declares no key for, a spare attribute
     // beside the key, no attribute at all, and a declared key attribute carrying another TYPE
-    // than the table declares — crossed with the schema being paged, each with the whole
-    // message the read that DETAILS a mismatch against the TABLE's key schema (`Scan`) states.
+    // than the table declares — crossed with the schema being paged. Every one of them earns
+    // the one fixed sentence.
     let rows: Vec<(&str, Option<&str>, Value, &str)> = vec![
         (
             "the base table, the sort key left out",
             None,
             json!({"pk": {"S": "one"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the base table, an attribute the schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the base table, a spare attribute beside the key",
             None,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the base table, no attribute at all",
@@ -190,7 +185,7 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
             "the base table, the sort key typed against the schema",
             None,
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a global index, the index sort key left out",
@@ -215,20 +210,17 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
             Some(LOCAL_INDEX),
             json!({"pk": {"S": "one"}, "rank": {"N": "2"}, "sk": {"N": "1"},
                    "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
     ];
 
-    for (case, index, token, by_scan) in rows {
-        // A `Query` states this sentence for every token it cannot place in the schema it
-        // pages; a `Scan` details the one element an INDEX's own key schema declares in
+    for (case, index, token, stated_for_it) in rows {
+        // Both reads state this sentence for every token they cannot place in the schema they
+        // page; a `Scan` details the one element an INDEX's own key schema declares in
         // another type (`tests/all/index_cursor_mistyped_element_by_read.rs` spans that
         // difference), so the typed index element is not a row above.
         for operation in ["Query", "Scan"] {
-            let expected = match operation {
-                "Query" => START_KEY_INVALID,
-                _ => by_scan,
-            };
+            let expected = stated_for_it;
             let case = format!("{case} on {operation}");
             let mut request = json!({"TableName": PAGED, "ExclusiveStartKey": token.clone()});
             if let Some(index) = index {
@@ -247,12 +239,10 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            // Fixed text either way: the invalid-token sentence, with the `Key` member's own
-            // schema-mismatch clause behind it only where the read details a mismatch, and
-            // nothing the token or the request named.
-            assert_eq!(
-                stated.contains(KEY_SCHEMA_MISMATCH),
-                expected == START_KEY_MISMATCH_DETAILED,
+            // Fixed text: the invalid-token sentence, carrying none of the `Key` member's own
+            // schema-mismatch clause and nothing the token or the request named.
+            assert!(
+                !stated.contains(KEY_SCHEMA_MISMATCH),
                 "case {case:?}: unexpected key-schema clause, got {stated:?}"
             );
             for absent in [
@@ -766,8 +756,8 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
         );
     }
 
-    // A list PAST that ceiling is quoted at the same member, in the same rendering: one bound,
-    // one clause, whichever end of it the list left.
+    // A list PAST that ceiling is reported at the path down to THAT LIST, stating the `@length`
+    // maximum its own shape declares and echoing nothing: one end of the bound, one clause.
     let past: Vec<Value> = (0..26)
         .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
         .collect();
@@ -778,13 +768,11 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
         json!({"RequestItems": {"RefusalTextBatched": past}}),
     )
     .await;
-    let rendered: Vec<String> = (0..26).map(|at| rendered_put(&format!("k{at}"))).collect();
-    let quoted = format!("{{RefusalTextBatched=[{}]}}", rendered.join(", "));
-    let expected = validation_envelope(&[format!(
-        "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map value must \
-         satisfy constraint: [Member must have length less than or equal to 25, Member must \
-         have length greater than or equal to 1]"
-    )]);
+    let expected = validation_envelope(&[
+        "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: Member \
+         must have length less than or equal to 25"
+            .to_string(),
+    ]);
     assert_eq!(
         stated, expected,
         "case \"a list past the bound\": expected {expected:?}, got {stated:?}"

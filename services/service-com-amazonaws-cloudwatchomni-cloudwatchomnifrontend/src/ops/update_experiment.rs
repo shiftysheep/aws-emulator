@@ -198,13 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The baseline is a run of THIS experiment ("The run must be a COMPLETED target run of
-        // this experiment"), read from the runs the record holds, so a baseline that names no
-        // such run is refused and nothing is written.
+        // The baseline is a COMPLETED TARGET run of THIS experiment ("The run must be a
+        // COMPLETED target run of this experiment. A live control's run is rejected whether or
+        // not it has ended"), read from the runs the record holds, so a baseline that misses
+        // any part of that requirement is refused — with the part it missed — and nothing is
+        // written.
         if let Some(requested) = input.baseline_run_id.as_deref() {
             if let Some(reason) = crate::state::baseline_run_rejection(stored, requested) {
                 drop(store);
-                audit(ctx, &input.experiment_id, "refused_baseline_run_not_found");
+                audit(ctx, &input.experiment_id, "refused_baseline_run");
                 return Err(UpdateExperimentErrorModeled::ValidationException(
                     ValidationException {
                         message: reason,

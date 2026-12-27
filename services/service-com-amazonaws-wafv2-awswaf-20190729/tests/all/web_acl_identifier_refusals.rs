@@ -429,9 +429,8 @@ async fn a_constraint_failure_states_the_pattern_clause_first_and_in_full_match_
     let clause = |template: &str, value: &str| template.replace("{v}", value);
 
     let over_limit = "x".repeat(257);
-    // A clause echoes at most 256 bytes of the rejected value and says how long it was,
-    // so the over-ceiling row's value token is that elision rather than the whole value.
-    let echoed_over_limit = format!("{}... [{} bytes]", "x".repeat(256), over_limit.len());
+    // A clause quotes the value the request carried, so the over-ceiling row's value
+    // token is the whole marker rather than a prefix of it.
     let rows: Vec<(&str, String, String)> = vec![
         (
             "an empty marker, which breaks the pattern and the length floor",
@@ -452,7 +451,7 @@ async fn a_constraint_failure_states_the_pattern_clause_first_and_in_full_match_
             over_limit.clone(),
             format!(
                 "1 validation error detected: {}",
-                clause(max_length_clause, &echoed_over_limit)
+                clause(max_length_clause, &over_limit)
             ),
         ),
     ];

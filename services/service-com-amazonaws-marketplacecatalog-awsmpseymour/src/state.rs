@@ -484,8 +484,9 @@ pub fn filter_predicates(
 pub const PRODUCT_TITLE_DETAIL_MEMBER: &str = "ProductTitle";
 
 /// The details member every other type's summary names an entity's `Name`:
-/// `OfferSummary$Name`, `OfferSetSummary$Name`,
-/// `ResaleAuthorizationSummary$Name`.
+/// `OfferSummary$Name`, `PrincipalOfferSummary$Name`, `OfferSetSummary$Name`,
+/// `ResaleAuthorizationSummary$Name`,
+/// `SubsidiaryAuthorizationSummary$Name`.
 pub const NAME_DETAIL_MEMBER: &str = "Name";
 
 /// The details members an entity's `Name` is read from, across every type this
@@ -495,8 +496,9 @@ pub const NAME_DETAIL_MEMBER: &str = "Name";
 /// the model carries name it two ways: the five product summaries
 /// (`AmiProductSummary`, `ContainerProductSummary`, `DataProductSummary`,
 /// `SaaSProductSummary`, `MachineLearningProductSummary`) call it
-/// `ProductTitle`, while `OfferSummary` / `OfferSetSummary` /
-/// `ResaleAuthorizationSummary` call it `Name`.
+/// `ProductTitle`, while `OfferSummary` / `PrincipalOfferSummary` /
+/// `OfferSetSummary` / `ResaleAuthorizationSummary` /
+/// `SubsidiaryAuthorizationSummary` call it `Name`.
 ///
 /// This is their UNION — the members a change's details may carry a value an
 /// entity's name is read from at, which is what the write path judges against
@@ -508,8 +510,10 @@ pub const ENTITY_NAME_DETAIL_MEMBERS: &[&str] =
 /// The ONE details member an entity of `entity_type` carries its `Name` in.
 ///
 /// A type whose own summary names the entity's name names it under exactly one
-/// member, and the two sets are disjoint: `ProductTitle` is no member of
-/// `OfferSummary` / `OfferSetSummary` / `ResaleAuthorizationSummary`, and `Name`
+/// member, and the two sets are disjoint: `ProductTitle` is no member of any
+/// summary that names a `Name` (`OfferSummary` / `PrincipalOfferSummary` /
+/// `OfferSetSummary` / `ResaleAuthorizationSummary` /
+/// `SubsidiaryAuthorizationSummary`), and `Name`
 /// is no member of any `*ProductSummary` (`smithy_query(query="shape",
 /// shape="AmiProductSummary,OfferSummary")`). So the member an entity's name is
 /// read from is the one ITS type names — `ProductTitle` for a product type
@@ -562,7 +566,8 @@ pub const DEFAULT_ENTITY_VISIBILITY: &str = "Limited";
 /// `MachineLearningProductSummary`, `SaaSProductSummary`) carry exactly
 /// `{ProductTitle, Visibility}`. The remaining types' summaries
 /// (`OfferSummary`, `PrincipalOfferSummary`, `OfferSetSummary`,
-/// `ResaleAuthorizationSummary`, `ExpressPrivateOfferConfigurationSummary`)
+/// `ResaleAuthorizationSummary`, `ExpressPrivateOfferConfigurationSummary`,
+/// `SubsidiaryAuthorizationSummary`)
 /// name further members, each read
 /// from the details member of that name — see [`EntityRecord::to_summary`].
 pub const PRODUCT_ENTITY_TYPES: &[&str] = &[
@@ -580,7 +585,8 @@ pub const PRODUCT_ENTITY_TYPES: &[&str] = &[
 /// `ContainerProductSummary`, `DataProductSummary`, `SaaSProductSummary`,
 /// `MachineLearningProductSummary`, `OfferSummary`, `PrincipalOfferSummary`,
 /// `ResaleAuthorizationSummary`, `OfferSetSummary`,
-/// `ExpressPrivateOfferConfigurationSummary`) with the suffix dropped, which is
+/// `ExpressPrivateOfferConfigurationSummary`,
+/// `SubsidiaryAuthorizationSummary`) with the suffix dropped, which is
 /// the same set the `EntityTypeFilters` / `EntityTypeSort` unions name
 /// (`AmiProductFilters`, `AmiProductSort`, …). A type OUTSIDE this set is still
 /// a type this catalog has ([`ENTITY_TYPES`]) — it just carries no per-type
@@ -658,7 +664,7 @@ pub const ENTITY_TYPES: &[&str] = &[
 /// It is read as ONE set — the change types this catalog performs — rather than
 /// as a change type per entity type: the pages publish a set per PRODUCT and
 /// name none at all for several of the types this catalog serves
-/// ([`ENTITY_TYPES`] names fifteen), so a per-type pairing is nowhere this
+/// ([`ENTITY_TYPES`] names seventeen), so a per-type pairing is nowhere this
 /// service states it. What it does state either way is that a change type is the
 /// name of
 /// an intention the catalog can carry out, so a value naming none of them asks
@@ -1987,7 +1993,8 @@ impl EntityCriterion {
 /// `EntityTypeSort` union carries (`AmiProductSortBy`, `ContainerProductSortBy`,
 /// `DataProductSortBy`, `ExpressPrivateOfferConfigurationSortBy`,
 /// `MachineLearningProductSortBy`, `OfferSortBy`, `OfferSetSortBy`,
-/// `PrincipalOfferSortBy`, `ResaleAuthorizationSortBy`, `SaaSProductSortBy`),
+/// `PrincipalOfferSortBy`, `ResaleAuthorizationSortBy`, `SaaSProductSortBy`,
+/// `SubsidiaryAuthorizationSortBy`),
 /// each of which is rendered
 /// from the model into the `*_SORT_BY_VALUES` constant of that name in
 /// `crate::ops::types`. This answers those constants themselves, so a value

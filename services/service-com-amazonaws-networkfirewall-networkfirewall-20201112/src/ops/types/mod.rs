@@ -67,6 +67,11 @@ pub mod list_tls_inspection_configurations_types;
 pub mod list_vpc_endpoint_associations_types;
 pub mod put_resource_policy_types;
 pub mod reject_network_firewall_transit_gateway_attachment_types;
+/// The type the RULE-GROUP METADATA read answers through, hand-written beside the
+/// rendered modules: AWS carries a member on that response this model does not declare,
+/// so the type cannot be derived from the model and must not live in a file a refresh
+/// rewrites.
+pub mod reported_rule_group_metadata_types;
 pub mod shared_types;
 pub mod start_analysis_report_types;
 pub mod start_flow_capture_types;
@@ -194,6 +199,8 @@ pub use list_vpc_endpoint_associations_types::*;
 pub use put_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reject_network_firewall_transit_gateway_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use reported_rule_group_metadata_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

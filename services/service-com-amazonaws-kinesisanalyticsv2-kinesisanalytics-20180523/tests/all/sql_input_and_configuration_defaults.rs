@@ -1731,7 +1731,10 @@ async fn deleting_a_reference_data_source_the_application_does_not_carry_is_refu
 
     let longest = "r".repeat(50);
     let mut cases: Vec<(&str, Vec<String>, String)> = Vec::new();
-    for reference_id in ["1", "1.1", "r_1-2.3", "7", longest.as_str()] {
+    // `99.1` is written in the very form the service mints an element id in — an application
+    // version and the element's index within it — but names a version no application here has
+    // ever been on, so it is a well-formed id that addresses nothing.
+    for reference_id in ["1", "99.1", "r_1-2.3", "7", longest.as_str()] {
         cases.push((empty, Vec::new(), reference_id.to_string()));
         cases.push((sql, configured.clone(), reference_id.to_string()));
     }

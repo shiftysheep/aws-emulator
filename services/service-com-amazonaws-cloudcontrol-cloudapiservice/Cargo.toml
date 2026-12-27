@@ -74,6 +74,10 @@ service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # job template in its job-template store, whichever API created them, so this crate reads and
 # writes them THERE (`state::native::things`, `state::native::job_templates`).
 service-com-amazonaws-iot-awsiotservice = { workspace = true }
+# And for `AWS::Glue::Database`: a Data Catalog database lives in the AWS Glue service's store,
+# whichever API created it, so this crate reads, patches and removes it THERE
+# (`state::native::catalog_databases`).
+service-com-amazonaws-glue-awsglue = { workspace = true }
 # The owning service of a resource type whose create does work of its own — it provisions
 # the resources a template declares and reports a lifecycle of its own — is reached through
 # that service's own API rather than through its store: an `AWS::CloudFormation::Stack` is

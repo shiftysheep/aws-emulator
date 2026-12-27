@@ -331,19 +331,6 @@ pub const COMPLIANCE_TYPE_INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 /// See [`COMPLIANCE_TYPE_COMPLIANT`].
 pub const COMPLIANCE_TYPE_NOT_APPLICABLE: &str = "NOT_APPLICABLE";
 
-/// Every `ComplianceType` an evaluation-results filter may name: the published
-/// `ComplianceType` values (`com.amazonaws.configservice#ComplianceType`) MINUS
-/// `INSUFFICIENT_DATA`, which the filter members exclude
-/// (`GetComplianceDetailsByConfigRuleRequest$ComplianceTypes`: "INSUFFICIENT_DATA is a
-/// valid ComplianceType that is returned when an Config rule cannot be evaluated.
-/// However, INSUFFICIENT_DATA cannot be used as a ComplianceType for filtering
-/// results").
-pub const FILTERABLE_COMPLIANCE_TYPES: [&str; 3] = [
-    COMPLIANCE_TYPE_COMPLIANT,
-    COMPLIANCE_TYPE_NON_COMPLIANT,
-    COMPLIANCE_TYPE_NOT_APPLICABLE,
-];
-
 /// Every `ComplianceType` an AGGREGATE compliance read holds for a Config rule
 /// (`ConfigRuleComplianceFilters$ComplianceType`: "Config supports only COMPLIANT and
 /// NON_COMPLIANT. Config does not support the NOT_APPLICABLE and the
@@ -448,10 +435,14 @@ pub const EXTERNAL_EVALUATION_RESOURCE_TYPE: &str = "AWS::::Account";
 /// it could not evaluate rather than accepting from a caller
 /// (`ExternalEvaluation$ComplianceType`: "The valid values are COMPLIANT,
 /// NON_COMPLIANT, and NOT_APPLICABLE").
+///
+/// The values are in the ORDER Config lists them in the refusal of a value outside the
+/// set ([`compliance_type_not_allowed_message`]), which is the one place this set is
+/// rendered into text.
 pub const EXTERNAL_EVALUATION_COMPLIANCE_TYPES: [&str; 3] = [
+    COMPLIANCE_TYPE_NOT_APPLICABLE,
     COMPLIANCE_TYPE_COMPLIANT,
     COMPLIANCE_TYPE_NON_COMPLIANT,
-    COMPLIANCE_TYPE_NOT_APPLICABLE,
 ];
 
 /// The `source` of every event Config publishes onto the EventBridge bus
@@ -2268,6 +2259,16 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// existing name is updated in place, so no sequence of calls can grow this map
     /// further.
     pub organization_conformance_packs: BTreeMap<String, OrganizationConformancePackEntry>,
+    /// Organization Config rules deployed from this account, keyed by
+    /// `OrganizationConfigRuleName` — unique per account, which is what one engine's
+    /// store stands for. A `BTreeMap` so `DescribeOrganizationConfigRules` pages over a
+    /// stable ordering (the rules' name ordering) and a page token survives rules
+    /// created and deleted between pages.
+    ///
+    /// BOUNDED at [`ORGANIZATION_CONFIG_RULES_QUOTA`] entries:
+    /// `PutOrganizationConfigRule` refuses a NEW rule past that quota and an existing
+    /// name is updated in place, so no sequence of calls can grow this map further.
+    pub organization_config_rules: BTreeMap<String, OrganizationConfigRuleEntry>,
     /// When set, the instant the next recording-and-evaluation pass of this account's
     /// running configuration recorder falls due. Written through
     /// [`Self::owe_recording_pass`] and taken by
@@ -4355,10 +4356,14 @@ pub const EVALUATION_RESULTS_KEPT_PER_RULE: usize = 100;
 /// Evaluation data type, Config supports only the COMPLIANT, NON_COMPLIANT, and
 /// NOT_APPLICABLE values. … Config does not accept INSUFFICIENT_DATA as the value for
 /// ComplianceType from a PutEvaluations request").
+///
+/// The values are in the ORDER Config lists them in the refusal of a value outside the
+/// set ([`compliance_type_not_allowed_message`]), which is the one place this set is
+/// rendered into text.
 pub const DELIVERED_EVALUATION_COMPLIANCE_TYPES: [&str; 3] = [
+    COMPLIANCE_TYPE_NOT_APPLICABLE,
     COMPLIANCE_TYPE_COMPLIANT,
     COMPLIANCE_TYPE_NON_COMPLIANT,
-    COMPLIANCE_TYPE_NOT_APPLICABLE,
 ];
 
 /// The `ResultToken` Config mints when it invokes the evaluation of the rule
@@ -4417,16 +4422,6 @@ pub fn unaccepted_value_message(member: &str, value: &str, accepted: &[&str]) ->
     )
 }
 
-/// How Config words `InvalidParameterValueException` for a results filter that named a
-/// `ComplianceType` no filter may name.
-///
-/// The message is BUILT FROM THE REQUEST — it quotes the value the caller sent, names
-/// the member and lists the values that member accepts
-/// ([`FILTERABLE_COMPLIANCE_TYPES`]).
-pub fn unfilterable_compliance_type_message(member: &str, value: &str) -> String {
-    unaccepted_value_message(member, value, &FILTERABLE_COMPLIANCE_TYPES)
-}
-
 /// How Config words `InvalidParameterValueException` for a CONFORMANCE PACK compliance
 /// filter that named a `ComplianceType` the filter does not support
 /// ([`CONFORMANCE_PACK_EVALUATION_FILTER_COMPLIANCE_TYPES`] being the ones it does).
@@ -4479,14 +4474,14 @@ pub const RESOURCE_NOT_IDENTIFIED_MESSAGE: &str =
 /// named a resource id without the resource type that completes it.
 ///
 /// A resource is identified by its type AND its id, so an id on its own names no
-/// resource. AWS publishes no text for this refusal, so the sentence is the REQUIREMENT
-/// as the member that carries the id states it ("You can specify only one resource ID.
-/// If you specify a resource ID, you must also specify a type for ResourceType",
-/// `DescribeComplianceByResourceRequest$ResourceId`), which names both members a caller
-/// has to fix. FIXED, and it carries no part of the request: the id it was sent with is
-/// already in the caller's hand.
+/// resource ("You can specify only one resource ID. If you specify a resource ID, you
+/// must also specify a type for ResourceType",
+/// `DescribeComplianceByResourceRequest$ResourceId`). RECORDED behaviour: the sentence
+/// states which member the request left null and which one it was sent with, naming them
+/// as the wire spells them. FIXED, and it carries no part of the request: the id it was
+/// sent with is already in the caller's hand.
 pub const RESOURCE_TYPE_REQUIRED_MESSAGE: &str =
-    "If you specify a resource ID, you must also specify a type for ResourceType.";
+    "ResourceType should not be null when resourceId is provided.";
 
 /// How Config words `NoSuchConfigRuleException` for a request that named a rule this
 /// account does not hold.
@@ -4845,6 +4840,10 @@ mod conformance_pack;
 // record of a conformance pack deployment — and the identifiers, ARNs and refusal texts
 // its read paths are built from.
 mod organization_conformance_pack;
+// One organization Config rule deployed from this account — the ORGANIZATION-level record
+// of a Config rule deployment — and the identifiers, ARNs and refusal texts its read paths
+// are built from.
+mod organization_config_rule;
 mod delivery_channel;
 mod discovered_resource;
 // How the ids above are DRAWN, in one place, so no mint derives one from a counter.
@@ -4868,15 +4867,20 @@ mod remediation_execution;
 // for, and how Config words the refusal of a value outside that set.
 mod aggregation_region;
 mod addressed_recorder;
+// Which `ComplianceType` values an operation allows, and the sentence that refuses one
+// outside the set.
+mod compliance_filter;
 // The opaque page tokens this service's paged reads issue, and the keys they carry.
 mod page_token;
 pub use page_token::*;
 pub use addressed_recorder::*;
+pub use compliance_filter::*;
 pub use aggregation_region::*;
 pub use aggregator::*;
 pub use config_rule::*;
 pub use conformance_pack::*;
 pub use connector::*;
+pub use organization_config_rule::*;
 pub use organization_conformance_pack::*;
 pub use delivery_channel::*;
 pub use discovered_resource::*;

@@ -11,11 +11,12 @@
 //! outside that codec resumes nothing and is refused with the modelled
 //! `ValidationException` (HTTP 400) carrying the plane's ONE fixed sentence — the same
 //! sentence whichever collection was listed, carrying nothing of the request and nothing
-//! of the state. A cursor only means anything inside a listing that exists, so a listing
-//! NESTED under a parent resolves the resource its path names first: a page asked of a
-//! parent this account does not hold is that parent's modelled
-//! `ResourceNotFoundException` (HTTP 404) whatever cursor the request carried, and the
-//! cursor refusal is what the same listing of a parent this account DOES hold answers.
+//! of the state. Where a listing is NESTED under a parent and BOTH are at fault — the
+//! parent is not there and the cursor is foreign — which fault it reports is that
+//! listing's own recorded contract: `ListGatewayTargets` answers the cursor refusal
+//! whether or not the gateway resolves, while the gateway's rules and rate limits report
+//! the absent parent first. With no cursor at all, every nested listing reports its
+//! absent parent.
 //!
 //! The recorded wordings differ by plane: the listings whose cursor the model gives its
 //! own gateway token shapes (`GatewayNextToken`, `TargetNextToken`,
@@ -310,21 +311,25 @@ async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence(
     }
 }
 
-/// RULE: a listing NESTED under a parent resolves the resource its path names BEFORE it
-/// judges the cursor it was handed, so a page asked of a parent this account does not hold is
-/// the modelled 404 `ResourceNotFoundException` whatever cursor the request carried — while
-/// the same cursor on a parent this account DOES hold is the modelled 400
-/// `ValidationException`, and the same listing of that parent with no cursor at all answers
-/// the modelled success.
+/// RULE: which fault a nested listing reports when BOTH are present — a parent this
+/// account does not hold and a cursor this service never issued — is each listing's own
+/// recorded contract. `ListGatewayTargets` judges the cursor as part of the REQUEST, so a
+/// cursor outside its codec is the modelled 400 `ValidationException` whether or not the
+/// `gatewayIdentifier` resolves; the gateway's rules and rate limits resolve the parent
+/// first, so for them an absent gateway is the modelled 404 whatever cursor was carried.
+/// With NO cursor at all every one of them reports the absent parent, and on a gateway this
+/// account DOES hold every one of them refuses the foreign cursor — so what the rows below
+/// report is the cursor and the parent told apart, not two wordings of one answer.
 #[tokio::test]
-async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
+async fn a_nested_listing_reports_the_fault_its_own_contract_names() {
     let router = router();
     let gateway = create_gateway(&router, "presentgateway").await;
 
-    for (collection, path) in [
-        ("targets", "targets/"),
-        ("rules", "rules"),
-        ("rate limits", "rate-limits"),
+    // (the collection, its path segment, whether its cursor is judged before the parent)
+    for (collection, path, cursor_first) in [
+        ("targets", "targets/", true),
+        ("rules", "rules", false),
+        ("rate limits", "rate-limits", false),
     ] {
         // No cursor at all: nothing about the request is at fault, so the absent parent is
         // what the listing reports.
@@ -355,20 +360,26 @@ async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
                 None,
             )
             .await;
+            let (expected_status, expected_code, expected_message) = if cursor_first {
+                (400, "ValidationException", GATEWAY_SENTENCE)
+            } else {
+                (404, "ResourceNotFoundException", ABSENT_GATEWAY_SENTENCE)
+            };
             assert_eq!(
-                status, 404,
-                "case {case:?}: expected HTTP 404 — the resource the path names is resolved \
-                 before any cursor the request carries is judged — got {status} ({answered})"
+                status, expected_status,
+                "case {case:?}: expected HTTP {expected_status} — this listing reports the \
+                 {} first — got {status} ({answered})",
+                if cursor_first { "cursor" } else { "absent parent" }
             );
             assert_eq!(
                 error_code(&answered),
-                "ResourceNotFoundException",
-                "case {case:?}: expected the modelled ResourceNotFoundException, got {answered}"
+                expected_code,
+                "case {case:?}: expected the modelled {expected_code}, got {answered}"
             );
             assert_eq!(
                 text(&answered, "message"),
-                ABSENT_GATEWAY_SENTENCE,
-                "case {case:?}: expected the missing gateway's fixed sentence, got {}",
+                expected_message,
+                "case {case:?}: expected {expected_message:?}, got {}",
                 text(&answered, "message")
             );
         }

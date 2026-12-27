@@ -126,6 +126,12 @@
 //! was put there by this emulator or by a program it performed, and a path outside the
 //! container's own layer and its mounts resolves to nothing.
 //!
+//! What the KERNEL publishes to the session is beside those trees rather than in them: the
+//! mount table and the block devices of the container
+//! ([`super::container_procfs::published_proc_files`]), and the STATUS of the process this
+//! session is ([`ContainerShell::publish_process_status`]) — which is where a program reads the
+//! capability set its container was given.
+//!
 //! # The forms that reach that filesystem
 //!
 //! A program written against storage writes through the shell's own forms rather than through
@@ -332,6 +338,14 @@ mod repeated_output;
 /// with, the statuses they leave and how it reports what it found.
 mod probe_programs;
 
+/// The programs performed out of the catalogs this workspace SHARES — the text filters, the
+/// `awk` language — and the two CLIENTS this container's environment provides.
+mod provided_programs;
+
+/// The redirection written on a COMPOUND command, and the `read` that walks the input it
+/// opened one line at a time.
+mod redirected_compounds;
+
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
 
@@ -352,9 +366,10 @@ const EXIT_SUCCESS: i32 = 0;
 /// Both readings are served by a ceiling that is ORDERED by the seconds the wait named rather
 /// than flat, and CAPPED:
 ///
-/// * one span of this emulator's clock for every [`WAIT_DIVISOR`] the wait named, so a program
-///   written to be there for longer is there for longer — which is what a client that places
-///   such a container to hold a slot, a licence seat or a queue's turn depends on;
+/// * one span of this emulator's clock for every [`WAIT_DIVISOR`] the wait named, times
+///   [`WAIT_SHARE_NUMERATOR`], so a program written to be there for longer is there for longer —
+///   which is what a client that places such a container to hold a slot, a licence seat or a
+///   queue's turn depends on;
 /// * never less than the window a client WATCHING what the container holds samples it over
 ///   ([`wait_floor`]) — such a client judges the hold from SEVERAL reads at its own cadence,
 ///   which is a read every couple of seconds and half a dozen of them, so a wait that ran out
@@ -364,8 +379,11 @@ const EXIT_SUCCESS: i32 = 0;
 /// * never more than [`WAIT_CEILING_WORK_SPANS`] of a standalone task's work span, so a wait of
 ///   an hour cannot put a number in a request in charge of how long every client of this
 ///   emulator waits. A client whose own work is SERIALISED behind a handful of such containers
-///   — one per unit of a scarce resource — reaches all of their verdicts inside one budget of
-///   its own, which a ceiling of minutes apiece would spend on the first one or two. The cap is
+///   — one per unit of a scarce resource, one per turn of a queue that admits one at a time —
+///   reaches all of their verdicts inside one budget of its own, and it spends part of that
+///   budget WATCHING the first hold and part of it on the control plane of every link, so the
+///   cap is a fraction of the budget rather than the whole of it: a ceiling of a minute apiece
+///   would be spent on the first container alone. The cap is
 ///   still longer than the slowest launch verdict this service reaches
 ///   ([`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`]), because a client that tells a placement
 ///   which cannot fetch its images from one which can reads the RUNNING leg only once the other
@@ -417,11 +435,15 @@ pub fn published_period_wait_ceiling(stated: Duration) -> Duration {
     )
 }
 
-/// The reading both ceilings share: one part in [`WAIT_DIVISOR`] of the seconds the wait named,
-/// never below the window a watching client samples the hold over ([`wait_floor`], itself never
-/// above `cap`), never above `cap`, and never above the wait itself.
+/// The reading both ceilings share: [`WAIT_SHARE_NUMERATOR`] parts in [`WAIT_DIVISOR`] of the
+/// seconds the wait named, never below the window a watching client samples the hold over
+/// ([`wait_floor`], itself never above `cap`), never above `cap`, and never above the wait itself.
 fn wait_ceiling_capped(stated: Duration, cap: Duration) -> Duration {
-    stated.min((stated / WAIT_DIVISOR).clamp(wait_floor().min(cap), cap))
+    let share = stated
+        .saturating_mul(WAIT_SHARE_NUMERATOR)
+        .checked_div(WAIT_DIVISOR)
+        .unwrap_or(stated);
+    stated.min(share.clamp(wait_floor().min(cap), cap))
 }
 
 /// The window a client WATCHING what a waiting container holds samples it over, which is the
@@ -444,14 +466,32 @@ fn wait_floor() -> Duration {
 }
 
 /// What part of the seconds a wait names this emulator spends on it, before the floor and the
-/// cap below bound that reading ([`wait_ceiling`]).
+/// cap below bound that reading ([`wait_ceiling`]): [`WAIT_SHARE_NUMERATOR`] parts in this many.
 ///
-/// FOUR, so the reading is ORDERED by the seconds named — a program written to be there for longer
-/// is there for longer — while every wait past the floor is spent strictly SHORT of what it named.
-/// What holds it here is the chain arithmetic under [`WAIT_FLOOR_WORK_SPANS`]: the links of one
-/// client's chain have to fit inside that client's own budget together with the control plane of
-/// every link and the calls the client makes to read the results.
-const WAIT_DIVISOR: u32 = 4;
+/// TWO FIFTHS, so the reading is ORDERED by the seconds named — a program written to be there for
+/// longer is there for longer — while every wait past the floor is spent strictly SHORT of what it
+/// named. The share is held between the two readings of the SAME wait, and it is the tens of
+/// seconds a dwelling workload is written with that fix it:
+///
+/// * a client that WATCHES what the waiting container holds — the task `RUNNING`, the AWS Batch
+///   job placed as it, the quantity or the slot that job holds — reads those facts several times
+///   at a cadence of its own and then ACTS on what it read: it cancels the job it found running,
+///   or asks which claimant holds the unit. Such a client reads half a dozen times a few seconds
+///   apart and makes one more round trip after that, so a wait in that band has to outlast a
+///   window of twenty-odd seconds; a smaller share ran out inside it and reported the container
+///   gone while the client was still watching it hold what it holds.
+/// * the client whose work is SERIALISED behind a chain of such waits — one per unit of a scarce
+///   resource, one per index of an array ordered by a dependency — pays the share once per link
+///   and still has to reach the WHOLE chain's verdict inside a budget of its own, which is the
+///   chain arithmetic under [`WAIT_FLOOR_WORK_SPANS`]: two links of that same band, with the
+///   control plane of each link and the client's own reads on top, fit inside the minute such a
+///   client allows the workload it submitted, where a larger share spends that minute on the
+///   waits alone.
+const WAIT_DIVISOR: u32 = 5;
+
+/// How many parts in [`WAIT_DIVISOR`] of the seconds a wait names this emulator spends on it; see
+/// that constant for what fixes the share.
+const WAIT_SHARE_NUMERATOR: u32 = 2;
 
 /// How many spans of a standalone task's work the window a watching client samples a hold over
 /// is ([`wait_floor`]).
@@ -480,21 +520,33 @@ const WAIT_FLOOR_WORK_SPANS: u32 = 1;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
 ///
-/// TWENTY, which is what it takes for this bound not to contradict the OTHER bound of this
-/// emulator a waiting container is read beside. The slowest verdict a launch of this service
-/// reaches is the one a placement with no path to its registry earns: nothing answers that fetch,
-/// so the agent spends [`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`] on it before the task is
-/// stopped. A client comparing two placements of one revision — a task placed where the registry
-/// is reachable beside one placed where it is not, which is how a client tells a networking
-/// failure from an application exit — has to wait that verdict out before it can read the first
-/// of them at all, and it reads it with round trips of its own on top. A cap at that verdict left
-/// the two spans equal, so which of them the comparison caught was decided by the calls the client
-/// happened to make in between: the waiting task's program would be given up on, its container
-/// reported exited and the task stopped as one whose essential container ended, at about the
-/// instant the other leg reached its own stop. Twice the verdict leaves the waiting container up
-/// for the whole of it and as long again for those reads, which the assertion below holds this
-/// constant to.
-const WAIT_CEILING_WORK_SPANS: u32 = 20;
+/// NINE, the fewest whole spans the LOWER of the two bounds it has to sit between allows.
+///
+/// Below it is the OTHER bound of this emulator a waiting container is read beside. The slowest
+/// verdict a launch of this service reaches is the one a placement with no path to its registry
+/// earns: nothing answers that fetch, so the agent spends
+/// [`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`] on it before the task is stopped. A client
+/// comparing two placements of one revision — a task placed where the registry is reachable beside
+/// one placed where it is not, which is how a client tells a networking failure from an
+/// application exit — has to wait that verdict out before it can read the first of them at all,
+/// and it reads it with round trips of its own on top. A cap at that verdict left the two spans
+/// equal, so which of them the comparison caught was decided by the calls the client happened to
+/// make in between: the waiting task's program would be given up on, its container reported exited
+/// and the task stopped as one whose essential container ended, at about the instant the other leg
+/// reached its own stop. Twice the verdict leaves the waiting container up for the whole of it and
+/// as long again for those reads, which the assertion below holds this constant to — nine spans
+/// being the fewest whole spans that clear it.
+///
+/// Above it is the client whose work is SERIALISED behind such containers: it pays this cap once
+/// per link and still has to reach the whole chain's last verdict inside a budget of its own, and
+/// a client that submits a workload and then polls for it allows that workload about a minute.
+/// That client spends part of the minute WATCHING the first hold over several reads of its own,
+/// part of it on the control plane of every link and part of it on its own round trips, so every
+/// span the cap carries above the bound below is budget the chain behind the first link does not
+/// get: a cap of a whole minute apiece was spent on that link alone, and each further span is one
+/// the last verdict of a capped pair arrives later by. So the cap sits ON the lower bound rather
+/// than anywhere above it.
+const WAIT_CEILING_WORK_SPANS: u32 = 9;
 
 /// The relation the cap above exists to keep: one wait of a long-lived program outlasts the
 /// slowest launch verdict this emulator makes a client wait out, with as much again for the
@@ -672,6 +724,8 @@ const EXEC_COMMAND: &str = "exec";
 /// package for its own architecture reads.
 /// `yes` writes a string OVER AND OVER ([`REPEAT_COMMAND`], [`repeated_output`]), which is how a
 /// program generates a block of a stated size with no file to read one from.
+/// `read` reads ONE LINE of this session's standard input into the variables it names
+/// ([`redirected_compounds`]), which is how a program walks the lines of a file.
 /// The commands that work over that filesystem are [`FILE_COMMANDS`]; a command outside either
 /// catalog and outside the text filters and the SERVERS the container's image ships
 /// ([`super::container_servers`]) needs a program or a network this container does not
@@ -693,6 +747,7 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     MACHINE_REPORT_COMMANDS[0],
     MACHINE_REPORT_COMMANDS[1],
     REPEAT_COMMAND,
+    redirected_compounds::READ_COMMAND,
 ];
 
 /// The command of [`BUILT_IN_COMMANDS`] that lists the PROCESSES this container can see:
@@ -1510,6 +1565,10 @@ pub struct ContainerShell {
     /// ([`super::container_byte_copy::ContainerAllocations`]). One record for the whole run, so
     /// those bytes are bounded as a total rather than one command at a time.
     allocations: container_byte_copy::ContainerAllocations,
+    /// What the REDIRECTIONS of the compound commands this walk is inside opened, innermost
+    /// last: where the commands inside each of them write, and what is left of the input it
+    /// opened ([`redirected_compounds`]).
+    redirected: Vec<redirected_compounds::OpenedRedirections>,
     /// The PROCESS NAMESPACE this session's processes are in — shared with every other
     /// container whose definition puts it in the same one
     /// ([`super::container_pid_namespace`]) — which is what a program of this container reading
@@ -1520,6 +1579,11 @@ pub struct ContainerShell {
     /// for the session performing its program. `None` until it is put there, and for a session
     /// whose namespace was already holding as many processes as it may.
     pid_entry: Option<ProcessEntry>,
+    /// The NAME of the program this session's own process is running, as `/proc/[pid]/comm`
+    /// holds it ([`super::container_pid_namespace::process_name`]) — empty until the session is
+    /// given a command line. It is what the status this session publishes about itself names
+    /// ([`Self::publish_process_status`]).
+    process_name: String,
     /// The FUNCTIONS this session's program has defined, which is what a simple command
     /// naming one of them runs ([`functions`]).
     functions: functions::ShellFunctions,
@@ -1565,7 +1629,7 @@ impl ContainerShell {
             .iter()
             .map(|(name, value)| name.len().saturating_add(value.len()))
             .sum();
-        Self {
+        let mut session = Self {
             variables,
             positional: Vec::new(),
             held_bytes,
@@ -1614,15 +1678,45 @@ impl ContainerShell {
             memory_limit: None,
             memory_killed: false,
             allocations: container_byte_copy::ContainerAllocations::new(),
+            redirected: Vec::new(),
             pid_namespace: ContainerPidNamespace::default(),
             pid_entry: None,
+            process_name: String::new(),
             functions: functions::ShellFunctions::default(),
             function_depth: 0,
             returning: None,
             random: shell_random::ShellRandom::new(),
             random_is_special: true,
             guest_python: None,
-        }
+        };
+        // What the kernel publishes to this session about the process it IS, which is what
+        // `/proc/self` names for the program reading it ([`Self::publish_process_status`]).
+        session.publish_process_status();
+        session
+    }
+
+    /// Publish what the kernel holds about the process this session IS — `/proc/self/status`,
+    /// carrying its capability sets among the rest ([`super::container_procfs`]) — into the
+    /// filesystem its program reads.
+    ///
+    /// Called wherever one of those facts is settled: when the session is built, when it is
+    /// given the PROCESS its container's launch resolved ([`Self::with_process`]) and when it is
+    /// put in its container's process namespace, which is what gives it a process id at all
+    /// ([`Self::in_pid_namespace`]). Each call rewrites the file off what the session holds now,
+    /// so the one a program reads is the one that describes it.
+    fn publish_process_status(&mut self) {
+        let status = ProcessStatus {
+            name: self.process_name.clone(),
+            pid: self.pid_entry.as_ref().map(ProcessEntry::pid),
+            // The session's own process is the first one of its container: what started it is
+            // the runtime outside the namespace.
+            parent_pid: OUTSIDE_PARENT_PID,
+            user_id: self.process.user_id(),
+            group_id: self.process.group_id(),
+            capabilities: self.process.capabilities(),
+        };
+        self.filesystem
+            .publish(PROC_SELF_STATUS_PATH, process_status_file(&status));
     }
 
     /// This session running in the PROCESS NAMESPACE `namespace`, as a process whose command
@@ -1635,6 +1729,10 @@ impl ContainerShell {
     pub fn in_pid_namespace(mut self, namespace: ContainerPidNamespace, command_line: &str) -> Self {
         self.pid_entry = namespace.start_container_process(command_line);
         self.pid_namespace = namespace;
+        self.process_name = process_name(command_line);
+        // The id that process was given, and the program it runs, are what its own status
+        // names ([`Self::publish_process_status`]).
+        self.publish_process_status();
         self
     }
 
@@ -1681,6 +1779,9 @@ impl ContainerShell {
         // ([`Self::kill_for_memory`]).
         self.memory_limit = process.memory_limit_bytes();
         self.process = process;
+        // The user it acts as and the capability set it holds are what its own status names
+        // ([`Self::publish_process_status`]).
+        self.publish_process_status();
         self
     }
 
@@ -1801,6 +1902,10 @@ impl ContainerShell {
             self.pid_entry = self
                 .pid_namespace
                 .start_container_process(&program.command_line());
+            self.process_name = process_name(&program.command_line());
+            // Which gives this session the process id and the program name its own status
+            // carries ([`Self::publish_process_status`]).
+            self.publish_process_status();
         }
         let mut status = match program {
             ContainerProgram::Script { text, arguments, .. } => {
@@ -2909,12 +3014,15 @@ impl ContainerShell {
                     self.run_simple_command(simple).await
                 }
                 ::brush_parser::ast::Command::Compound(compound, redirects) => {
-                    // A redirection names a file this container has no filesystem for, so a
-                    // command carrying one did not run.
-                    if redirects.is_some() {
-                        return self.declined();
+                    // A redirection written on the compound command belongs to the WHOLE of it,
+                    // so the commands inside it read and write through it
+                    // ([`redirected_compounds`]).
+                    match redirects {
+                        Some(redirects) => {
+                            self.run_redirected_compound(compound, redirects).await
+                        }
+                        None => self.run_compound_command(compound).await,
                     }
-                    self.run_compound_command(compound).await
                 }
                 // "The function shall be defined": the definition RUNS as a command of the
                 // program, and what it does is bind the name — so every command after it that
@@ -3077,7 +3185,10 @@ impl ContainerShell {
             self.last_substitution_status = None;
             let mut assignments: Vec<(String, String)> = Vec::new();
             let mut words: Vec<String> = Vec::new();
-            let mut redirections = Redirections::default();
+            // The redirections of a redirected COMPOUND command this stands inside are the
+            // ones this command starts with, and its own are applied over them
+            // ([`redirected_compounds`]).
+            let mut redirections = self.inherited_redirections();
             // The prefix's items and the suffix's are read in the order they were written,
             // gathered first so the walk over them has one type — each carrying WHERE it
             // stands, because that is what decides whether a `NAME=VALUE` word assigns
@@ -3627,6 +3738,11 @@ impl ContainerShell {
                     }
                 }
                 "true" | ":" => EXIT_SUCCESS,
+                // "The read utility shall read a single line from standard input" into the
+                // variables it names ([`redirected_compounds::READ_COMMAND`]).
+                redirected_compounds::READ_COMMAND => {
+                    self.run_read(arguments, redirections).await
+                }
                 // "The printf utility shall write formatted operands to the standard output":
                 // the format and its arguments, written as this workspace reads one
                 // ([`Self::run_printf`]).
@@ -4414,7 +4530,12 @@ impl ContainerShell {
         if let Some(path) = redirections.input.clone() {
             return self.filesystem.read(&path).ok();
         }
-        self.piped_input.take()
+        if let Some(piped) = self.piped_input.take() {
+            return Some(piped);
+        }
+        // And what a redirection on the COMPOUND command this one stands in opened, which the
+        // commands inside that command read between them ([`redirected_compounds`]).
+        self.take_inherited_input()
     }
 
     /// [`Self::standard_input`] for the utilities that READ it, with the status to answer
@@ -4543,278 +4664,6 @@ impl ContainerShell {
                 EXIT_FAILURE
             }
         })
-    }
-
-    /// Perform one of the TEXT FILTERS over its one input: the file it names, or standard
-    /// input.
-    ///
-    /// What it writes is what [`::service_common::posix_shell_text_filters`] computed over
-    /// those bytes — a count, a selection, a digest — and nothing of the invocation is
-    /// interpreted here. An option or operand form that module does not perform is a command
-    /// this container could not run, a file this filesystem will not read is reported the way
-    /// the file commands report one, and a filter with no input at all could not run either:
-    /// there is no terminal behind standard input here.
-    ///
-    /// The one option read HERE is `tail`'s FOLLOW ([`follow_free_arguments`]): what it asks for
-    /// is not a computation over text but a program that does not END, which only a session with
-    /// a clock can perform.
-    async fn run_text_filter(
-        &mut self,
-        name: &str,
-        arguments: &[String],
-        redirections: &Redirections,
-    ) -> i32 {
-        use ::service_common::posix_shell_text_filters::{Filter, STANDARD_INPUT_LABEL};
-        // "tail -f": the lines it has are written, and then the utility goes on waiting.
-        let followed = follow_free_arguments(name, arguments);
-        let read_as = followed.as_deref().unwrap_or(arguments);
-        let Some(filter) = Filter::read(name, read_as) else {
-            return self.declined();
-        };
-        let (label, input) = match filter.file() {
-            Some(path) => match self.read_file_operand(name, path, redirections).await {
-                Ok(held) => (path.to_string(), held),
-                Err(status) => return status,
-            },
-            None => match self.read_standard_input(name, redirections).await {
-                Ok(input) => (STANDARD_INPUT_LABEL.to_string(), input),
-                Err(status) => return status,
-            },
-        };
-        let written = match filter.perform(&label, &input) {
-            Ok(performed) => performed,
-            // An input the utility cannot compute over: what it writes about it goes to
-            // standard error, and nothing is written to standard output.
-            Err(refusal) => {
-                self.write_stderr(&format!("{refusal}\n"), redirections).await;
-                return EXIT_FAILURE;
-            }
-        };
-        if !self.write_stdout(&written.written, redirections).await {
-            return EXIT_FAILURE;
-        }
-        // A FOLLOW does not end where the input does: "tail shall not terminate after the last
-        // line of the input file has been copied, but shall read and copy further bytes from the
-        // input file when they become available" — so what the program does next is nothing, and
-        // the container is up until it is stopped or this run's own bound ends it, exactly as a
-        // wait with no end of its own leaves it ([`Self::run_sleep`]).
-        if followed.is_some() && self.wait_for(None).await {
-            // "If sleep receives a signal, it shall exit with a status greater than zero" —
-            // the status a signal gives a command, which is what ends this one too.
-            return EXIT_SIGNAL_BASE + SIGTERM_NUMBER;
-        }
-        // The status of a utility that reports a SELECTION is that selection
-        // (`posix_shell_text_filters::Selection`): a `grep` of this container's filesystem
-        // that selected nothing answers the status an `if` around it branches on.
-        if written.selected == Some(false) {
-            return EXIT_FAILURE;
-        }
-        EXIT_SUCCESS
-    }
-
-    /// One file of this container's FILESYSTEM, read for a utility that was given its path, or
-    /// the status such a utility answers for a path it could not read — reported on standard
-    /// error in the wording this session reports an unreadable operand in.
-    async fn read_file_operand(
-        &mut self,
-        name: &str,
-        path: &str,
-        redirections: &Redirections,
-    ) -> Result<String, i32> {
-        match self.filesystem.read(path) {
-            Ok(held) => Ok(held),
-            Err(refusal) => {
-                self.write_stderr(
-                    &format!("{name}: {path}: {}\n", refusal.message()),
-                    redirections,
-                )
-                .await;
-                Err(EXIT_FAILURE)
-            }
-        }
-    }
-
-    /// Run an `awk` PROGRAM over the one input its invocation names: the file it was given, or
-    /// standard input.
-    ///
-    /// The utility belongs in this container's catalog for the reason the text filters above it
-    /// do: its whole effect is inside this session — one input read, its two streams written, a
-    /// status answered — so it is performed in process. What a program MEANS is the language
-    /// implementation's ([`::service_common::posix_shell_awk`]), the same one every other
-    /// caller-supplied script of this workspace runs an `awk` program through, together with the
-    /// containment and the bounds stated there; nothing of the language is read here.
-    ///
-    /// The program's TEXT and its INPUT are this container's: a `-f` program file and a file
-    /// operand are read through the container's own filesystem, and an invocation naming neither
-    /// reads what the stage before it in a pipeline wrote.
-    ///
-    /// An invocation form, or a program, that module performs nothing of is a command this
-    /// container could not run ([`Self::declined`]) rather than a status nothing computed — the
-    /// image holds the `awk` such a program needs — and a file this filesystem will not read is
-    /// the utility's own failure, reported as every other utility of this session reports one.
-    async fn run_awk(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        use ::service_common::posix_shell_awk::{performed, AwkInvocation, AWK_COMMAND};
-
-        let Some(invocation) = AwkInvocation::read(arguments) else {
-            return self.declined();
-        };
-        // `-f progfile` carries the program in a FILE of this container's filesystem, read
-        // exactly as the input operand below is.
-        let program = match (invocation.program_file(), invocation.program()) {
-            (Some(path), _) => match self.read_file_operand(AWK_COMMAND, path, redirections).await {
-                Ok(held) => held,
-                Err(status) => return status,
-            },
-            (None, Some(program)) => program.to_string(),
-            (None, None) => return self.declined(),
-        };
-        let input = match invocation.input_file() {
-            Some(path) => match self.read_file_operand(AWK_COMMAND, path, redirections).await {
-                Ok(held) => held,
-                Err(status) => return status,
-            },
-            // There is no terminal behind standard input here, so an invocation that is handed
-            // nothing at all reads NOTHING AT ALL: the empty input a program whose rules are all
-            // `BEGIN` actions reads anyway, rather than a command that did not run.
-            None if redirections.input.is_none() => {
-                self.standard_input(redirections).unwrap_or_default()
-            }
-            // A standard input REDIRECTED from a file this filesystem will not read is the
-            // utility's own failure, and keeps it.
-            None => match self.read_standard_input(AWK_COMMAND, redirections).await {
-                Ok(input) => input,
-                Err(status) => return status,
-            },
-        };
-        // The interpreter gives one program a DEADLINE of its own and waits on the thread it
-        // performs it on, so the run is performed off this executor — the same way a program of
-        // the container's own runtime is started ([`Self::run_node_program`]) — and the wait on it
-        // is an await point a cancellation or a shutdown can land on while a program runs.
-        let run = ::tokio::task::spawn_blocking(move || performed(&invocation, &program, &input))
-            .await;
-        // A thread this emulator could not finish the run on claims nothing about the container,
-        // exactly as a program it holds no engine for does.
-        let Ok(Some(run)) = run else {
-            return self.declined();
-        };
-        if !run.errors.is_empty() {
-            self.write_stderr(&run.errors, redirections).await;
-        }
-        if !run.output.is_empty() && !self.write_stdout(&run.output, redirections).await {
-            return EXIT_FAILURE;
-        }
-        run.status
-    }
-
-    /// Perform the container's `aws` command: the transfers and the publish of
-    /// [`super::container_aws_cli`], against the account's own services as the task role.
-    ///
-    /// The invocation itself is read by the shared reading of that program, so an invocation
-    /// it performs nothing of — another command group, another command, an option, an operand
-    /// form — is a command this container could not run ([`Self::declined`]) rather than a
-    /// transfer, and so is an `aws` command in a session the container's environment provides
-    /// no CLI to. What the command WROTE goes through this session's own streams: the
-    /// transfer's report on standard output, and the account of one that was not made on
-    /// standard error, which is where the CLI writes it.
-    ///
-    /// Standard input is TAKEN only for the one invocation that reads it — an upload from the
-    /// CLI's stream operand — so every other command leaves the stream to whoever reads it.
-    async fn run_aws_cli(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let Some(cli) = self.aws.clone() else {
-            return self.declined();
-        };
-        let input = if ::service_common::aws_s3_cli::reads_standard_input(arguments) {
-            self.standard_input(redirections)
-        } else {
-            None
-        };
-        let performed = cli
-            .perform(arguments, input.as_deref(), &mut self.filesystem)
-            .await;
-        let Some(outcome) = performed else {
-            return self.declined();
-        };
-        if !outcome.errors.is_empty() {
-            self.write_stderr(&outcome.errors, redirections).await;
-        }
-        if !outcome.output.is_empty() && !self.write_stdout(&outcome.output, redirections).await {
-            return EXIT_FAILURE;
-        }
-        outcome.status
-    }
-
-    /// Perform one request of the container's HTTP client: the fetch of
-    /// [`super::container_http_client`], answered by a server of this container's own task or of
-    /// another workload the account's network delivers to it.
-    ///
-    /// The invocation is read by the shared reading of that client, so one it performs nothing
-    /// of — a host this container has no network to reach, a scheme it makes no request over, an
-    /// option form that reading does not read — is a command this container could not run
-    /// ([`Self::declined`]), and so is such a request in a session whose task this emulator
-    /// holds no address for. The response's own PROTOCOL HEADERS go first, for an invocation
-    /// that asked for them (`-i`, and `-D`, which names the file they are saved in instead).
-    /// What was FETCHED goes through this session's own streams, or to the
-    /// file the invocation asked it to be saved at — and a save that did not happen is the
-    /// status that client reports for one. What the invocation asked the client to WRITE once
-    /// the transfer is over goes to this session's own output whatever became of the document,
-    /// which is what makes `-o /dev/null -w '%{http_code}'` report the status alone.
-    async fn run_http_client(
-        &mut self,
-        name: &str,
-        arguments: &[String],
-        redirections: &Redirections,
-    ) -> i32 {
-        let Some(client) = self.http.clone() else {
-            return self.declined();
-        };
-        let Some(fetched) = client.fetch(name, arguments) else {
-            return self.declined();
-        };
-        let mut status = fetched.status;
-        // The response's own PROTOCOL HEADERS, for an invocation that asked for them: before the
-        // document on the client's own output (`-i`, `-I`), in the file `-D` named, or — for the
-        // downloader asked to report the server's response (`-S`) — among its own diagnostics
-        // ([`super::container_http_client`]).
-        if let Some(headers) = fetched.headers {
-            match &fetched.headers_to {
-                container_http_client::HeadersTo::File(path) => {
-                    if self.filesystem.write(path, &headers, false).is_err() {
-                        return ::service_common::instance_metadata_service::WRITE_ERROR;
-                    }
-                }
-                container_http_client::HeadersTo::Output => {
-                    if !self.write_stdout(&headers, redirections).await {
-                        return EXIT_FAILURE;
-                    }
-                }
-                container_http_client::HeadersTo::Diagnostics => {
-                    if !self.write_stderr(&headers, redirections).await {
-                        return EXIT_FAILURE;
-                    }
-                }
-                container_http_client::HeadersTo::Nowhere => {}
-            }
-        }
-        if let Some(document) = fetched.document {
-            match fetched.save_to {
-                Some(path) => {
-                    if self.filesystem.write(&path, &document, false).is_err() {
-                        return ::service_common::instance_metadata_service::WRITE_ERROR;
-                    }
-                }
-                None => {
-                    if !self.write_stdout(&document, redirections).await {
-                        return EXIT_FAILURE;
-                    }
-                }
-            }
-        }
-        if let Some(written) = fetched.written_out {
-            if !self.write_stdout(&written, redirections).await {
-                status = EXIT_FAILURE;
-            }
-        }
-        status
     }
 
     /// The value of a command SUBSTITUTION: what the commands inside it wrote to standard

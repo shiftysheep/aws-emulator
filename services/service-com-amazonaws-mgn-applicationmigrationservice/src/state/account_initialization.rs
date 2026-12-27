@@ -7,17 +7,18 @@
 //! Application Migration Service" (the operation's own documentation) is the creation of
 //! the IAM resources the service's own machinery runs under — the service-linked role it
 //! calls other Amazon Web Services under, and the EC2 instance profiles its replication
-//! and conversion servers run under. So `InitializeService` ATTEMPTS that creation and
+//! and conversion servers run under, each holding a role that carries the grant those
+//! servers act with. So `InitializeService` ATTEMPTS that creation and
 //! concludes from what IAM answers: the account is recorded as initialized only once IAM
 //! reports every one of those resources, and an attempt IAM refuses records nothing and is
 //! answered with the modelled `ValidationException` (HTTP 400, `reason`
 //! [`super::VALIDATION_OTHER`]) whose sentence names which of them could not be created.
 //!
 //! What that record GATES is a different question, answered in
-//! [`super::InitializedAccounts`]: that set comes up holding NO account, so every account
-//! answers the modelled `UninitializedAccountException` from its gated operations until an
-//! initialization records it, and a refused attempt leaves it answering that refusal
-//! because it records nothing.
+//! [`super::InitializedAccounts`]: that set comes up holding the account this emulator
+//! serves, which the service is initialized in, so every OTHER account answers the modelled
+//! `UninitializedAccountException` from its gated operations until an initialization records
+//! it, and a refused attempt leaves it answering that refusal because it records nothing.
 //!
 //! Those creations are IAM WRITES MADE FOR THE CALLER, so IAM judges each of them against
 //! the identity the request signed with, exactly as it judges the IAM call a caller makes
@@ -76,6 +77,35 @@ pub const SERVER_INSTANCE_PROFILES: &[&str] = &[
 /// the EC2 service principal, or nothing the account launches can assume it.
 const SERVER_TRUST_PRINCIPAL: &str = "ec2.amazonaws.com";
 
+/// The suffix the name of a role an initialization establishes ends in, and the one the
+/// name of the policy that role runs under ends in instead: AWS publishes the pair under
+/// one family name, the role's `…ServerRole` beside the policy's `…ServerPolicy`.
+const ROLE_NAME_SUFFIX: &str = "Role";
+const POLICY_NAME_SUFFIX: &str = "Policy";
+
+/// The AWS-managed policy the role a server instance profile holds RUNS UNDER, as the ARN
+/// IAM files that policy at — the permissions the role grants whatever assumes it.
+///
+/// A role is a trust relationship plus the permissions it grants, so a role carrying no
+/// policy grants its holder nothing: a replication or conversion server running under it
+/// could call none of the Amazon Web Services the migration needs. AWS therefore creates
+/// each of those roles WITH the managed policy it publishes for that server kind (the
+/// Application Migration Service user guide's IAM page names the role and the policy
+/// together, the family's `…ServerRole` and `…ServerPolicy`), which is why an initialization
+/// attaches it beside the writes that bring the profile into being.
+///
+/// The published name is resolved through IAM's own catalog of what AWS publishes rather
+/// than composed into an ARN here, so the grant this attaches is one IAM can describe. A
+/// name AWS publishes no such policy for — a profile outside that family, or a policy this
+/// emulator's catalog does not carry — resolves to `None`, and the initialization requires a
+/// grant it cannot name of nothing.
+#[must_use]
+pub fn server_role_policy_arn(profile_name: &str) -> Option<String> {
+    let family = profile_name.strip_suffix(ROLE_NAME_SUFFIX)?;
+    let policy_name = format!("{family}{POLICY_NAME_SUFFIX}");
+    iam::aws_managed_policy_named(&policy_name).map(|published| published.arn())
+}
+
 /// The IAM action that creates a service-linked role, which IAM requires of the identity a
 /// create is made for ("to allow an IAM entity to create a service-linked role, you must
 /// add the `iam:CreateServiceLinkedRole` permission", IAM's service-linked role
@@ -83,9 +113,10 @@ const SERVER_TRUST_PRINCIPAL: &str = "ec2.amazonaws.com";
 const ACTION_CREATE_SERVICE_LINKED_ROLE: &str = "iam:CreateServiceLinkedRole";
 
 /// The IAM actions one server instance profile is made of: the role an instance assumes
-/// through the profile, the profile itself, and the binding between them — each judged
-/// against the resource it addresses ([`profile_writes`]).
+/// through the profile, the grant that role runs under, the profile itself, and the binding
+/// between them — each judged against the resource it addresses ([`profile_writes`]).
 const ACTION_CREATE_ROLE: &str = "iam:CreateRole";
+const ACTION_ATTACH_ROLE_POLICY: &str = "iam:AttachRolePolicy";
 const ACTION_CREATE_INSTANCE_PROFILE: &str = "iam:CreateInstanceProfile";
 const ACTION_ADD_ROLE_TO_INSTANCE_PROFILE: &str = "iam:AddRoleToInstanceProfile";
 
@@ -127,6 +158,17 @@ impl Establishment {
             (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
             _ => Self::Established,
         }
+    }
+}
+
+/// What ONE answer about ONE resource concludes: IAM reported the account holds it, IAM
+/// answered that it does not, or the question could not be put to IAM at all (see the
+/// module docs), which is never a refusal.
+fn concluded(reported: Option<bool>) -> Establishment {
+    match reported {
+        Some(true) => Establishment::Established,
+        Some(false) => Establishment::Failed,
+        None => Establishment::Unknown,
     }
 }
 
@@ -218,10 +260,10 @@ async fn establish_service_linked_role<Eng: Send + Sync + 'static>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     client: &::aws_sdk_iam::Client,
 ) -> Establishment {
-    match reported_service_linked_role(client).await {
-        Some(true) => return Establishment::Established,
-        None => return Establishment::Unknown,
-        Some(false) => {}
+    match concluded(reported_service_linked_role(client).await) {
+        Establishment::Established => return Establishment::Established,
+        Establishment::Unknown => return Establishment::Unknown,
+        Establishment::Failed => {}
     }
     // The account holds none, so one has to be CREATED — and creating it is an IAM write
     // made for the caller, which IAM decides against the caller's own policies. A caller
@@ -247,11 +289,7 @@ async fn establish_service_linked_role<Eng: Send + Sync + 'static>(
             "the service-linked role an account initialization needs was not created"
         );
     }
-    match reported_service_linked_role(client).await {
-        Some(true) => Establishment::Established,
-        Some(false) => Establishment::Failed,
-        None => Establishment::Unknown,
-    }
+    concluded(reported_service_linked_role(client).await)
 }
 
 /// Whether IAM reports a role of this account under the path it files THIS service's
@@ -290,18 +328,20 @@ async fn reported_service_linked_role(client: &::aws_sdk_iam::Client) -> Option<
     }
 }
 
-/// Establish one of [`SERVER_INSTANCE_PROFILES`]: ask IAM for it, create the role and the
-/// profile that holds it where IAM reports none, and conclude from a second read.
+/// Establish one of [`SERVER_INSTANCE_PROFILES`]: ask IAM for it, create the role, its
+/// grant and the profile that holds it where IAM reports the account short of them, and
+/// conclude from a second read.
 async fn establish_instance_profile<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     client: &::aws_sdk_iam::Client,
     name: &str,
 ) -> Establishment {
-    match reported_instance_profile(client, name).await {
-        Some(true) => return Establishment::Established,
-        None => return Establishment::Unknown,
-        Some(false) => {}
+    let policy_arn = server_role_policy_arn(name);
+    match reported_server_profile(client, name, policy_arn.as_deref()).await {
+        Establishment::Established => return Establishment::Established,
+        Establishment::Unknown => return Establishment::Unknown,
+        Establishment::Failed => {}
     }
     // Each of the writes below is made for the caller, so each needs the caller's own
     // permission for it; a profile one of them is withheld for cannot be completed, and
@@ -312,10 +352,10 @@ async fn establish_instance_profile<Eng: Send + Sync + 'static>(
     }) {
         return Establishment::Failed;
     }
-    // Three writes make one instance profile a server can run under: the role itself, the
-    // profile, and the binding between them. Each refusal is only logged — a role the
-    // account already holds under this name is one this initialization can bind, and what
-    // decides is the read that follows.
+    // Four writes make one instance profile a server can run under: the role itself, the
+    // grant that role runs under, the profile, and the binding between them. Each refusal
+    // is only logged — a role the account already holds under this name is one this
+    // initialization can grant and bind, and what decides is the read that follows.
     if let Err(error) = client
         .create_role()
         .role_name(name)
@@ -324,6 +364,17 @@ async fn establish_instance_profile<Eng: Send + Sync + 'static>(
         .await
     {
         log_write_refusal(name, "role", &error);
+    }
+    if let Some(policy_arn) = policy_arn.as_deref() {
+        if let Err(error) = client
+            .attach_role_policy()
+            .role_name(name)
+            .policy_arn(policy_arn)
+            .send()
+            .await
+        {
+            log_write_refusal(name, "role policy", &error);
+        }
     }
     if let Err(error) = client
         .create_instance_profile()
@@ -342,10 +393,71 @@ async fn establish_instance_profile<Eng: Send + Sync + 'static>(
     {
         log_write_refusal(name, "role binding", &error);
     }
-    match reported_instance_profile(client, name).await {
-        Some(true) => Establishment::Established,
-        Some(false) => Establishment::Failed,
-        None => Establishment::Unknown,
+    reported_server_profile(client, name, policy_arn.as_deref()).await
+}
+
+/// Whether IAM reports the server instance profile `name` as the resource an initialized
+/// account holds: a profile holding the role an instance assumes through it
+/// ([`reported_instance_profile`]) whose role carries the grant it runs under
+/// ([`reported_role_policy`], asked for the policy `policy_arn` names).
+///
+/// Both questions are about ONE resource — the profile a server runs under — so the weaker
+/// answer decides, and the grant is asked for only where the profile itself was reported:
+/// there is no grant to ask about on a role the account does not hold. A profile AWS
+/// publishes no grant for ([`server_role_policy_arn`]) is established by the first question
+/// alone, nothing being knowable about a policy that cannot be named.
+async fn reported_server_profile(
+    client: &::aws_sdk_iam::Client,
+    name: &str,
+    policy_arn: Option<&str>,
+) -> Establishment {
+    let held = concluded(reported_instance_profile(client, name).await);
+    if held != Establishment::Established {
+        return held;
+    }
+    match policy_arn {
+        Some(policy_arn) => concluded(reported_role_policy(client, name, policy_arn).await),
+        None => Establishment::Established,
+    }
+}
+
+/// Whether IAM reports the role `name` of this account as CARRYING the managed policy
+/// `policy_arn` — the permissions whatever assumes that role acts with.
+///
+/// A role the account holds under that name carrying no such grant is a role this service's
+/// servers can assume and then do nothing with, so it is not the resource an initialization
+/// establishes either: the role AWS creates for a server kind comes with the policy AWS
+/// publishes for it. Two spellings of one ARN name one policy, IAM distinguishing no name by
+/// case (`CreateRole$RoleName`: "names are not distinguished by case").
+///
+/// `Some(false)` only where IAM ANSWERED about the account's records — a role it holds no
+/// record of at all included, which carries nothing; `None` for every answer that is a
+/// question this emulator could not put (see the module docs).
+async fn reported_role_policy(
+    client: &::aws_sdk_iam::Client,
+    name: &str,
+    policy_arn: &str,
+) -> Option<bool> {
+    match client.list_attached_role_policies().role_name(name).send().await {
+        Ok(reported) => Some(reported.attached_policies().iter().any(|attached| {
+            attached
+                .policy_arn()
+                .is_some_and(|arn| arn.eq_ignore_ascii_case(policy_arn))
+        })),
+        Err(error) => {
+            let no_such_entity = error
+                .as_service_error()
+                .is_some_and(::aws_sdk_iam::operation::list_attached_role_policies::ListAttachedRolePoliciesError::is_no_such_entity_exception);
+            if no_such_entity {
+                return Some(false);
+            }
+            ::tracing::warn!(
+                role = %name,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "IAM could not be asked for the grant a role an account initialization needs runs under"
+            );
+            None
+        }
     }
 }
 
@@ -450,14 +562,15 @@ fn service_linked_role_resource() -> String {
 }
 
 /// The IAM writes one server instance profile is made of, each with the resource IAM
-/// decides it against: the role an instance assumes, the profile itself, and the binding
-/// that puts the role in it, which addresses the profile.
+/// decides it against: the role an instance assumes, the grant that role runs under, the
+/// profile itself, and the binding that puts the role in it, which addresses the profile.
 ///
-/// The same three writes [`establish_instance_profile`] makes, in the same order, so the
+/// The same writes [`establish_instance_profile`] makes, in the same order, so the
 /// permission asked for is the permission used.
-fn profile_writes(name: &str) -> [(&'static str, String); 3] {
+fn profile_writes(name: &str) -> [(&'static str, String); 4] {
     [
         (ACTION_CREATE_ROLE, iam::role_arn(DEFAULT_PATH, name)),
+        (ACTION_ATTACH_ROLE_POLICY, iam::role_arn(DEFAULT_PATH, name)),
         (
             ACTION_CREATE_INSTANCE_PROFILE,
             iam::instance_profile_arn(DEFAULT_PATH, name),
@@ -656,8 +769,8 @@ mod tests {
 
     /// RULE: every IAM write an initialization makes is judged against the resource that
     /// write ADDRESSES — the service-linked role create against the role IAM files for this
-    /// service's principal, and each profile write against the role, the profile, or the
-    /// profile a role is put into.
+    /// service's principal, and each profile write against the role, the grant put on the
+    /// role, the profile, or the profile a role is put into.
     #[test]
     fn each_write_is_judged_against_the_resource_it_addresses() {
         let addressed = service_linked_role_resource();
@@ -671,6 +784,7 @@ mod tests {
             let writes = profile_writes(name);
             let expected = [
                 (ACTION_CREATE_ROLE, iam::role_arn(DEFAULT_PATH, name)),
+                (ACTION_ATTACH_ROLE_POLICY, iam::role_arn(DEFAULT_PATH, name)),
                 (
                     ACTION_CREATE_INSTANCE_PROFILE,
                     iam::instance_profile_arn(DEFAULT_PATH, name),
@@ -684,6 +798,60 @@ mod tests {
                 writes, expected,
                 "case {name:?}: expected each write judged against the entity it addresses, \
                  got {writes:?}"
+            );
+        }
+    }
+
+    /// RULE: the role a server instance profile holds runs under the AWS-managed policy AWS
+    /// publishes for that server kind, resolved through IAM's own catalog of what AWS
+    /// publishes — so each of this service's server roles names the policy of its own family
+    /// at the path IAM files that policy under, and a name outside the family names none.
+    ///
+    /// The rows differ along what the rule generalises over: every server role this service
+    /// establishes (both of them, one of which this issue's recording does not cite), a role
+    /// name whose family AWS publishes no policy for, and a name that is no role name at all.
+    #[test]
+    fn each_server_role_runs_under_the_policy_aws_publishes_for_it() {
+        // (case, the role name, the friendly name of the policy it runs under — `None` where
+        // AWS publishes none this emulator carries)
+        let rows: [(&str, &str, Option<&str>); 4] = [
+            (
+                "the replication servers' role",
+                "AWSApplicationMigrationReplicationServerRole",
+                Some("AWSApplicationMigrationReplicationServerPolicy"),
+            ),
+            (
+                "the conversion servers' role",
+                "AWSApplicationMigrationConversionServerRole",
+                Some("AWSApplicationMigrationConversionServerPolicy"),
+            ),
+            (
+                "a role of no published family",
+                "a-role-this-account-created-itselfRole",
+                None,
+            ),
+            ("a name that is no role name", "not-a-role", None),
+        ];
+        for (case, role_name, policy_name) in rows {
+            let resolved = server_role_policy_arn(role_name);
+            let expected = policy_name.map(|policy_name| {
+                iam::aws_managed_policy_named(policy_name)
+                    .unwrap_or_else(|| panic!("case {case:?}: IAM publishes {policy_name:?}"))
+                    .arn()
+            });
+            assert_eq!(
+                resolved, expected,
+                "case {case:?}: expected the grant {expected:?}, got {resolved:?}"
+            );
+        }
+        // Every role this service establishes a profile for has one, so no profile is
+        // established without the grant its servers act with.
+        for name in SERVER_INSTANCE_PROFILES {
+            let resolved = server_role_policy_arn(name);
+            assert!(
+                resolved.is_some(),
+                "case {name:?}: expected a published grant for every server role, got \
+                 {resolved:?}"
             );
         }
     }

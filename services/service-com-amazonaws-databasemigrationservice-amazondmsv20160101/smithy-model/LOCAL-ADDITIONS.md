@@ -6,7 +6,7 @@ is kept EXACTLY as shipped: it is a third-party artefact consumed at build time
 by `#[smithy_macros::smithy]`, so an edit there would be invisible to a reader of
 the crate's source and lost on the next refresh of the snapshot.
 
-AWS answers two of this service's shapes with a member WIDER than that snapshot
+AWS answers three of this service's shapes with a member WIDER than that snapshot
 declares: a member the recorded response carries is absent from the snapshot's
 member list. Such a shape is declared in this crate's own source instead, from a
 small overlay model beside the snapshot (`local-additions.json`), so the
@@ -79,13 +79,43 @@ serializer. The same mechanism is used by
   (`crate::state::EventSubscriptionRecord::to_shape`), so the create, the modify,
   the delete and a describe all carry the same value.
 
+## `EndpointSetting.ServerlessObject`
+
+- **What AWS does**: every entry of the `DescribeEndpointSettings` catalog names
+  which object of DMS Serverless that setting may be configured on —
+  `DataProvider`, `MigrationProject`, `ReplicationConfig` or `NotSupported`. A
+  client that groups an engine's settings to build a serverless configuration
+  reads that placement from the answer rather than deciding it itself, and every
+  recorded `DescribeEndpointSettings` response of the `simparity-wire-aws-v1`
+  corpus carries it on each setting.
+- **What the snapshot declares**: `EndpointSetting` with `Name`, `Type`,
+  `EnumValues`, `Sensitive`, `Units`, `Applicability`, `IntValueMin`,
+  `IntValueMax` and `DefaultValue`, and no member for the serverless object.
+- **Where it is declared**: `src/ops/types/endpoint_setting_wire.rs`, generated
+  from `local-additions.json`, which restates the shape with that member (a
+  string) beside the nine the snapshot declares, each against the snapshot's own
+  target, so the value set of `EndpointSettingTypeValue` and the member target of
+  `EndpointSettingEnumValues` are captured exactly as the snapshot spells them.
+  `src/ops/types/describe_endpoint_settings_types.rs` — which is rendered from the
+  snapshot — therefore declares the operation's input and output but not this
+  shape, and `types/mod.rs` re-exports the local declaration like any other, so
+  `EndpointSetting` resolves unchanged wherever it is named.
+- **What the member carries**: the placement held with the setting's own catalog
+  record (`crate::state::EndpointSettingRecord::serverless_object`, read off the
+  model's serverless shapes and off what the setting configures by
+  `crate::state::endpoint_setting_catalog`), reported by the one projection every
+  reading of the catalog goes through
+  (`crate::state::EndpointSettingRecord::to_shape`).
+
 ## What else is in the overlay
 
 Only the shapes those member lists target, and only as much of each as codegen
-reads: `String`, `BooleanOptional` and `Boolean` as the snapshot declares them
-(no constraint traits on the first two, the `false` default on the third),
-`StringList`, `SubnetList`, `SourceIdsList` and `EventCategoriesList` as the
-lists they are with the snapshot's own member target and `xmlName`, and `Subnet`
+reads: `String`, `BooleanOptional`, `IntegerOptional` and `Boolean` as the
+snapshot declares them (no constraint traits on the first three, the `false`
+default on the last), `EndpointSettingTypeValue` as the enumeration it is with
+the snapshot's own four values, `EndpointSettingEnumValues`, `StringList`,
+`SubnetList`, `SourceIdsList` and `EventCategoriesList` as the lists they are with
+the snapshot's own member target and `xmlName`, and `Subnet`
 — reached only as a nested structure, where codegen takes the member list from
 the nested shape's own Rust type, generated from the snapshot in
 `src/ops/types/shared_types.rs` — declared as the structure it is with no member
@@ -96,7 +126,9 @@ set of identifiers and Regions, and `tests/all/subnet_group_handle.rs` holds
 every reading of a group to the member set including it;
 `tests/all/event_subscription_arn.rs` does the same for the subscription's
 member, over every operation that reports a subscription, and pins the overlay's
-`EventSubscription` against the snapshot's own declaration. If the snapshot is
-ever refreshed WITH one of these members, that shape's local declaration should
-give way to the modelled shape: delete the local module and its overlay entry and
-let `shared_types.rs` declare the shape again.
+`EventSubscription` against the snapshot's own declaration;
+`tests/all/endpoint_settings_report.rs` holds every entry of the settings catalog
+to carrying a serverless object, over the engines of every settings family. If the
+snapshot is ever refreshed WITH one of these members, that shape's local
+declaration should give way to the modelled shape: delete the local module and its
+overlay entry and let the snapshot declare the shape again.

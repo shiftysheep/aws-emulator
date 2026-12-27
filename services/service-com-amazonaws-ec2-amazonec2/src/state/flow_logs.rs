@@ -270,26 +270,71 @@ pub const DELIVER_LOGS_PERMISSION_ARN_MEMBER: &str = "DeliverLogsPermissionArn";
 
 /// Refuse a `CreateFlowLogs` whose `MaxAggregationInterval` is not an interval a flow log
 /// may be created with: HTTP 400 [`INVALID_PARAMETER`], with the sentence a recorded refusal
-/// of this class pins — [`INVALID_FLOW_LOG_AGGREGATION_INTERVAL_MESSAGE`], which has no
-/// variable part.
+/// of this class pins — both of them fixed text, naming neither the value the request sent nor
+/// the values it could have sent.
 ///
 /// "The possible values are 60 seconds (1 minute) or 600 seconds (10 minutes). This
 /// parameter must be 60 seconds for transit gateway resource types"
-/// (`CreateFlowLogsRequest$MaxAggregationInterval`): BOTH clauses are the one question of
-/// whether the interval the request asked for is one this flow log may have, so an interval
-/// outside the pair and an interval the resource type does not admit are the same refusal.
-pub fn invalid_flow_log_aggregation_interval<E>() -> Scaffolded<E> {
-    Scaffolded::service_error(
-        INVALID_PARAMETER,
-        400,
-        INVALID_FLOW_LOG_AGGREGATION_INTERVAL_MESSAGE,
-    )
+/// (`CreateFlowLogsRequest$MaxAggregationInterval`): the two clauses are the one question of
+/// whether the interval the request asked for is one this flow log may have, but they are
+/// refused in DIFFERENT sentences, because they tell the caller different things. An interval
+/// outside the documented pair is the value being wrong at all
+/// ([`INVALID_FLOW_LOG_AGGREGATION_INTERVAL_MESSAGE`]); an interval that is one of the pair and
+/// the RESOURCE TYPE does not admit is the resource-type restriction
+/// ([`TRANSIT_GATEWAY_AGGREGATION_INTERVAL_MESSAGE`], which names that restriction so a caller
+/// learns both that it is resource-type-specific and which value remains), and
+/// `monitors_transit_gateway` is whether the request named one of
+/// [`FLOW_LOG_TRANSIT_GATEWAY_RESOURCE_TYPES`].
+pub fn invalid_flow_log_aggregation_interval<E>(monitors_transit_gateway: bool) -> Scaffolded<E> {
+    let message = if monitors_transit_gateway {
+        TRANSIT_GATEWAY_AGGREGATION_INTERVAL_MESSAGE
+    } else {
+        INVALID_FLOW_LOG_AGGREGATION_INTERVAL_MESSAGE
+    };
+    Scaffolded::service_error(INVALID_PARAMETER, 400, message)
 }
 
 /// EC2's sentence for an aggregation interval a flow log may not be created with: fixed
 /// text, naming neither the value the request sent nor the values it could have sent.
 pub const INVALID_FLOW_LOG_AGGREGATION_INTERVAL_MESSAGE: &str =
     "Invalid Flow Log Max Aggregation Interval.";
+
+/// EC2's sentence for an aggregation interval a TRANSIT GATEWAY flow log may not be created
+/// with: "This parameter must be 60 seconds for transit gateway resource types"
+/// (`CreateFlowLogsRequest$MaxAggregationInterval`), worded as the restriction it is — the
+/// parameter as the request-parameter layer spells it, the only interval those resource types
+/// admit, and the two `FlowLogsResourceType` members it applies to
+/// ([`FLOW_LOG_TRANSIT_GATEWAY_RESOURCE_TYPES`]). Fixed text: nothing of the request appears in
+/// it.
+pub const TRANSIT_GATEWAY_AGGREGATION_INTERVAL_MESSAGE: &str =
+    "max-aggregation-interval other than 60 sec / 1 min is not supported when the resource-type \
+     is TransitGateway or TransitGatewayAttachment";
+
+/// Refuse a `CreateFlowLogs` that left out the `TrafficType` its `ResourceType` requires: HTTP
+/// 400 [`INVALID_PARAMETER`].
+///
+/// "This parameter is not supported for transit gateway resource types. It is required for the
+/// other resource types" (`CreateFlowLogsRequest$TrafficType`), and the member is NOT
+/// `@required` on the request shape (`smithy_query(query="operation",operation=
+/// "CreateFlowLogs")`): whether it has to be there is decided by the OTHER member, so a request
+/// that omits it is a pair of members that cannot be honoured together rather than a request
+/// missing a parameter of its own — the same class, and so the same code, as the pair that
+/// names an id of the wrong kind for its resource type
+/// ([`flow_log_resource_id_is_not_of_its_type`]).
+///
+/// The sentence states that cross-member restriction the way the companion restriction on the
+/// same resource types is stated ([`TRANSIT_GATEWAY_AGGREGATION_INTERVAL_MESSAGE`]): the
+/// parameter as the request-parameter layer spells it, and the resource types it turns on.
+/// Fixed text, naming nothing the request sent.
+pub fn flow_log_traffic_type_required<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(INVALID_PARAMETER, 400, TRAFFIC_TYPE_REQUIRED_MESSAGE)
+}
+
+/// See [`flow_log_traffic_type_required`] — the text of that refusal: the parameter, and the
+/// `FlowLogsResourceType` members that require it, which are the members that are not
+/// [`FLOW_LOG_TRANSIT_GATEWAY_RESOURCE_TYPES`].
+pub const TRAFFIC_TYPE_REQUIRED_MESSAGE: &str =
+    "traffic-type is required when the resource-type is VPC, Subnet or NetworkInterface";
 
 /// The name of the log group a `log-group:` CloudWatch Logs ARN names, or `None` when the
 /// ARN names something else — for the caller that gave the destination as an ARN rather

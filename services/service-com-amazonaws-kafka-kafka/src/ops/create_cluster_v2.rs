@@ -365,7 +365,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's inventory. The registry lock is held for that decision alone
         // and released again, because the resolution below calls out over the
         // in-process callback and no mutex may be held across it.
-        if state.lock().arn_for_name(&region, &cluster_name).is_some() {
+        if state
+            .lock()
+            .arn_for_name(&region, &cluster_name, std::time::SystemTime::now())
+            .is_some()
+        {
             return Err(name_conflict());
         }
 
@@ -449,13 +453,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Everything the registration needs is done under ONE guard.
         let mut state = state.lock();
+        // One instant for the registration, so the name lookup, the record it
+        // mints and the insertion path all agree about which clusters the clock
+        // has already removed.
+        let now = std::time::SystemTime::now();
 
         // Asked again, under the lock the cluster is registered with: a name
         // identifies one cluster of a region, and another request may have taken
         // this one while the placement was resolved, so the uniqueness the
         // decision above reported is the uniqueness that holds at the instant the
         // cluster is registered.
-        if state.arn_for_name(&region, &cluster_name).is_some() {
+        if state.arn_for_name(&region, &cluster_name, now).is_some() {
             return Err(name_conflict());
         }
 
@@ -464,7 +472,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // repeats an earlier one.
         let suffix = state.next_cluster_suffix;
         state.next_cluster_suffix += 1;
-        let now = std::time::SystemTime::now();
         // The zone this emulator announces its own names in, which is where the cluster's
         // broker names are composed ([`crate::state::broker_plane::addressing`]): read off
         // where this process is served, so a published name resolves back to it.
@@ -503,7 +510,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // growing the store by one more call. A refused create registers nothing,
         // so the ordinal it reserved goes back: the counter counts clusters ever
         // registered, not calls ever made.
-        if let Err(rejected) = state.register_cluster(cluster) {
+        if let Err(rejected) = state.register_cluster(cluster, now) {
             state.next_cluster_suffix = suffix;
             return Err(match rejected {
                 crate::state::RegisterRejected::RegionQuota => {

@@ -192,6 +192,11 @@ mod domains;
 /// The ADDRESS one domain's own data plane is published at: the listener this emulator opens
 /// for it, and the handle that keeps that port open.
 pub mod domain_plane;
+/// The DNS names and addresses a domain's own endpoints resolve to, answered out of this
+/// service's store for every resolver of this emulator.
+mod published_names;
+pub use published_names::register_published_names;
+pub(crate) use published_names::other_family_authority;
 /// A domain's cross-cluster REPLICATION arrangement: the peers it replicates with, the role
 /// it plays with them, and the refusal of a call on a domain that replicates with nobody.
 pub mod replication;
@@ -406,7 +411,7 @@ use crate::ops::types::{
 /// the latest version and what every upgrade path ends on. A release added to the
 /// current line therefore goes here, at the end — the one place both reads of the
 /// catalog project — and gets its row in [`SERVICE_SOFTWARE_RELEASES`] with it.
-pub const SUPPORTED_ENGINE_VERSIONS: [&str; 37] = [
+pub const SUPPORTED_ENGINE_VERSIONS: [&str; 36] = [
     "Elasticsearch_1.5",
     "Elasticsearch_2.3",
     "Elasticsearch_5.1",
@@ -443,7 +448,6 @@ pub const SUPPORTED_ENGINE_VERSIONS: [&str; 37] = [
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
-    "OpenSearch_3.9",
 ];
 
 /// The published catalog in the order the service PUBLISHES it: newest release first,

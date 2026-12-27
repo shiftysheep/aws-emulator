@@ -903,6 +903,14 @@ const AURORA_MYSQL_8_LARGE_CAPACITY: VersionProfile =
 const AURORA_MYSQL_8_PAUSE: VersionProfile = AURORA_MYSQL_8
     .serverless_v2(SERVERLESS_V2_PAUSE_MIN_CAPACITY, SERVERLESS_V2_MAX_CAPACITY);
 
+/// Aurora MySQL compatible with the MySQL 8.4 LTS release: a later line of the same engine,
+/// so it carries the capabilities the line before it reaches — Serverless v2 scaling from
+/// zero to the current maximum, local write forwarding, zero-ETL integrations, global
+/// databases and parallel query. A capability an Aurora line is offered is kept by the lines
+/// after it, which is why this profile is the current 8.0-compatible line's rather than a
+/// narrower one.
+const AURORA_MYSQL_8_4: VersionProfile = AURORA_MYSQL_8_PAUSE;
+
 /// Aurora PostgreSQL 11: a provisioned cluster engine with global databases, before
 /// Babelfish and before Serverless v2.
 const AURORA_POSTGRESQL_11: VersionProfile = VersionProfile::provisioned()
@@ -1707,6 +1715,24 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         STATUS_AVAILABLE,
         DefaultLevel::Engine,
         &AURORA_MYSQL_8_PAUSE,
+    ),
+    // The Aurora MySQL 8.4 line, the family this engine is compatible with the MySQL 8.4
+    // LTS release in — the same community line this catalogue publishes a `mysql8.4` family
+    // of for RDS for MySQL. An engine publishes every major line it is offered in, because a
+    // create names the version it wants provisioned and a line this catalogue does not carry
+    // is refused, so a client pinning the line the engine has moved to could not create at
+    // all. Being the only row of its family it is that family's default, which is the build a
+    // create naming the line alone is provisioned on; the engine's own default stays on the
+    // 8.0 line's current build above, the release this engine provisions when a request names
+    // no version.
+    row(
+        "aurora-mysql",
+        "8.4.mysql_aurora.8.4.900",
+        "8.4",
+        "aurora-mysql8.4",
+        STATUS_AVAILABLE,
+        DefaultLevel::Major,
+        &AURORA_MYSQL_8_4,
     ),
     // --- Aurora PostgreSQL ------------------------------------------------
     row(

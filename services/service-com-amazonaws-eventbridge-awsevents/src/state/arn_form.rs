@@ -5,11 +5,11 @@
 //! RULE: a member this service documents as holding an ARN is judged on its form
 //! first — the value has to be a well-formed ARN, and where the member documents
 //! WHICH resource it names, the ARN's resource segment has to name a resource of
-//! that kind carrying a name that resource's own modelled grammar admits. A value
-//! that fails either half names no resource at all, in this account or any other,
-//! so it is a bad REQUEST and is refused as one; it is never answered as a
-//! resource that happens not to exist, which would tell a client to create or to
-//! retry for a request it can only repair.
+//! that KIND. A value that fails either half names no resource at all, in this
+//! account or any other, so it is a bad REQUEST and is refused as one; it is never
+//! answered as a resource that happens not to exist, which would tell a client to
+//! create or to retry for a request it can only repair. The NAME the segment
+//! carries is the other question, resolved against what the account holds.
 //!
 //! The form is the SERVICE's check rather than the boundary's because the model
 //! expresses almost none of it: `Arn`, `ResourceArn`, `TargetArn` and `RoleArn`
@@ -34,7 +34,16 @@
 //! The resource-name grammars are the model's own, read here so that one ARN
 //! resolves to one resource whichever member carried it: the name a bus or a rule
 //! ARN carries is held to exactly what `CreateEventBus$Name` and `PutRule$Name`
-//! would have been held to at the boundary.
+//! would have been held to at the boundary — a rule's resource segment carries
+//! BOTH names (`rule/<bus>/<rule>`), so the grammars are what split it into the
+//! one rule it addresses.
+//!
+//! What such a grammar never decides is whether a resource EXISTS, and an
+//! `archive/<name>` segment carries nothing but the one name: the archive an ARN
+//! of that type names is whatever text follows the type, resolved against the
+//! account's archives ([`super::archive_name_in_arn`] states that reading), so a
+//! name no create could have minted is an archive that is not there rather than a
+//! value that is no archive ARN.
 
 /// Longest name an event bus can carry, in characters, and the characters its
 /// name is written with.
@@ -53,25 +62,6 @@ pub fn is_event_bus_name(name: &str) -> bool {
         && name
             .chars()
             .all(|character| is_name_character(character) || character == '/')
-}
-
-/// Longest name an ARCHIVE can carry, in characters.
-///
-/// `ArchiveName` is `@length 1..48` with `@pattern ^[\.\-_A-Za-z0-9]+$`
-/// (`smithy_query(query="shape", shape="ArchiveName")`), so no archive of any
-/// account was created under a name outside that grammar.
-pub const MAX_ARCHIVE_NAME_CHARS: usize = 48;
-
-/// Whether `name` is a name an archive can be CREATED under
-/// ([`MAX_ARCHIVE_NAME_CHARS`]).
-///
-/// It is also what decides whether an ARN addresses an archive
-/// ([`super::archive_name_in_arn`]): a name outside this grammar is a name no
-/// archive of any account carries, so an ARN whose `archive/` segment holds one
-/// names no archive resource at all, as the module header states.
-pub fn is_archive_name(name: &str) -> bool {
-    let length = name.chars().count();
-    (1..=MAX_ARCHIVE_NAME_CHARS).contains(&length) && name.chars().all(is_name_character)
 }
 
 /// Longest name a rule can carry, in characters.

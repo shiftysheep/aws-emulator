@@ -156,8 +156,9 @@ pub use data_providers::{
 pub use endpoint_setting_catalog::{
     endpoint_setting_catalog, endpoint_setting_page_size, endpoint_settings_schema,
     EndpointSettingRecord, EngineSettingsFamily, APPLICABILITY_BOTH, APPLICABILITY_SOURCE_ONLY,
-    APPLICABILITY_TARGET_ONLY, SETTING_TYPE_BOOLEAN, SETTING_TYPE_ENUM, SETTING_TYPE_INTEGER,
-    SETTING_TYPE_STRING,
+    APPLICABILITY_TARGET_ONLY, SERVERLESS_DATA_PROVIDER, SERVERLESS_MIGRATION_PROJECT,
+    SERVERLESS_NOT_SUPPORTED, SERVERLESS_REPLICATION_CONFIG, SETTING_TYPE_BOOLEAN,
+    SETTING_TYPE_ENUM, SETTING_TYPE_INTEGER, SETTING_TYPE_STRING,
 };
 pub use endpoint_types::{
     endpoint_type_catalog, matches_endpoint_type_filters, EndpointEngine,

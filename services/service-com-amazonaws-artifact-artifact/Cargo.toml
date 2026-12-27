@@ -32,6 +32,10 @@ tracing = { workspace = true }
 # Writes the PDF report documents this service's data plane serves, so a report
 # document is produced by a PDF writer rather than hand-assembled bytes.
 pdf-writer = "0.13"
+# Calendar arithmetic for the published reporting-period boundaries of the catalog rows whose
+# publication run is read off a recorded version count: months are of different lengths, so
+# the month-aligned instants come from a calendar rather than from counting days.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Digests the `clientToken` idempotency record fingerprints a create request with, and
 # seals the opaque `nextToken` pagination cursors in `src/state.rs`.
 sha2 = { workspace = true }

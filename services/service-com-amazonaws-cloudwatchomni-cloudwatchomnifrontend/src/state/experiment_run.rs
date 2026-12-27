@@ -87,6 +87,35 @@ pub fn baseline_run_not_found_message(run_id: &str) -> String {
     )
 }
 
+/// The text a refusal of a `baselineRunId` that names a run of the experiment which has not
+/// COMPLETED carries.
+///
+/// Recorded behavior: the `BASELINE_RUN_NOT_COMPLETED` error code, the member that was wrong,
+/// the run id the request named — the only variable — and the requirement that run did not meet
+/// ("The run must be a COMPLETED target run of this experiment"). A run the experiment HOLDS is
+/// not one it cannot find, so the refusal states the state the named run is in rather than
+/// denying that it exists.
+pub fn baseline_run_not_completed_message(run_id: &str) -> String {
+    format!(
+        "BASELINE_RUN_NOT_COMPLETED: baselineRunId names {run_id}, which is not COMPLETED; only \
+         a COMPLETED run can be the baseline"
+    )
+}
+
+/// The text a refusal of a `baselineRunId` that names a LIVE CONTROL run of the experiment
+/// carries.
+///
+/// `UpdateExperimentInput$baselineRunId`: "A live control's run is rejected whether or not it
+/// has ended" — the run exists and may well have COMPLETED, so neither of the refusals above
+/// states why it was refused; what is wrong with it is its ROLE, which is what this one states.
+/// The run id is the only variable, taken from the request.
+pub fn baseline_run_not_target_message(run_id: &str) -> String {
+    format!(
+        "BASELINE_RUN_NOT_TARGET: baselineRunId names {run_id}, which is a live control run; \
+         only a target run of this experiment can be the baseline"
+    )
+}
+
 /// One run of an experiment as it is stored.
 ///
 /// The model declares one `ExperimentRunSummary` for what a listing of an experiment's runs
@@ -351,20 +380,6 @@ impl StoredExperiment {
     pub fn has_active_run(&self) -> bool {
         self.runs.values().any(StoredExperimentRun::is_active)
     }
-
-    /// Whether `run_id` names a run of THIS experiment that may become its baseline.
-    ///
-    /// `UpdateExperimentInput$baselineRunId`: "The run must be a COMPLETED target run of this
-    /// experiment. A live control's run is rejected whether or not it has ended, but a run
-    /// used as another run's historical control is a target run and is accepted. Otherwise
-    /// fails with a ValidationException." A run id identifies a run within its experiment, so
-    /// an id another experiment's run carries names none of this one's either.
-    #[must_use]
-    pub fn baseline_eligible_run(&self, run_id: &str) -> bool {
-        self.runs.get(run_id).is_some_and(|run| {
-            run.summary.status == RUN_STATUS_COMPLETED && run.is_target_run()
-        })
-    }
 }
 
 /// Why `baseline_run_id` may not become the experiment's baseline, or `None` when it may.
@@ -379,12 +394,28 @@ impl StoredExperiment {
 /// baselineRunId clears the experiment's baseline", so the empty string asks for no run at all
 /// and names none to find. A pure reading of the experiment's runs, so every write that
 /// chooses a baseline is judged the same way.
+///
+/// Each way the requirement can be missed is reported as ITSELF, because the refusal is what
+/// tells the caller what to fix: an id the experiment holds no run under is not found, a run it
+/// holds that has not ended yet is not completed, and a live control run is refused "whether or
+/// not it has ended". A refusal may not state that a run the experiment HOLDS does not exist.
 pub fn baseline_run_rejection(
     experiment: &StoredExperiment,
     baseline_run_id: &str,
 ) -> Option<String> {
-    (!baseline_run_id.is_empty() && !experiment.baseline_eligible_run(baseline_run_id))
-        .then(|| baseline_run_not_found_message(baseline_run_id))
+    if baseline_run_id.is_empty() {
+        return None;
+    }
+    let Some(run) = experiment.runs.get(baseline_run_id) else {
+        return Some(baseline_run_not_found_message(baseline_run_id));
+    };
+    // The role is read first because it holds "whether or not it has ended": a live control run
+    // is refused for being one, not for the status it carries.
+    if !run.is_target_run() {
+        return Some(baseline_run_not_target_message(baseline_run_id));
+    }
+    (run.summary.status != RUN_STATUS_COMPLETED)
+        .then(|| baseline_run_not_completed_message(baseline_run_id))
 }
 
 #[cfg(test)]
@@ -581,16 +612,19 @@ mod tests {
     }
 
     /// A baseline may name one of the experiment's COMPLETED target runs, or nothing at all;
-    /// anything else is refused with the run it named. The rows span the empty string that
-    /// clears a baseline, a completed target run, a target run still in flight, a completed
-    /// live control run, a run id the experiment holds nothing under, and a run id carrying
-    /// the punctuation its class admits.
+    /// anything else is refused with the run it named and with the part of the requirement that
+    /// run missed. The rows span the empty string that clears a baseline, a completed target
+    /// run, a target run still in flight, a target run that ended without finishing, a
+    /// completed live control run, a run id the experiment holds nothing under, and a run id
+    /// carrying the punctuation its class admits.
     #[test]
     fn a_baseline_names_a_completed_target_run_of_this_experiment_or_nothing() {
         let experiment = experiment_holding(vec![
             run("ci-build-1", RUN_STATUS_COMPLETED, RUN_ROLE_TARGET, 1, 10),
             run("ci-build-2", RUN_STATUS_RUNNING, RUN_ROLE_TARGET, 2, 20),
             run("ci-build-2-control", RUN_STATUS_COMPLETED, RUN_ROLE_CONTROL, 3, 21),
+            run("ci-build-3", RUN_STATUS_DID_NOT_FINISH, RUN_ROLE_TARGET, 4, 30),
+            run("ci-build-4", RUN_STATUS_STOPPING, RUN_ROLE_TARGET, 5, 40),
         ]);
         for (case, baseline, expected) in [
             ("the empty string, which clears the baseline", "", None),
@@ -598,44 +632,69 @@ mod tests {
             (
                 "a target run of the experiment still in flight",
                 "ci-build-2",
-                Some(
-                    "BASELINE_RUN_NOT_FOUND: baselineRunId names ci-build-2, which is not a run \
-                     of this experiment"
-                        .to_string(),
-                ),
+                Some(baseline_run_not_completed_message("ci-build-2")),
+            ),
+            (
+                "a target run of the experiment that is stopping",
+                "ci-build-4",
+                Some(baseline_run_not_completed_message("ci-build-4")),
+            ),
+            (
+                "a target run of the experiment that did not finish",
+                "ci-build-3",
+                Some(baseline_run_not_completed_message("ci-build-3")),
             ),
             (
                 "a completed live control run of the experiment",
                 "ci-build-2-control",
-                Some(
-                    "BASELINE_RUN_NOT_FOUND: baselineRunId names ci-build-2-control, which is \
-                     not a run of this experiment"
-                        .to_string(),
-                ),
+                Some(baseline_run_not_target_message("ci-build-2-control")),
             ),
             (
                 "a run id the experiment holds nothing under",
                 "ci-absent-1",
-                Some(
-                    "BASELINE_RUN_NOT_FOUND: baselineRunId names ci-absent-1, which is not a run \
-                     of this experiment"
-                        .to_string(),
-                ),
+                Some(baseline_run_not_found_message("ci-absent-1")),
             ),
             (
                 "a run id carrying the punctuation its class admits",
                 "build.2026-01-01_rc1",
-                Some(
-                    "BASELINE_RUN_NOT_FOUND: baselineRunId names build.2026-01-01_rc1, which is \
-                     not a run of this experiment"
-                        .to_string(),
-                ),
+                Some(baseline_run_not_found_message("build.2026-01-01_rc1")),
             ),
         ] {
             let rejection = baseline_run_rejection(&experiment, baseline);
             assert_eq!(
                 rejection, expected,
                 "case {case:?}: expected {expected:?}, got {rejection:?}"
+            );
+        }
+    }
+
+    /// Each refusal states the part of the requirement the named run missed, and never denies
+    /// that a run the experiment HOLDS exists.
+    #[test]
+    fn each_baseline_refusal_states_what_the_named_run_missed() {
+        for (case, message, expected) in [
+            (
+                "a run id the experiment holds nothing under",
+                baseline_run_not_found_message("ci-absent-1"),
+                "BASELINE_RUN_NOT_FOUND: baselineRunId names ci-absent-1, which is not a run of \
+                 this experiment",
+            ),
+            (
+                "a run the experiment holds that has not completed",
+                baseline_run_not_completed_message("ci-build-2"),
+                "BASELINE_RUN_NOT_COMPLETED: baselineRunId names ci-build-2, which is not \
+                 COMPLETED; only a COMPLETED run can be the baseline",
+            ),
+            (
+                "a live control run of the experiment",
+                baseline_run_not_target_message("ci-build-2-control"),
+                "BASELINE_RUN_NOT_TARGET: baselineRunId names ci-build-2-control, which is a \
+                 live control run; only a target run of this experiment can be the baseline",
+            ),
+        ] {
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
     }

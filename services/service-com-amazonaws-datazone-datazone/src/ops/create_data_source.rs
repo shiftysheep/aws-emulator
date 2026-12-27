@@ -4,8 +4,10 @@
 //!
 //! Records one data source of a PROJECT of a domain: the import of technical metadata the
 //! request describes, in the `CREATING` status the real service accepts one in, with its
-//! `READY` status owed to the clock. A request that names neither the environment nor the
-//! connection the data source imports through describes no import at all and is refused
+//! `READY` status owed to the clock. A caller holding no permission on the named domain is
+//! denied (403 `AccessDeniedException`) before anything about the request's body is examined;
+//! a permitted request that names neither the environment nor the connection the data source
+//! imports through describes no import at all and is refused
 //! (400 `ValidationException`). What is stored is what the request set, so the
 //! listing (`ListDataSources`) reports back exactly the data sources this operation
 //! persisted.
@@ -215,13 +217,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DOMAIN_STATUS_AVAILABLE, MAX_DATA_SOURCES_PER_DOMAIN,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDataSourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined — the idempotency replay below included —
+        // rather than reported as a malformed request or as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateDataSourceErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // A data source imports into its project THROUGH an environment or THROUGH a
         // connection, and the service requires one of the two. The model marks both members
         // optional on their own, so no modelled constraint states that requirement and the
         // boundary cannot check it: a request carrying neither names no source to import
         // from at all, and is refused here with the sentence the service states for it
-        // (`crate::state::DATA_SOURCE_ENVIRONMENT_OR_CONNECTION_REQUIRED_MESSAGE`), before
-        // anything is looked up or written.
+        // (`crate::state::DATA_SOURCE_ENVIRONMENT_OR_CONNECTION_REQUIRED_MESSAGE`), once the
+        // caller's permission on the domain has been decided and before anything is looked
+        // up or written.
         let carried = |member: Option<&str>| member.is_some_and(|value| !value.is_empty());
         if !carried(input.environment_identifier.as_deref())
             && !carried(input.connection_identifier.as_deref())
@@ -294,28 +320,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             None => None,
         };
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateDataSourceErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup — the idempotency replay below
-        // included — rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateDataSourceErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
 
         // The `@idempotencyToken`: a repeat of the SAME request answers with the data
         // source the first one created, so a retry never leaves two behind.

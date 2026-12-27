@@ -14,6 +14,11 @@
 //! revision it names (the current one, one the policy has moved past, one no policy ever
 //! had, one named while nothing is attached) and which of the two conditional writes
 //! carries it — rather than restating one request.
+//!
+//! A stored policy is reported in the FORM the service holds a policy in rather than in
+//! the caller's own bytes, which is why every document asserted here goes through
+//! [`crate::resource_policy_canonical_form::stored_form`]; that rendering itself is pinned
+//! byte for byte in `resource_policy_canonical_form.rs`.
 
 use service_com_amazonaws_context_context as context;
 
@@ -26,6 +31,7 @@ use context::ops::types::{
 };
 
 use crate::context_wire::{expected_agent_context_arn, mapping, Wire};
+use crate::resource_policy_canonical_form::stored_form;
 
 /// An `agentContextId` satisfying the member's pattern that names nothing.
 const ABSENT_AGENT_CONTEXT: &str = "ac-00000000000000000000000000000000";
@@ -71,7 +77,11 @@ fn longest_policy() -> String {
 
 /// An agent context this account holds, created over the same wire: the resource a
 /// policy is attached to.
-async fn agent_context(wire: &Wire, case: &str, name: &str) -> CreateAgentContextOutput {
+pub(crate) async fn agent_context(
+    wire: &Wire,
+    case: &str,
+    name: &str,
+) -> CreateAgentContextOutput {
     let connection = wire.create_connection(case, name).await;
     wire.served(
         case,
@@ -88,7 +98,7 @@ async fn agent_context(wire: &Wire, case: &str, name: &str) -> CreateAgentContex
 }
 
 /// One `PutResourcePolicy` that must be served.
-async fn put_policy(
+pub(crate) async fn put_policy(
     wire: &Wire,
     case: &str,
     resource_arn: &str,
@@ -110,7 +120,11 @@ async fn put_policy(
 }
 
 /// One `GetResourcePolicy` that must be served.
-async fn get_policy(wire: &Wire, case: &str, resource_arn: &str) -> GetResourcePolicyOutput {
+pub(crate) async fn get_policy(
+    wire: &Wire,
+    case: &str,
+    resource_arn: &str,
+) -> GetResourcePolicyOutput {
     wire.served(
         case,
         "GetResourcePolicy",
@@ -177,7 +191,11 @@ async fn a_policy_round_trips_and_its_revision_tracks_the_document() {
                 read.policy.clone(),
                 read.revision_id.clone()
             ),
-            (arn.clone(), document.clone(), written.revision_id.clone()),
+            (
+                arn.clone(),
+                stored_form(&document),
+                written.revision_id.clone()
+            ),
             "case {case:?}: GetResourcePolicy must report the document PutResourcePolicy stored"
         );
 
@@ -345,7 +363,7 @@ async fn a_write_naming_a_revision_that_is_not_the_stored_one_is_refused() {
     let read = get_policy(&wire, "after the refusals", &moved_on.arn).await;
     assert_eq!(
         (read.policy, read.revision_id),
-        (second.clone(), current.clone()),
+        (stored_form(&second), current.clone()),
         "case \"after the refusals\": a refused write must leave the stored policy untouched"
     );
     let (status, code, _) = wire

@@ -369,8 +369,8 @@ impl IdentityCertificateRecord {
     ///   certificate is ready to use for signing" — the span [`CERTIFICATE_SETTLE`] later
     ///   ([`Self::settle`]);
     /// * a certificate that cannot be signed with — one the holder has none of under that
-    ///   ARN, has not issued, whose validity has run out, that may not protect email or
-    ///   that no authority issued — is one no preparation can be made out of, so the
+    ///   ARN, has not issued, whose validity has run out, or that may not protect email —
+    ///   is one no preparation can be made out of, so the
     ///   association is created in the terminal `FAILED` state ("the certificate couldn't
     ///   be prepared for use, or the certificate has expired"): nothing about it is left
     ///   for the clock to decide, and the first read reports it.

@@ -156,7 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The Region the call was made in: an environment belongs to the Region
+        // it was created in, so this report is of that Region's environments.
+        let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeEnvironmentsError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",
@@ -177,6 +179,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut matching: Vec<&crate::state::Environment> = store
             .environments
             .values()
+            // "This name must be unique within a region in your account": an
+            // environment is a resource of the Region it was created in, and
+            // another Region's environments are no part of what a call made here
+            // can see or name (`crate::state::resolve_environment_id`).
+            .filter(|environment| environment.region == region)
             .filter(|environment| {
                 input
                     .application_name

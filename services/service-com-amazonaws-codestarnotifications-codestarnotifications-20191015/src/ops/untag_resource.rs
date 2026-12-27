@@ -140,10 +140,11 @@ fn not_found(arn: &str) -> UntagResourceError {
 }
 
 /// HTTP 400 `LimitExceededException`: the request names more tag keys than one rule holds
-/// at all — the same bound the tagging path applies, in this service's one text for it.
-fn over_tag_limit() -> UntagResourceError {
+/// at all — the same bound the tagging path applies, stated with the text the refusal that
+/// reached this handler CARRIES, which `crate::state` declares beside the bound itself.
+fn over_limit(message: String) -> UntagResourceError {
     UntagResourceErrorModeled::LimitExceededException(LimitExceededException {
-        message: Some(crate::state::over_tag_limit()),
+        message: Some(message),
     })
     .into()
 }
@@ -152,11 +153,12 @@ fn over_tag_limit() -> UntagResourceError {
 /// the condition the set broke, as [`crate::state::tag_keys_refusal`] names it, so this
 /// path answers each condition with the same error code as every other path that takes
 /// tag keys from a caller.
+///
+/// Which condition reaches which class, and the text it is stated with, live once in
+/// [`crate::state::TagKeysRefusal::into_error`]; this operation supplies only its own two
+/// error constructors, because the error enum is per-operation.
 fn refused_tag_keys(refusal: crate::state::TagKeysRefusal) -> UntagResourceError {
-    match refusal {
-        crate::state::TagKeysRefusal::OverLimit(_) => over_tag_limit(),
-        crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
-    }
+    refusal.into_error(over_limit, invalid)
 }
 
 /// The `UntagResource` operation.

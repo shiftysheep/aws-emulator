@@ -1755,6 +1755,21 @@ pub const NO_SUCH_OBJECT_LOCK_CONFIGURATION_MESSAGE: &str =
 pub const OBJECT_LOCK_ACCESS_DENIED_MESSAGE: &str =
     "Access Denied because object protected by object lock.";
 
+/// The `<Message>` S3 sends beside that same 403 `AccessDenied` when what bars the call is the
+/// version's RETENTION PERIOD rather than the lock at large: "Access Denied because object
+/// protected by object lock retention."
+///
+/// Recorded behaviour on the surface that ALTERS a stored version's record in place — the
+/// annotation write and the annotation removal
+/// ([`Object::annotation_write_object_lock_message`] is the one reading of it): the sentence
+/// names the protection in force, so a caller (or an operator reading a log) can tell a
+/// retention from a legal hold, which the code alone — shared by every refusal class on that
+/// path — cannot. Fixed text, naming neither the object, the mode nor the date, which is why
+/// it lives here beside [`OBJECT_LOCK_ACCESS_DENIED_MESSAGE`] rather than being built in each
+/// handler that answers it.
+pub const OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE: &str =
+    "Access Denied because object protected by object lock retention.";
+
 /// The `<Message>` S3 sends beside the 400 [`INVALID_REQUEST_CODE`] of an object-level
 /// Object Lock call — a legal hold or a retention, read or written — addressed to a bucket
 /// that has no Object Lock configuration: "Bucket is missing Object Lock Configuration".
@@ -2596,6 +2611,20 @@ pub const NOT_IMPLEMENTED_HEADER_MESSAGE: &str =
 /// ([`NOT_IMPLEMENTED_HEADER_MESSAGE`]).
 pub const NOT_IMPLEMENTED_FORM_FIELD_MESSAGE: &str =
     "A form field you provided implies functionality that is not implemented";
+
+/// See [`NOT_IMPLEMENTED_CODE`] — the sentence that same list publishes when it is the
+/// INFORMATION the request provided as a whole, rather than one header or one form field of
+/// it, that implies the functionality: "The information you provided implies functionality
+/// that is not implemented."
+///
+/// The code's own standard sentence, which is what S3 answers a call the resource it addressed
+/// cannot serve at all with — recorded behaviour for a bucket-configuration WRITE addressed at
+/// a subresource of a directory bucket whose endpoint routes that address
+/// (`crate::service::directory_bucket::ROUTED_SUBRESOURCE_WRITES`): there is no one header or
+/// field to name, because the whole call is what the bucket's kind does not serve. Fixed text,
+/// naming nothing of the request.
+pub const NOT_IMPLEMENTED_INFORMATION_MESSAGE: &str =
+    "The information you provided implies functionality that is not implemented.";
 
 /// The code S3 answers a request that asks a bucket for a PARAMETER its bucket type does not
 /// serve at all: `NotSupported`, HTTP 501.

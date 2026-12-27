@@ -19,7 +19,10 @@
 //! four-space-indented `task <name>` line per task the document declares, closed by a newline —
 //! structure, never prose about what was parsed — and, for a definition declaring no input
 //! parameter at all, the service's fixed sentence about that a single SPACE in front of the
-//! whole outline. Beside it, the two members every such read carries whatever the create said:
+//! whole outline, and after the outline one diagnostic line per container image the
+//! definition's tasks ask for that the create maps nothing for (the rule
+//! `workflow_unmapped_container_images` covers). Beside it, the two members every such read
+//! carries whatever the create said:
 //! the storage selection, which is the service's default for a create that named none, and a
 //! `tags` map, EMPTY rather than absent.
 //!
@@ -41,6 +44,7 @@ use crate::private_workflow_runs::{
     assert_absent, assert_members, call, create_workflow, created_id, emulator, error_code,
     get_workflow,
 };
+use crate::workflow_unmapped_container_images::unmapped_image;
 
 /// The workflow name every definition below declares.
 const WORKFLOW_NAME: &str = "reported";
@@ -310,8 +314,10 @@ fn cases() -> Vec<Case> {
             message_holds: vec![],
         },
         // A definition whose tasks name container images: each task the document declares is one
-        // of the summary's lines, in the order the document declares them, and what those tasks
-        // call for — their container images — is no part of this member.
+        // of the summary's lines, in the order the document declares them, and — since this
+        // create maps none of the images those tasks ask for — the outline is followed by one
+        // diagnostic line per unmapped image, which is the rule
+        // `workflow_unmapped_container_images` covers over the whole class.
         Case {
             case: "tasks-with-container-images",
             documents: vec![(
@@ -342,7 +348,12 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            exact_message: Some(summary("main.wdl", &["speak", "repeat"], &["speak", "repeat"])),
+            exact_message: Some(format!(
+                "{}\n{}\n{}",
+                summary("main.wdl", &["speak", "repeat"], &["speak", "repeat"]),
+                unmapped_image("public.ecr.aws/emulated/wdl:1", "speak"),
+                unmapped_image("public.ecr.aws/emulated/wdl:2", "repeat"),
+            )),
             message_holds: vec![],
         },
         // A second document in the archive declaring a workflow of its own: the summary lists

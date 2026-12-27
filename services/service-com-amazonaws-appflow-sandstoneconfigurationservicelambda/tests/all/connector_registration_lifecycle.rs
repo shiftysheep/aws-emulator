@@ -33,6 +33,7 @@ use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
     connector_profile_arn, connector_profile_credentials_secret_name, new_credentials_secret_id,
     no_connector_with_label, registered_connector_is_in_use, service_state,
     ConnectorProfileRecord, CONNECTOR_TYPE_CUSTOM, CONNECTOR_TYPE_CUSTOM_TOKEN,
+    MANAGED_CONNECTOR_OWNER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -463,13 +464,13 @@ async fn an_unforced_unregister_of_a_connector_in_use_is_a_conflict() {
     );
 }
 
-/// `ListConnectors` reports exactly the registrations THIS ACCOUNT holds — "this API lists only
-/// custom connectors registered in this account, not the Amazon Web Services authored
-/// connectors" — ordered by the label they are keyed under, paged by `maxResults` with a cursor
-/// that resumes after the last one reported, and an unregistered connector drops out of it.
+/// `ListConnectors` reports the registrations THIS ACCOUNT holds — ordered by the label they are
+/// keyed under, after the catalog Amazon Web Services manages, which the account registered
+/// nothing of — paged by `maxResults` with a cursor that resumes after the last connector
+/// reported, and an unregistered connector drops out of it.
 ///
-/// The rows differ along what the rule generalises over: the page size, from one registration
-/// per page to the whole set at once and the default a request stating none gets.
+/// The rows differ along what the rule generalises over: the page size, from one connector per
+/// page to the whole listing at once and the request that states none.
 #[tokio::test]
 async fn the_listing_pages_over_the_registrations_this_account_holds() {
     let router = appflow();
@@ -507,17 +508,20 @@ async fn the_listing_pages_over_the_registrations_this_account_holds() {
                 page_size.is_none_or(|size| page.len() as i64 <= size),
                 "case {case:?}: expected no more than the page asked for, got {page:?}"
             );
-            listed.extend(
-                page.iter()
-                    .filter_map(|detail| member(detail, "connectorLabel").map(str::to_string)),
-            );
-            // Every reported connector is one this account REGISTERED, never one AppFlow vends.
+            // Every reported connector is one of the two families: one this account REGISTERED,
+            // or one Amazon Web Services manages. Only the registrations are collected here,
+            // because they are what this account's own calls put in the listing.
             for detail in &page {
-                assert_eq!(
-                    member(detail, "connectorType"),
-                    Some(CONNECTOR_TYPE_CUSTOM),
-                    "case {case:?}: expected only registered connectors, got {detail:?}"
+                let reported = member(detail, "connectorType");
+                assert!(
+                    reported == Some(CONNECTOR_TYPE_CUSTOM)
+                        || member(detail, "connectorOwner") == Some(MANAGED_CONNECTOR_OWNER),
+                    "case {case:?}: expected a registration or a managed connector, got \
+                     {detail:?}"
                 );
+                if reported == Some(CONNECTOR_TYPE_CUSTOM) {
+                    listed.extend(member(detail, "connectorLabel").map(str::to_string));
+                }
             }
             match answer.get("nextToken").as_str() {
                 Some(token) => next_token = Some(token.to_string()),
@@ -549,6 +553,7 @@ async fn the_listing_pages_over_the_registrations_this_account_holds() {
         .cloned()
         .unwrap_or_default()
         .iter()
+        .filter(|detail| member(detail, "connectorType") == Some(CONNECTOR_TYPE_CUSTOM))
         .filter_map(|detail| member(detail, "connectorLabel").map(str::to_string))
         .collect();
     assert_eq!(

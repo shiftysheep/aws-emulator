@@ -167,20 +167,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{decode_page_token, encode_page_token, entity_owner_output, now_ms};
 
-        // `entityType` targets an enum SHAPE, whose member set the request walk does
-        // not check, so the members the model declares are checked here rather than
-        // taken: a type this service has no entity of is bad input, not an entity with
-        // no owners.
-        if !DATA_ZONE_ENTITY_TYPE_VALUES.contains(&input.entity_type.as_str()) {
-            return Err(ListEntityOwnersErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "entityType must be one of {}",
-                    DATA_ZONE_ENTITY_TYPE_VALUES.join(", ")
-                ),
-            })
-            .into());
-        }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListEntityOwnersErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -194,17 +180,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Authorization comes FIRST, before this handler inspects anything else the
         // request carries: a DataZone permission is held on a domain, so a caller holds
         // none on an identifier this store serves no domain for, and the listing is
-        // denied before any pagination token is decoded or any resource looked up,
-        // rather than reported as a miss or as bad input. A domain that is still being
-        // deleted is reached past this check deliberately: it still holds its units and
-        // `GetDomainUnit` still reports their owners, so this listing agrees with that
-        // reader until the clock removes the domain.
+        // denied before any member of the request is judged, any pagination token is decoded
+        // or any resource looked up, rather than reported as a miss or as bad input. A
+        // domain that is still being deleted is reached past this check deliberately: it
+        // still holds its units and `GetDomainUnit` still reports their owners, so this
+        // listing agrees with that reader until the clock removes the domain.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(ListEntityOwnersErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),
                 },
             )
+            .into());
+        }
+
+        // `entityType` targets an enum SHAPE, whose member set the request walk does
+        // not check, so the members the model declares are checked here rather than
+        // taken: a type this service has no entity of is bad input, not an entity with
+        // no owners.
+        if !DATA_ZONE_ENTITY_TYPE_VALUES.contains(&input.entity_type.as_str()) {
+            return Err(ListEntityOwnersErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "entityType must be one of {}",
+                    DATA_ZONE_ENTITY_TYPE_VALUES.join(", ")
+                ),
+            })
             .into());
         }
 

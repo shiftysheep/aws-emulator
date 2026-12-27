@@ -320,9 +320,9 @@ const DERIVED_INPUT_NAME: &str = "input";
 /// `sts:AssumeRole` being refused rather than anything it can report about the document behind
 /// that refusal. The two variable parts are the role ARN, taken from the request, and the
 /// service principal a SageMaker execution role's trust document has to admit
-/// ([`SERVICE_PRINCIPAL`], the crate's one reading of it); the doubled single quotes around
-/// that principal and the two spaces before the troubleshooting sentence are the service's own
-/// rendering, so nothing of any one run is written here.
+/// ([`SERVICE_PRINCIPAL`], the crate's one reading of it); the single quotes delimiting that
+/// principal and the two spaces before the troubleshooting sentence are the service's own
+/// rendering, written exactly as it renders them, so nothing of any one run is written here.
 ///
 /// A compilation job's role is resolved when the job RUNS, so this is the JOB's own reason rather
 /// than a refusal of the call that created it.
@@ -332,7 +332,7 @@ pub fn compilation_assume_role_failed(role_arn: &str) -> String {
     format!(
         "{ASSUME_ROLE_EXCEPTION}: <InvalidInputException(message=\"SageMaker is not authorized \
          to perform: {action} on resource: {role_arn}. Check if you have a trust relationship \
-         for ''{SERVICE_PRINCIPAL}'' to assume the role.\")>{FAILURE_REASON_BREAK}For further \
+         for '{SERVICE_PRINCIPAL}' to assume the role.\")>{FAILURE_REASON_BREAK}For further \
          troubleshooting common failures please visit: {COMPILATION_TROUBLESHOOTING_GUIDE}"
     )
 }

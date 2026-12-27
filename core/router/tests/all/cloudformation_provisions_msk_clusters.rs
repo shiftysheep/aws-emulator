@@ -195,6 +195,31 @@ async fn cluster_active(
     }
 }
 
+/// Poll the Amazon MSK read at `uri` until the cluster it names is GONE from the service:
+/// the read answers 404, which is what every cluster reader says once the removal an
+/// accepted delete left owed has fallen due.
+///
+/// The same reason [`cluster_active`] polls, at the other end of the lifecycle: Amazon MSK's
+/// delete is asynchronous, so the cluster reports `DELETING` and stays resolvable until the
+/// clock owes its removal — a client waits that out by looking again rather than by waiting a
+/// span, and the deadline is far above every span the service owes, so it says nothing about
+/// how fast the host runs.
+async fn cluster_gone(router: &MultiServiceRouter, region: &str, uri: &str, case: &str) {
+    let deadline = Instant::now() + SETTLED_DEADLINE;
+    loop {
+        let (status, answer) = kafka(router, region, "GET", uri).await;
+        if status == 404 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the deleted cluster never left Amazon MSK, last read {status} with \
+             body {answer}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Call one Amazon MSK operation over its restJson1 wire, signed for `region`. The service
 /// signs under `kafka`, which is also its endpoint prefix.
 async fn kafka(
@@ -959,13 +984,16 @@ async fn a_stack_provisions_the_msk_cluster_its_template_declares() {
             row.expected_tags.len()
         );
 
-        // Deleting the stack deletes the cluster Amazon MSK holds for it.
+        // Deleting the stack deletes the cluster Amazon MSK holds for it. The service's own
+        // delete is asynchronous — the cluster reports `DELETING` until the clock owes its
+        // removal — so this waits for the read to answer the absence rather than for a span.
         let (status, body) =
             cloudformation(&router, region, "DeleteStack", &[("StackName", &stack_name)]).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
         );
+        cluster_gone(&router, region, &read_uri, case).await;
         let (status, gone) = kafka(&router, region, "GET", &read_uri).await;
         assert_eq!(
             status, 404,

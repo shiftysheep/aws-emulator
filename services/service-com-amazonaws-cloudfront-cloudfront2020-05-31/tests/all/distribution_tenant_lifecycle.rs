@@ -33,20 +33,21 @@
 //! [`crate::distribution_lifecycle`] already builds.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::Instant;
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::ops::types::VALIDATION_TOKEN_HOST_VALUES;
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     CONNECTION_GROUP_ID_PREFIX, DISTRIBUTION_TENANT_ID_PREFIX,
-    DOMAIN_STATUS_INACTIVE, MAX_DOMAINS_PER_TENANT, MAX_DOMAIN_LABEL_LEN, MAX_DOMAIN_NAME_LEN,
-    MAX_GEO_RESTRICTION_LOCATIONS, MAX_PARAMETERS_PER_TENANT, PROPAGATION_DELAY, STATUS_DEPLOYED,
+    DOMAIN_STATUS_ACTIVE, DOMAIN_STATUS_INACTIVE, MAX_DOMAINS_PER_TENANT, MAX_DOMAIN_LABEL_LEN,
+    MAX_DOMAIN_NAME_LEN,
+    MAX_GEO_RESTRICTION_LOCATIONS, MAX_PARAMETERS_PER_TENANT, STATUS_DEPLOYED,
     STATUS_IN_PROGRESS, VALIDATION_TOKEN_HOST_CLOUDFRONT,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, Answer, Node, ACCOUNT_ID, API_VERSION,
-    CUSTOM_VIEWER_CERTIFICATE,
+    CUSTOM_VIEWER_CERTIFICATE, POLL_INTERVAL, READY_DEADLINE,
 };
 use crate::managed_certificate_domain_ownership::await_certificate_issuance;
 use crate::waf_control_plane::held_web_acl_arn;
@@ -562,6 +563,7 @@ fn assert_record(
     create: &Create,
     distribution_id: &str,
     status: &str,
+    domain_status: &str,
     context: &str,
 ) -> (String, String, String) {
     let case = create.case;
@@ -595,15 +597,14 @@ fn assert_record(
     );
 
     // The domains come back as submitted, in order, each under the status it is SERVED at.
-    // Every domain in this suite is a name in a customer's own zone, which this service
-    // holds no DNS record for, so no viewer asking for one reaches the tenant however long
-    // the clock runs: each reads `inactive` on every payload, whichever side of its
-    // propagation this answer is on. (A domain that DOES point at the tenant's routing
-    // endpoint is [`crate::verify_dns_configuration`]'s row.)
+    // Every create in this suite asks CloudFront to validate its domains, so each reads
+    // `inactive` until the certificate that validation mints has been issued and `active`
+    // afterwards — the status follows the certificate that covers the name, which is what the
+    // model's own status reasons are about ([`crate::verify_dns_configuration`]'s row).
     let expected_domains: Vec<(String, String)> = create
         .domains
         .iter()
-        .map(|domain| (domain.clone(), DOMAIN_STATUS_INACTIVE.to_string()))
+        .map(|domain| (domain.clone(), domain_status.to_string()))
         .collect();
     let domains = domains_of(tenant);
     assert_eq!(
@@ -746,6 +747,7 @@ async fn create_persists_the_tenant_the_read_then_reports() {
             &create,
             &distribution_id,
             STATUS_IN_PROGRESS,
+            DOMAIN_STATUS_INACTIVE,
             "the create",
         );
         let etag = created.header("etag").to_string();
@@ -775,6 +777,7 @@ async fn create_persists_the_tenant_the_read_then_reports() {
                 &create,
                 &distribution_id,
                 STATUS_IN_PROGRESS,
+                DOMAIN_STATUS_INACTIVE,
                 "the read",
             );
             assert_eq!(
@@ -844,6 +847,7 @@ async fn a_name_names_at_most_one_distribution_tenant() {
             &create,
             &distribution_id,
             STATUS_IN_PROGRESS,
+            DOMAIN_STATUS_INACTIVE,
             "after a refusal",
         );
         assert_eq!(
@@ -1356,6 +1360,37 @@ async fn a_connection_group_must_exist_to_be_named() {
     );
 }
 
+/// Look again until the distribution tenant `id` reports itself [`STATUS_DEPLOYED`] with every
+/// domain it holds [`DOMAIN_STATUS_ACTIVE`] — the two things the CLOCK owes a fresh tenant, its
+/// propagation and the issuance of the certificate its create asked CloudFront for — or
+/// [`READY_DEADLINE`] passes, which fails the case.
+///
+/// The CONDITION is what is waited for, never a span of the host's clock: the read is what
+/// materialises what the clock already owes the record.
+async fn awaited_settled_tenant(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+) -> Answer {
+    let deadline = Instant::now() + READY_DEADLINE;
+    loop {
+        let read = get_distribution_tenant(router, id).await;
+        let settled = read.root().text_at("Status") == Some(STATUS_DEPLOYED)
+            && domains_of(read.root())
+                .iter()
+                .all(|(_, status)| status == DOMAIN_STATUS_ACTIVE);
+        if settled {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the tenant never settled, last answer {}",
+            read.raw
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// A tenant CloudFront has just created is `InProgress`, and the CLOCK owes it `Deployed`:
 /// no call asks for the transition, and the transition changes nothing else about the
 /// record — not its identity, and not the version token an `If-Match` is checked against.
@@ -1384,6 +1419,7 @@ async fn the_clock_settles_a_tenant_to_deployed() {
         &create,
         &distribution_id,
         STATUS_IN_PROGRESS,
+        DOMAIN_STATUS_INACTIVE,
         "the create",
     );
     let etag = created.header("etag").to_string();
@@ -1395,17 +1431,20 @@ async fn the_clock_settles_a_tenant_to_deployed() {
         &create,
         &distribution_id,
         STATUS_IN_PROGRESS,
+        DOMAIN_STATUS_INACTIVE,
         "straight after the create",
     );
 
-    tokio::time::sleep(PROPAGATION_DELAY + Duration::from_millis(250)).await;
-
-    let settled = get_distribution_tenant(&router, &id).await;
+    // The transition is the CLOCK's to owe, so what this waits for is the CONDITION: the read
+    // is made again until the tenant reports itself deployed with the domain its certificate
+    // covers served, or a generous deadline passes.
+    let settled = awaited_settled_tenant(&router, create.case, &id).await;
     let (settled_id, settled_arn, _) = assert_record(
         &settled,
         &create,
         &distribution_id,
         STATUS_DEPLOYED,
+        DOMAIN_STATUS_ACTIVE,
         "after the span",
     );
     assert_eq!(

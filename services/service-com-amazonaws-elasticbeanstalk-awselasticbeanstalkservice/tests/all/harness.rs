@@ -13,6 +13,6 @@
 
 pub(crate) use crate::lifecycle::{
     form_encoded, instant, wait_for_described_environment, wait_for_status,
-    wait_for_version_status, Answer, Emulator, PAST_DUE, POLL_INTERVAL, SOLUTION_STACK,
-    STATUS_DEADLINE, TEST_REGION,
+    wait_for_status_in_region, wait_for_version_status, Answer, Emulator, PAST_DUE, POLL_INTERVAL,
+    SOLUTION_STACK, STATUS_DEADLINE, TEST_REGION,
 };

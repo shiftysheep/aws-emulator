@@ -29,6 +29,10 @@
 //! * the same question about an Amazon FSx file system ([`fsx_file_system`]), which every
 //!   `CreateLocationFsx*` operation taking an `FsxFilesystemArn` resolves before it stores
 //!   a location.
+//! * whether the security groups a file-system location reaches its file system through are
+//!   groups Amazon EC2 holds ([`security_groups`]), which every operation taking an
+//!   `Ec2SecurityGroupArnList` as its `SecurityGroupArns` resolves before it stores a
+//!   location, so a location is never minted on a group no transfer could connect through.
 //! * the network interfaces DataSync creates in the account's own network for a task whose
 //!   locations it reaches through that network ([`network_interfaces`]), which are resources
 //!   of Amazon EC2 and are what `DescribeTask` reports for each side.
@@ -56,6 +60,7 @@ pub mod fsx_file_system;
 pub mod listing;
 pub mod network_interfaces;
 pub mod pagination_token;
+pub mod security_groups;
 pub mod tagging;
 pub mod task_report;
 pub mod transfer;

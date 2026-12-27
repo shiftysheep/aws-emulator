@@ -621,10 +621,12 @@ async fn an_identifier_that_names_nothing_is_refused_by_its_spelling() {
     )
     .await;
 
-    // (case, identifier, status, error code). An ARN names a resource that is not there; a
-    // bare NAME has to be resolved to an ARN first, so one that resolves to none is not a
-    // usable identifier. The rows span both spellings, several name forms the member's
-    // pattern admits, and an ARN of this account whose resource id no deployment carries.
+    // (case, identifier, status, error code). A bare NAME has to be resolved to an ARN first,
+    // so one that resolves to none is not a usable identifier. An ARN is a name this service
+    // MINTED for the account that created the deployment, so one carrying a resource id this
+    // account's endpoint never issued names a deployment of somebody else and is refused as
+    // that, before the lookup (`crate::cross_account_resource_arns`). The rows span both
+    // spellings and several name forms the member's pattern admits.
     let rows: Vec<(&str, String, u16, &str)> = vec![
         (
             "a name no deployment carries",
@@ -645,10 +647,10 @@ async fn an_identifier_that_names_nothing_is_refused_by_its_spelling() {
             "ValidationException",
         ),
         (
-            "an ARN no deployment carries",
+            "an ARN whose id this endpoint never issued",
             format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:custom-model-deployment/zzzzzzzzzzzz"),
-            404,
-            "ResourceNotFoundException",
+            403,
+            "AccessDeniedException",
         ),
     ];
 

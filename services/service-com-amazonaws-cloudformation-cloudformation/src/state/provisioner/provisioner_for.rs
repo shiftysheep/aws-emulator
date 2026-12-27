@@ -131,6 +131,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         WAFV2_IP_SET => Some(Provisioner::Wafv2IpSet),
         WAFV2_REGEX_PATTERN_SET => Some(Provisioner::Wafv2RegexPatternSet),
         WAFV2_WEB_ACL_ASSOCIATION => Some(Provisioner::Wafv2WebAclAssociation),
+        wafv2_logging::WAFV2_LOGGING_CONFIGURATION => {
+            Some(Provisioner::Wafv2LoggingConfiguration)
+        }
         GLUE_JOB => Some(Provisioner::GlueJob),
         GLUE_TRIGGER => Some(Provisioner::GlueTrigger),
         GLUE_DATABASE => Some(Provisioner::GlueDatabase),
@@ -511,6 +514,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::InspectorV2CodeSecurityScanConfiguration)
         }
         CHATBOT_CUSTOM_ACTION => Some(Provisioner::ChatbotCustomAction),
+        SUPPORTAUTHZ_SUPPORT_PERMIT => Some(Provisioner::SupportAuthZSupportPermit),
         CONFIG_CONFIGURATION_RECORDER => Some(Provisioner::ConfigConfigurationRecorder),
         CONFIG_DELIVERY_CHANNEL => Some(Provisioner::ConfigDeliveryChannel),
         CONFIG_CONFIG_RULE => Some(Provisioner::ConfigConfigRule),

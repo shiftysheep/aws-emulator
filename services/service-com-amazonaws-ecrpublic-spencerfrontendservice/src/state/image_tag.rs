@@ -16,16 +16,20 @@
 //! What the grammar does NOT state is a tag the MODEL's own constraints already refuse for a
 //! reason the expression says nothing about: a tag PAST `@length(1..300)` is one the expression
 //! accepts, so the modelled clause — the modelled requirement, at the whole path the validating
-//! walk built to the member — is the one such a tag is answered with. The FLOOR is the
-//! expression's own business, because `+` matches no empty value either: an empty tag is
-//! refused by this grammar, at the tag parameter, wherever the request carried it
-//! (`crate::service`'s boundary seam states it from here).
+//! walk built to the member — is the one such a tag is answered with. The FLOOR is shared: `+`
+//! matches no empty value either, so an empty tag is refused by this grammar too, and WHICH of
+//! the two states it follows the CARRIER the model declares for the value — the tags this
+//! validation is handed as values (an entry of an identifier list, the tag a push applies) are
+//! stated from here, at the tag parameter, while the tag nested in the single `imageId`
+//! structure a request names one image by is taken apart by nothing ahead of the modelled walk
+//! and keeps that walk's clause at its own member path (`crate::service`'s boundary seam draws
+//! that line).
 //!
 //! WHAT each operation answers with is its own, because the model gives them different
 //! channels for it:
 //!
 //! * an operation whose output carries no per-entry failure list (`DescribeImages`,
-//!   `DescribeEntitledImages`, `SetImageStatus`, `PutImage`) can only refuse the request, so
+//!   `DescribeEntitledImages`, `PutImage`) can only refuse the request, so
 //!   it answers the `InvalidParameterException` every operation of this model declares, with
 //!   the clause this module words ([`tag_grammar_message`]);
 //! * `BatchDeleteImage` reports one failure per entry it could not act on, and the model
@@ -48,9 +52,9 @@ use crate::ops::types::ImageIdentifier;
 /// the set.
 pub const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
 
-/// The member an image tag is carried under, and so the member a refusal names wherever the
-/// tag arrived: `ImageIdentifier$imageTag` inside a list of identifiers or on a single
-/// identifier, and `PutImageRequest$imageTag` on a push.
+/// The member an image tag is carried under, and so the member a refusal of a tag THIS
+/// validation read names: `ImageIdentifier$imageTag` inside a list of identifiers and
+/// `PutImageRequest$imageTag` on a push.
 ///
 /// The parameter a caller fixes is the TAG, so this validation states this member however
 /// deeply the request nested the value.
@@ -60,9 +64,8 @@ pub const IMAGE_TAG_PARAMETER: &str = "imageTag";
 /// a letter, a digit or one of the three separators.
 ///
 /// An EMPTY tag is admitted by neither the expression (whose `+` requires a character) nor the
-/// model's `@length` floor, and the EXPRESSION is what the service states it by: a tag that
-/// holds no character at all satisfies no expression, so the clause a caller is told names this
-/// one.
+/// model's `@length` floor; which of the two a refusal states is the carrier's business (see
+/// this module's docs), so this predicate answers for the value alone.
 #[must_use]
 pub fn admits(tag: &str) -> bool {
     !tag.is_empty()

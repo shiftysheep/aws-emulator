@@ -330,7 +330,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a patch cannot store a method `PutMethod` would refuse. Checked on the copy,
         // with nothing written yet, so a refused list leaves the stored method untouched.
         super::put_method::validate_method(
-            &updated,
+            &mut updated,
             &api_authorizer_ids,
             &api_request_validator_ids,
         )

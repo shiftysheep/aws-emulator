@@ -11,10 +11,10 @@
 //! value of an attribute from a resource in the template", and which attributes a resource has
 //! is a property of its type's schema, so a read naming a write-only property can never
 //! resolve — and CloudFormation refuses it in its OWN sentence for that
-//! ([`super::write_only_attribute_reason`]: `Attribute '<name>' does not exist.`), which is not
-//! the sentence it words for a name the schema does not carry at all
-//! ([`super::unsupported_attribute_reason`]): the schema HAS this property, so what does not
-//! exist is the attribute.
+//! ([`super::write_only_attribute_reason`]: `Requested attribute <name> must be a readonly
+//! property in schema for <type>`), which is not the sentence it words for a name the schema does
+//! not carry at all ([`super::unsupported_attribute_reason`]): the schema HAS this property, so
+//! what it is not is readable.
 //!
 //! A write-only classification also reaches INSIDE a property: a schema states a pointer per
 //! write-only member, so a structure some of whose members travel one way only
@@ -65,16 +65,6 @@ pub struct WriteOnlyProperties {
 /// Source for each row: the resource type's `writeOnlyProperties` pointers, with the
 /// `/properties/` prefix of each dropped.
 pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
-    // `AWS::SSM::Parameter`: the three members a put of a parameter carries that no read of one
-    // reports back as a property of the resource — the sentence describing the parameter, the
-    // pattern a value has to match and the tier it is stored in. The type's `Type` and `Value`
-    // are NOT among them: they are the two properties of a parameter a read answers, which is
-    // why they stay the attributes the type publishes
-    // ([`super::published_attribute_names`]).
-    WriteOnlyProperties {
-        resource_type: super::SSM_PARAMETER,
-        write_only: &["AllowedPattern", "Description", "Tier"],
-    },
     // `AWS::SNS::Subscription`: the Region the topic a CROSS-REGION subscription extends lives
     // in. It is a member the `Subscribe` that creates the subscription is MADE AGAINST — "for
     // cross-region subscriptions, the region in which the topic resides" — and no read of a
@@ -117,6 +107,19 @@ pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
             "Code/ZipFile",
         ],
     },
+    // `AWS::StepFunctions::StateMachine`: the three forms a declaration states the WORKFLOW in
+    // that travel one way only — the definition written as a template document, the Amazon S3
+    // object a definition is fetched from, and the substitutions applied to either before the
+    // workflow is created. None of the three is answered by a read of the machine:
+    // `DescribeStateMachine` reports the definition as the TEXT the state machine holds, with
+    // every substitution already applied and no location it was fetched from, which is the
+    // type's own `DefinitionString` and is therefore not among them. The machine's `Arn` and
+    // `Name` are not among them either: those are the values Step Functions computes for it,
+    // which are the attributes the type publishes ([`super::published_attribute_names`]).
+    WriteOnlyProperties {
+        resource_type: super::STEP_FUNCTIONS_STATE_MACHINE,
+        write_only: &["Definition", "DefinitionS3Location", "DefinitionSubstitutions"],
+    },
     // `AWS::S3::Bucket`: the canned ACL the bucket is created with, the NAMESPACE its name is
     // allocated from, and the members of a LIFECYCLE RULE Amazon S3 answers under another name or
     // not at all. `GetBucketAcl` reports the GRANTS an ACL stands for rather than the canned name
@@ -142,6 +145,63 @@ pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
     },
 ];
 
+/// The types this emulator knows the properties of that their schema CARRIES and marks
+/// NEITHER read-only NOR write-only.
+///
+/// A second class of property no read of the resource answers, and CloudFormation reports a
+/// read of one DIFFERENTLY from a read of a write-only one
+/// ([`super::unreadable_attribute_reason`] against
+/// [`super::write_only_attribute_reason`]): where the schema's own `writeOnlyProperties` names
+/// the property, the refusal says it must be a read-only property of that type, and where the
+/// schema merely has it among its properties, the refusal says the ATTRIBUTE does not exist.
+///
+/// Source for each row: the resource type's schema carries the property among its `properties`
+/// and names it in neither `readOnlyProperties` nor `writeOnlyProperties`.
+pub const UNREADABLE_SCHEMA_PROPERTIES: &[WriteOnlyProperties] = &[
+    // `AWS::SSM::Parameter`: the three members a put of a parameter carries that no read of one
+    // reports back as a property of the resource — the sentence describing the parameter, the
+    // pattern a value has to match and the tier it is stored in. That type's schema declares no
+    // `writeOnlyProperties` at all, so each of the three is a property it merely HAS. The type's
+    // `Type` and `Value` are NOT among them: they are the two properties of a parameter a read
+    // answers, which is why they stay the attributes the type publishes
+    // ([`super::published_attribute_names`]).
+    WriteOnlyProperties {
+        resource_type: super::SSM_PARAMETER,
+        write_only: &["AllowedPattern", "Description", "Tier"],
+    },
+    // `AWS::EC2::Subnet`: the IPv6 CIDR blocks a declaration asks the subnet to be associated
+    // with. The property is one the type HAS — a subnet's IPv6 space is declared with it, and
+    // that type's schema declares no `writeOnlyProperties` either — and no read of a subnet
+    // answers it back under that name: `DescribeSubnets` reports the ASSOCIATIONS the subnet
+    // holds (`Subnet$Ipv6CidrBlockAssociationSet`, each an association id with its block and the
+    // state it is in) rather than the list of blocks the declaration stated. The subnet's own
+    // `SubnetId` is NOT among them: that is the identifier Amazon EC2 minted, which is the
+    // attribute the type publishes ([`super::published_attribute_names`]). A VPC is the
+    // contrast: that type publishes `Ipv6CidrBlocks` as a READ-ONLY attribute, whose value for
+    // an IPv4-only VPC is the empty list.
+    WriteOnlyProperties {
+        resource_type: super::EC2_SUBNET,
+        write_only: &["Ipv6CidrBlocks"],
+    },
+];
+
+/// The properties of `resource_type` its schema carries and marks NEITHER read-only NOR
+/// write-only ([`UNREADABLE_SCHEMA_PROPERTIES`]), and the empty set for a type with no row.
+pub fn unreadable_schema_properties(resource_type: &str) -> &'static [&'static str] {
+    UNREADABLE_SCHEMA_PROPERTIES
+        .iter()
+        .find(|row| row.resource_type == resource_type)
+        .map_or(&[], |row| row.write_only)
+}
+
+/// Whether `property` is one `resource_type`'s schema carries and marks neither read-only nor
+/// write-only — the class CloudFormation reports a read of in the sentence that says the
+/// ATTRIBUTE does not exist ([`super::unreadable_attribute_reason`]), rather than in the one
+/// that says the property must be a read-only one.
+pub fn is_unreadable_schema_property(resource_type: &str, property: &str) -> bool {
+    unreadable_schema_properties(resource_type).contains(&property)
+}
+
 /// The properties of `resource_type` its schema marks write-only
 /// ([`WRITE_ONLY_PROPERTIES`]), and the empty set for a type with no row.
 pub fn write_only_properties(resource_type: &str) -> &'static [&'static str] {
@@ -151,9 +211,11 @@ pub fn write_only_properties(resource_type: &str) -> &'static [&'static str] {
         .map_or(&[], |row| row.write_only)
 }
 
-/// Whether `property` is one `resource_type`'s schema marks write-only — the question an
-/// attribute READ asks: a write-only property is no attribute of the type, so a read naming
-/// one can never resolve.
+/// Whether `property` is one `resource_type`'s schema carries that NO read of the resource
+/// answers, in either class — the question an attribute READ asks: such a property is no
+/// attribute of the type, so a read naming one can never resolve, and which SENTENCE
+/// CloudFormation refuses it in is [`is_unreadable_schema_property`]'s question rather than
+/// this one.
 ///
 /// The question is about a PROPERTY of the type, so a row naming a nested member
 /// (`Code/S3Bucket`) answers it for no attribute: what such a row says is that the member
@@ -161,12 +223,14 @@ pub fn write_only_properties(resource_type: &str) -> &'static [&'static str] {
 /// this one — the property carrying it is still a property the type has.
 pub fn is_write_only_property(resource_type: &str, property: &str) -> bool {
     write_only_properties(resource_type).contains(&property)
+        || is_unreadable_schema_property(resource_type, property)
 }
 
 /// `properties` as a READ of the resource can report it: every member `resource_type`'s schema
-/// marks write-only taken out, at whatever depth the row names it
-/// ([`WRITE_ONLY_PROPERTIES`]) — and `properties` itself, untouched, for a type whose schema
-/// marks none.
+/// carries that no read answers taken out, at whatever depth the row names it
+/// ([`WRITE_ONLY_PROPERTIES`] and [`UNREADABLE_SCHEMA_PROPERTIES`], both classes alike, since
+/// which SENTENCE a read of one is refused in says nothing about a drift report) — and
+/// `properties` itself, untouched, for a type with no row in either.
 ///
 /// What a DRIFT report's two property documents are made of: a write-only member is one no read
 /// of the resource answers, so it is no part of the actual configuration and is not reported as
@@ -187,12 +251,13 @@ pub fn readable_properties<'a>(
     resource_type: &str,
     properties: &'a ::serde_json::Value,
 ) -> ::std::borrow::Cow<'a, ::serde_json::Value> {
-    let rows = write_only_properties(resource_type);
-    if rows.is_empty() {
+    let write_only = write_only_properties(resource_type);
+    let unreadable = unreadable_schema_properties(resource_type);
+    if write_only.is_empty() && unreadable.is_empty() {
         return ::std::borrow::Cow::Borrowed(properties);
     }
     let mut projected = properties.clone();
-    for pointer in rows {
+    for pointer in write_only.iter().chain(unreadable) {
         remove_at(&mut projected, pointer);
     }
     ::std::borrow::Cow::Owned(projected)
@@ -264,6 +329,107 @@ mod tests {
                     !published.contains(property),
                     "case {:?}: expected the write-only {property:?} to be no published \
                      attribute of the type, got {published:?}",
+                    row.resource_type
+                );
+            }
+        }
+    }
+
+    /// RULE: a property a type's schema CARRIES that no read of the resource answers is no
+    /// attribute of the type, and which SENTENCE CloudFormation refuses a read of one in is
+    /// decided by what the schema says about it: a property its `writeOnlyProperties` names must
+    /// be a read-only property of that type, while one the schema merely carries among its
+    /// properties has no such attribute.
+    ///
+    /// The rows span what the rule generalises over: each class, a type with rows in one class
+    /// and none in the other, a property of the same type that IS readable, and a type the
+    /// catalogues hold no row for at all.
+    #[test]
+    fn each_unreadable_class_is_refused_in_its_own_sentence() {
+        // (case, type, property, whether the schema marks it write-only, whether the schema
+        // merely carries it)
+        let rows: &[(&str, &str, &str, bool, bool)] = &[
+            (
+                "the value a secret is created from, which the schema marks write-only",
+                super::super::SECRETSMANAGER_SECRET,
+                "SecretString",
+                true,
+                false,
+            ),
+            (
+                "the sentence describing a parameter, which its schema merely carries",
+                super::super::SSM_PARAMETER,
+                "Description",
+                false,
+                true,
+            ),
+            (
+                "the IPv6 blocks a subnet's declaration states, which its schema merely carries",
+                super::super::EC2_SUBNET,
+                "Ipv6CidrBlocks",
+                false,
+                true,
+            ),
+            (
+                "the identifier a subnet publishes, which a read of one answers",
+                super::super::EC2_SUBNET,
+                "SubnetId",
+                false,
+                false,
+            ),
+            (
+                "a property of a type neither catalogue holds a row for",
+                super::super::SQS_QUEUE,
+                "Description",
+                false,
+                false,
+            ),
+        ];
+        for (case, resource_type, property, marks_write_only, merely_carries) in rows {
+            assert_eq!(
+                write_only_properties(resource_type).contains(property),
+                *marks_write_only,
+                "case {case:?}: expected the schema's own write-only set to \
+                 {} {property:?}, got {:?}",
+                if *marks_write_only { "carry" } else { "omit" },
+                write_only_properties(resource_type)
+            );
+            assert_eq!(
+                is_unreadable_schema_property(resource_type, property),
+                *merely_carries,
+                "case {case:?}: expected the merely-carried set to {} {property:?}, got {:?}",
+                if *merely_carries { "carry" } else { "omit" },
+                unreadable_schema_properties(resource_type)
+            );
+            // Either class is a property no read answers, which is what an attribute READ asks.
+            assert_eq!(
+                is_write_only_property(resource_type, property),
+                *marks_write_only || *merely_carries,
+                "case {case:?}: expected {property:?} to read as one no read of the resource \
+                 answers exactly when a catalogue carries it"
+            );
+        }
+    }
+
+    /// RULE: the two classes are DISJOINT — a property is in the schema's own write-only set or
+    /// is one the schema merely carries, never both, since the two decide different sentences
+    /// for the same read — and neither class is a published attribute of its type.
+    #[test]
+    fn a_property_the_schema_merely_carries_is_in_neither_other_catalogue() {
+        for row in UNREADABLE_SCHEMA_PROPERTIES {
+            let published = super::super::published_attribute_names(row.resource_type);
+            let write_only = write_only_properties(row.resource_type);
+            for property in row.write_only {
+                assert!(
+                    !published.contains(property),
+                    "case {:?}: expected the merely-carried {property:?} to be no published \
+                     attribute of the type, got {published:?}",
+                    row.resource_type
+                );
+                assert!(
+                    !write_only.contains(property),
+                    "case {:?}: expected {property:?} to be in one class only, got the \
+                     write-only set {write_only:?} too",
                     row.resource_type
                 );
             }
@@ -356,6 +522,36 @@ mod tests {
                 "the description of that same secret, which its read reports",
                 super::super::SECRETSMANAGER_SECRET,
                 "Description",
+                false,
+            ),
+            (
+                "the workflow a state machine declares as a template document",
+                super::super::STEP_FUNCTIONS_STATE_MACHINE,
+                "Definition",
+                true,
+            ),
+            (
+                "the object that workflow is fetched from instead",
+                super::super::STEP_FUNCTIONS_STATE_MACHINE,
+                "DefinitionS3Location",
+                true,
+            ),
+            (
+                "the substitutions applied to it before the machine is created",
+                super::super::STEP_FUNCTIONS_STATE_MACHINE,
+                "DefinitionSubstitutions",
+                true,
+            ),
+            (
+                "the definition TEXT a read of the state machine answers",
+                super::super::STEP_FUNCTIONS_STATE_MACHINE,
+                "DefinitionString",
+                false,
+            ),
+            (
+                "the ARN Step Functions minted for it, which that read answers too",
+                super::super::STEP_FUNCTIONS_STATE_MACHINE,
+                "Arn",
                 false,
             ),
         ];

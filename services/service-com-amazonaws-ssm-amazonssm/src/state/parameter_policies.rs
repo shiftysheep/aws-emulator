@@ -54,7 +54,10 @@
 //! what the event reports as its own `time` — a client that rotates on the warning reads the
 //! instant the policy warns about, never the instant of the write it was stored by. The two
 //! instants are therefore kept apart: [`DuePolicy::stated_at`] is the instant the action is
-//! of, [`DuePolicy::performed_at`] the instant this store carries it out at.
+//! of, [`DuePolicy::performed_at`] the instant this store carries it out at. What a READ
+//! reports for the policy follows the first of them ([`super::inline_policies`]): the
+//! compression above is this emulator's own, so a policy whose own instant is still ahead is
+//! reported as not yet enforced however soon its announcement went out.
 //!
 //! # How the event reaches EventBridge
 //!
@@ -234,7 +237,8 @@ pub struct DuePolicy {
     /// attributes state for an expiration, that timestamp less the lead the attributes state
     /// for an expiration notification, and the write plus the period they state for a
     /// no-change notification. Every part of it comes from the request, so this is the instant
-    /// the action is OF whenever the store gets round to performing it.
+    /// the action is OF whenever the store gets round to performing it — and what a read
+    /// reports the policy's status against ([`super::inline_policies`]).
     pub stated_at: SystemTime,
     /// The instant this store PERFORMS the action at: the instant stated for an expiration,
     /// and for a notification — whose action is the announcement alone — the earlier of that
@@ -1094,7 +1098,7 @@ mod tests {
         }
     }
 
-    /// One row of [`a_policy_reports_applied_only_once_its_action_has_been_performed`]: the
+    /// One row of [`a_policy_reports_applied_only_once_the_instant_it_states_is_reached`]: the
     /// case, the policy document, when the parameter was last written, the instant the read
     /// reports as of, and the `(PolicyType, PolicyStatus)` that read reports in document
     /// order.
@@ -1106,19 +1110,19 @@ mod tests {
         Vec<(&'static str, &'static str)>,
     );
 
-    /// RULE: the status a read reports for a stored policy says whether that policy's own
-    /// ACTION has been carried out by the instant of the read — pending while this store
-    /// still owes the action, applied once it has performed it ([`due_actions`] fixes both
-    /// instants) — so the status and the policy-action event the performance publishes are
-    /// one fact about one policy.
+    /// RULE: the status a read reports for a stored policy says whether the instant that
+    /// policy ITSELF states its action falls due at ([`DuePolicy::stated_at`]) has been
+    /// reached by the instant of the read — pending while that instant is still ahead,
+    /// applied once the read has reached it — never the instant this store compresses a
+    /// notification's announcement into ([`ANNOUNCE_WITHIN`]).
     ///
     /// The rows differ along what the rule generalises over: the policy types, the COUNT and
     /// the UNIT a span is stated in, the form the count is stated in, how many policies one
-    /// document carries, and where the read stands relative to the instant each policy's
-    /// action is performed at — inside the announcement span, at it, long past it, and past
-    /// the expiration's own instant.
+    /// document carries, and where the read stands relative to the instant each policy
+    /// states — inside the announcement span, at it, long past it while the stated instant is
+    /// still ahead, and past the stated instant itself.
     #[test]
-    fn a_policy_reports_applied_only_once_its_action_has_been_performed() {
+    fn a_policy_reports_applied_only_once_the_instant_it_states_is_reached() {
         let day = 24 * 60 * 60;
         let hour = 60 * 60;
         let pending = super::super::POLICY_STATUS_PENDING;
@@ -1136,7 +1140,7 @@ mod tests {
                 vec![("Expiration", pending), ("ExpirationNotification", pending)],
             ),
             (
-                "at the instant the announcement is made",
+                "at the instant the announcement is made, a day's lead still ahead",
                 format!(
                     r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
                         {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}}]"#,
@@ -1144,10 +1148,7 @@ mod tests {
                 ),
                 epoch(0),
                 epoch(0) + ANNOUNCE_WITHIN,
-                vec![
-                    ("Expiration", pending),
-                    ("ExpirationNotification", finished),
-                ],
+                vec![("Expiration", pending), ("ExpirationNotification", pending)],
             ),
             (
                 "an hour on, a day's lead before an expiration a hundred days out",
@@ -1158,10 +1159,7 @@ mod tests {
                 ),
                 epoch(0),
                 epoch(hour),
-                vec![
-                    ("Expiration", pending),
-                    ("ExpirationNotification", finished),
-                ],
+                vec![("Expiration", pending), ("ExpirationNotification", pending)],
             ),
             (
                 "a lead of six hours stated as a JSON number, read two days on",
@@ -1172,13 +1170,38 @@ mod tests {
                 ),
                 epoch(0),
                 epoch(2 * day),
+                vec![("Expiration", pending), ("ExpirationNotification", pending)],
+            ),
+            (
+                "the same lead of six hours, read once the hour it states has come",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":6,"Unit":"Hours"}}}}]"#,
+                    stated(10 * day)
+                ),
+                epoch(0),
+                epoch(10 * day - 5 * hour),
                 vec![
                     ("Expiration", pending),
                     ("ExpirationNotification", finished),
                 ],
             ),
             (
-                "two leads before one expiration, each announced",
+                "a lead whose own instant was already past at the write",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}}]"#,
+                    stated(100 * day + hour)
+                ),
+                epoch(100 * day),
+                epoch(100 * day) + Duration::from_secs(1),
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "two leads before one expiration, read between the instants they state",
                 format!(
                     r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
                         {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}},
@@ -1186,7 +1209,23 @@ mod tests {
                     stated(30 * day)
                 ),
                 epoch(0),
-                epoch(hour),
+                epoch(15 * day),
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", pending),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "two leads before one expiration, read once both instants have come",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"20","Unit":"Days"}}}}]"#,
+                    stated(30 * day)
+                ),
+                epoch(0),
+                epoch(29 * day + hour),
                 vec![
                     ("Expiration", pending),
                     ("ExpirationNotification", finished),

@@ -48,10 +48,12 @@ const SEEDED_USER: &str = "a1b2c3d4-0000-4000-8000-00000000000f";
 /// Record one further revision of the stored data product `product` of `domain`, numbered
 /// `number`, as though a call had recorded it at a known instant and under a known user.
 ///
-/// A FIXTURE seam, the way [`crate::harness::park_domain_unavailable`] is one:
-/// `CreateDataProductRevision` is still a scaffold, so no sequence of wire calls leaves a
-/// data product with a history more than one revision deep, and the rule under test is
-/// about a history of any depth. Nothing is asserted from the store — every case still
+/// A FIXTURE seam, the way [`crate::harness::park_domain_unavailable`] is one: this emulator
+/// attributes every revision a wire call records to the one user it authenticates the caller
+/// as, so no sequence of wire calls leaves a history whose revisions were recorded by another
+/// principal — which is what a listing reporting the CALLER instead of the recorded creator
+/// would otherwise pass. The wire call itself is exercised in
+/// [`crate::data_product_revisions`]. Nothing is asserted from the store — every case still
 /// makes its assertion on the HTTP answer alone.
 fn record_revision(
     engine: &Arc<engine::InMemoryEngine>,

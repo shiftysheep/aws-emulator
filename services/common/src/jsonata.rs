@@ -942,7 +942,11 @@ fn evaluation_failure(text: &str, why: &::jsonata_rs::Error, allowed_ms: usize) 
 /// quotes at all, and a number in the debug form of the double it is held as
 /// (`10.0`). The account is therefore NORMALISED here, in the one place that reads the
 /// engine's failures: the offset is dropped, every token is written in double quotes,
-/// and every number is written as the language writes one ([`language_number`]).
+/// and every number is written as the language writes one ([`language_number`]). A
+/// failure the engine words a NOTE of its own in front of the message is normalised the
+/// same way, by dropping that note ([`engine_note`]): the language states a failure as
+/// its code and the message of that code, so a note of the engine's about what its own
+/// walk saw is no part of the account a caller matches on.
 fn thrown_account(why: &::jsonata_rs::Error) -> String {
     // The account a replacement or a reading WORDED for itself, where the failure is one
     // the language carries under a code the engine's error type has no variant of: it is
@@ -980,11 +984,55 @@ fn thrown_account(why: &::jsonata_rs::Error) -> String {
             substituted(&format!("{kind}s"))
         );
     }
-    let rendered = language_numbers(&why.to_string().replace('`', "\""));
+    // The failures the engine renders with a NOTE OF ITS OWN written where it writes the
+    // offset for every other one: the note is the engine's account of what its own walk
+    // saw and no part of the message the language states for that code, so it is dropped
+    // before the rendering is read ([`engine_note`]).
+    let written = why.to_string();
+    let written = match engine_note(why).and_then(|note| without_note(&written, note)) {
+        Some(stated) => stated,
+        None => written,
+    };
+    let rendered = language_numbers(&written.replace('`', "\""));
     match coded(&rendered) {
         Some((code, message)) => format!("{code}: {message}"),
         None => rendered,
     }
+}
+
+/// What the engine wrote between the CODE of a failure and the LANGUAGE's own message for
+/// it, where what it wrote is a note of its own rather than the offset into the expression
+/// text it writes for every other failure.
+///
+/// The language states a failure as its code and the message that code carries, and
+/// nothing else: a code whose message is a template carries the values substituted into
+/// it, and a code whose message is a TEXT — the one handed to the deliberate failures of
+/// the language — carries that text. A note of the engine's about what its own walk saw
+/// is neither, so a reader matching the language's catalogue is told the message alone.
+///
+/// `None` for every failure the engine renders in its usual form, whose offset the reading
+/// of the rendering already drops ([`coded`]), and for one whose rest IS the message.
+fn engine_note(why: &::jsonata_rs::Error) -> Option<&str> {
+    match why {
+        // The two failures of a selection of exactly one value: each carries the engine's
+        // count of what its predicate matched, and the message of the code follows it.
+        ::jsonata_rs::Error::D3138Error(note) | ::jsonata_rs::Error::D3139Error(note) => {
+            Some(note)
+        }
+        _ => None,
+    }
+}
+
+/// `rendered` with `note` and the separator the engine wrote after it dropped, leaving the
+/// code and the language's own message in the form every other failure is rendered in.
+///
+/// `None` when the rendering does not carry the note where the engine writes one, so a
+/// rendering this reading does not recognise is carried as the engine wrote it rather than
+/// cut at a separator of the message's own.
+fn without_note(rendered: &str, note: &str) -> Option<String> {
+    let (code, rest) = rendered.split_once(ENGINE_SEPARATOR)?;
+    let message = rest.strip_prefix(note)?.strip_prefix(": ")?;
+    Some(format!("{code}{ENGINE_SEPARATOR}{message}"))
 }
 
 /// The error CODE and the MESSAGE of the engine's own rendering `rendered`, or `None` for
@@ -1984,6 +2032,106 @@ mod tests {
                 "case {case:?}: expected the account {expected:?}, got {account:?}"
             );
         }
+    }
+
+    /// RULE: a failure the engine renders with a note of its OWN between the code and the
+    /// language's message is accounted for as the code and that message alone — the note
+    /// is the engine's reading of its own walk, not a sentence the language states — while
+    /// a code whose rest IS the message keeps every word of it, the ones that read like a
+    /// note included.
+    ///
+    /// Rows vary along the count a selection of exactly one value matched (none over a
+    /// populated array, none over an empty one, two of many, every element), along the
+    /// element type the predicate selects over, and along who worded the message: the two
+    /// deliberate failures carry a caller's own text, which is kept whole even when it is
+    /// spelled exactly as a note.
+    #[test]
+    fn a_failure_the_engine_notes_its_own_walk_in_is_accounted_for_as_the_language_states_it()
+    {
+        /// What the catalogue states for a selection that matched nothing.
+        const NO_MATCH: &str = "D3139: The $single() function expected exactly 1 matching \
+                                result.  Instead it matched 0.";
+        /// What it states for one that matched more than once.
+        const MANY_MATCHES: &str = "D3138: The $single() function expected exactly 1 matching \
+                                    result.  Instead it matched more.";
+
+        // (case, the expression, the account the language states)
+        let rows: [(&str, &str, &str); 8] = [
+            (
+                "nothing matched over an array of objects",
+                "$single($.lines, function($l) { $l.sku = 'zz-0' })",
+                NO_MATCH,
+            ),
+            (
+                "nothing matched over an array of numbers",
+                "$single([1, 2, 3], function($n) { $n > 10 })",
+                NO_MATCH,
+            ),
+            (
+                "nothing matched over an empty array",
+                "$single([], function($n) { true })",
+                NO_MATCH,
+            ),
+            (
+                "two of several matched",
+                "$single($.lines, function($l) { $l.sku = 'ap-1' })",
+                MANY_MATCHES,
+            ),
+            (
+                "every element matched",
+                "$single([1, 2, 3], function($n) { $n > 0 })",
+                MANY_MATCHES,
+            ),
+            (
+                "two strings matched",
+                "$single(['a', 'b', 'a'], function($s) { $s = 'a' })",
+                MANY_MATCHES,
+            ),
+            (
+                "a deliberate failure keeps the text it was handed",
+                "$error('No values matched the predicate.: mine to word')",
+                "D3137: No values matched the predicate.: mine to word",
+            ),
+            (
+                "a failed assertion keeps the text it was handed",
+                "$assert(false, 'More than one value matched the predicate at index 1: mine')",
+                "D3141: More than one value matched the predicate at index 1: mine",
+            ),
+        ];
+
+        let input = json!({
+            "sku": "bo-7",
+            "lines": [
+                { "sku": "ap-1", "qty": 2 },
+                { "sku": "bo-7", "qty": 5 },
+                { "sku": "ap-1", "qty": 9 },
+            ],
+        });
+        for (case, text, expected) in rows {
+            let answered = over(text, &input);
+            let Some(Refused::Threw(account)) = answered.as_ref().err() else {
+                panic!("case {case:?}: expected a thrown refusal, got {answered:?}");
+            };
+            assert_eq!(
+                account, expected,
+                "case {case:?}: expected the account {expected:?}, got {account:?}"
+            );
+        }
+
+        // The one match the same selection DOES answer is the element itself, so what the
+        // rows above pin is the account of a failure and not a function that fails.
+        let answered = over(
+            "$single($.lines, function($l) { $l.sku = $.sku })",
+            &input,
+        );
+        let Ok(Some((value, _))) = answered.as_ref() else {
+            panic!("case \"exactly one matched\": expected the element, got {answered:?}");
+        };
+        assert_eq!(
+            *value,
+            json!({ "sku": "bo-7", "qty": 5 }),
+            "case \"exactly one matched\": expected the one matching element, got {value:?}"
+        );
     }
 
     /// The size of a value is charged the way its JSON text is written, so the text is

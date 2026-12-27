@@ -1159,18 +1159,21 @@ pub fn prefix_constraint_message(constraint: String) -> String {
     format!("The supplied prefix(es) do not satisfy the following constraint: {constraint}")
 }
 
-/// A destination that partitions its objects dynamically out of a buffer below the floor
-/// dynamic partitioning raises that buffering hint to: the member the request carried the
-/// hint at, and the quantity it has to reach (`crate::state::destination_rules`).
+/// A destination whose delivered object is assembled out of the whole buffer while that
+/// buffer is hinted below the floor the feature assembling it raises the hint to: the member
+/// the request carried the hint at, the quantity it has to reach, and the FEATURE that raises
+/// it (`crate::state::destination_rules`).
 ///
 /// The quantity carries its UNIT where the member's own name does not state it — a size is
 /// named in MiBs by `BufferingHints.SizeInMBs` itself, an interval's seconds are stated in
 /// the sentence — so one sentence words the whole family.
 ///
-/// The fixed text names the feature that raises the floor, so a caller is told which of the
-/// two members it has to change and what the combination needs of it.
-pub fn dynamic_partitioning_floor_message(member: &str, floor: &str) -> String {
-    format!("{member} must be at least {floor} when Dynamic Partitioning is enabled.")
+/// The fixed text names the feature that raises the floor, so a caller is told which member
+/// it has to change and what the combination needs of it. The feature is named as the
+/// configuration's own vocabulary names it, which is why it is a parameter rather than one
+/// spelling for every rule.
+pub fn buffering_floor_message(member: &str, floor: &str, feature: &str) -> String {
+    format!("{member} must be at least {floor} when {feature} is enabled.")
 }
 
 /// A destination that converts its records to Parquet or ORC while asking Firehose to

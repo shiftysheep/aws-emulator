@@ -28,7 +28,7 @@
 //!   (Debian-1GB-Ohio-1)" — is a member BESIDE `Operation$resourceName`, which
 //!   already names the resource the entry is keyed to. The entries the
 //!   object-storage plane writes detail the STORE that plane acted on, which it
-//!   holds under a handle of its own — published in the same opaque form, and
+//!   holds under a name of its own — published as that name, and
 //!   never a name or an identifier the caller already holds.
 //!
 //! The rows span what the rules generalise over: the KIND of resource that
@@ -54,7 +54,7 @@ use crate::instance_lifecycle::Emulator;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
 /// carries — and which a support code carries ahead of the resource it names,
-/// while an opaque store handle carries none.
+/// while the plane's own name for a store carries none.
 const ACCOUNT: &str = "000000000000";
 
 /// The Region every row is created in, and a zone of it for the rows that need
@@ -76,27 +76,27 @@ const BUNDLE: &str = "nano_3_0";
 /// The plan the published object-storage catalog carries.
 const BUCKET_BUNDLE: &str = "small_1_0";
 
-/// How many hexadecimal characters an opaque code carries, and the widths of the
-/// fields they are cut into — the form the handle a bucket's store is held under,
-/// which `Operation$operationDetails` reports, is published in.
-const CODE_FIELD_WIDTHS: [usize; 5] = [8, 4, 4, 4, 12];
+/// How many hexadecimal characters the object-storage plane's own name for a
+/// store carries after its type prefix — the form the handle a bucket's store is
+/// held under, which `Operation$operationDetails` reports, is published in: the
+/// type-prefixed form every backing resource is addressed by, and none of the
+/// forms a digest or a minted record id is written in.
+const STORE_HANDLE_HEX: usize = 17;
 
 /// How many decimal digits the account a support code names carries.
 const ACCOUNT_DIGITS: usize = 12;
 
-/// Whether `value` is an opaque code of this service's form: lowercase
-/// hexadecimal characters in fields of [`CODE_FIELD_WIDTHS`] joined by `-`, and
-/// nothing else — no account field, no type prefix, no separator a client could
-/// split a meaning out of.
-fn is_opaque_code(value: &str) -> bool {
-    let fields: Vec<&str> = value.split('-').collect();
-    fields.len() == CODE_FIELD_WIDTHS.len()
-        && fields
-            .iter()
-            .zip(CODE_FIELD_WIDTHS)
-            .all(|(field, width)| {
-                field.len() == width && field.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-            })
+/// Whether `value` is the plane's own name for a store: a store type, a `-` and
+/// [`STORE_HANDLE_HEX`] lowercase hexadecimal characters — no account field, no
+/// name a client chose, and none of the forms a digest or a minted record id is
+/// written in.
+fn is_store_handle(value: &str) -> bool {
+    value.split_once('-').is_some_and(|(prefix, hex)| {
+        !prefix.is_empty()
+            && prefix.chars().all(|c| c.is_ascii_lowercase())
+            && hex.len() == STORE_HANDLE_HEX
+            && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    })
 }
 
 /// Assert `code` is a support code of the published form — an account of
@@ -317,8 +317,8 @@ async fn every_published_support_code_addresses_the_resource_behind_the_record()
 }
 
 /// RULE: every entry the object-storage plane writes details the store it acted
-/// on, in the same opaque form, and never a resource name the entry — or its
-/// counterpart — already carries as `resourceName`.
+/// on, by the name that plane holds the store under, and never a resource name
+/// the entry — or its counterpart — already carries as `resourceName`.
 #[tokio::test]
 async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
     let emulator = Emulator::new();
@@ -383,9 +383,9 @@ async fn every_bucket_plane_entry_details_a_store_in_the_opaque_form() {
                 })
                 .to_string();
             assert!(
-                is_opaque_code(&detail),
-                "case {case}: expected the store the plane acted on, in the opaque form, got \
-                 {detail:?}"
+                is_store_handle(&detail),
+                "case {case}: expected the store the plane acted on, by the name that plane holds \
+                 it under, got {detail:?}"
             );
             for named in &names {
                 assert_ne!(

@@ -16,8 +16,8 @@
 //!   to, the certificate it names and the status it currently carries;
 //! * where the preparation of an association ENDS is what the service that holds the
 //!   certificate says about it: `ACTIVE` for a certificate it holds that has been issued,
-//!   is still valid, may be used to protect email and was issued by an authority other than
-//!   its own subject, and `FAILED` for one it does not hold at all or holds in a state that
+//!   is still valid and may be used to protect email — whoever signed it, its own subject
+//!   included — and `FAILED` for one it does not hold at all or holds in a state that
 //!   cannot sign;
 //! * a report of an association states the VALIDITY of the certificate it names, read from
 //!   the service that holds that certificate, and states NONE where SES prepared no
@@ -42,9 +42,9 @@
 //! spelling of it, an address in the domain, an address in a subdomain), what Certificate
 //! Manager holds for the ARN the request names (nothing, a certificate it issued for TLS,
 //! an imported certificate that may protect email, one that may not, one that asserts no
-//! key purpose at all, one whose validity has run out, one that is not issued yet, one no
-//! authority other than its own subject signed), the status an association is in, the
-//! number of stored associations and the page size.
+//! key purpose at all, one whose validity has run out, one that is not issued yet, one
+//! signed by a separate authority and one signed by its own subject), the status an
+//! association is in, the number of stored associations and the page size.
 //!
 //! Certificate Manager is mounted BESIDE this service on one engine, so every certificate
 //! a case names is one its holder really holds: the material is built by `rcgen` —
@@ -1915,10 +1915,10 @@ struct Preparation {
 /// The rows span what the rule generalises over: an ARN the holder has nothing under, a
 /// certificate it could not issue, one it has not issued yet, imported certificates whose
 /// Extended Key Usage extension does and does not permit email protection (including the
-/// `anyExtendedKeyUsage` purpose and the absence of the extension altogether), ones an
-/// authority issued and ones that issued themselves — which the preparation does weigh,
-/// since a recipient validates the signature by following the certificate up to the
-/// authority that issued it — and one whose validity has run out.
+/// `anyExtendedKeyUsage` purpose and the absence of the extension altogether), ones a
+/// separate authority signed and ones that signed themselves — which the preparation does
+/// NOT weigh, the operation naming a certificate the account holds and modelling nothing
+/// about its issuer — and one whose validity has run out.
 ///
 /// The key purposes are the ones the holder publishes as `ExtendedKeyUsageName`
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#ExtendedKeyUsageName")` lists
@@ -1969,11 +1969,19 @@ fn preparation_cases() -> Vec<Preparation> {
         Preparation {
             case: "a self-signed certificate asserting emailProtection",
             holding: Holding::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::EmailProtection]),
-            settles_into: "FAILED",
+            settles_into: "ACTIVE",
         },
         Preparation {
             case: "a self-signed certificate asserting anyExtendedKeyUsage",
             holding: Holding::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::Any]),
+            settles_into: "ACTIVE",
+        },
+        Preparation {
+            case: "a self-signed certificate asserting only the TLS purposes",
+            holding: Holding::SelfSigned(&[
+                rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            ]),
             settles_into: "FAILED",
         },
         Preparation {
@@ -1994,10 +2002,9 @@ fn preparation_cases() -> Vec<Preparation> {
 
 /// RULE: an association's status is what the service holding the certificate says about
 /// that certificate — `ACTIVE`, by way of the `PROVISIONING` the preparation runs in, for a
-/// certificate it holds that is still valid, that may be used to protect email and that an
-/// authority other than its own subject issued, and `FAILED` from the start for one it does
-/// not hold, has not issued, or holds in a state nothing can be signed with, which leaves no
-/// preparation to run.
+/// certificate it holds that is still valid and that may be used to protect email, and
+/// `FAILED` from the start for one it does not hold, has not issued, or holds in a state
+/// nothing can be signed with, which leaves no preparation to run.
 #[tokio::test]
 async fn the_preparation_of_an_association_ends_where_the_certificate_allows() {
     for Preparation {
@@ -2215,8 +2222,7 @@ async fn a_failed_association_is_still_a_record_the_account_holds() {
 struct Issuance {
     case: &'static str,
     /// Whether a certificate authority other than the certificate's own subject signed
-    /// it, which decides whether there is a signature a recipient can follow to an
-    /// authority.
+    /// it — the fact this rule says the preparation does NOT turn on.
     issued_by_an_authority: bool,
     purposes: &'static [rcgen::ExtendedKeyUsagePurpose],
     /// The modelled `IdentityCertificateStatus` the association is created in.
@@ -2225,10 +2231,15 @@ struct Issuance {
     settles_into: &'static str,
 }
 
-/// The rows differ along the one thing this rule says DECIDES the preparation — whether an
-/// authority other than the certificate's own subject signed it — crossed with the key
-/// purposes the certificate asserts, so every row is compared with a certificate identical
-/// in every other respect.
+/// The rows CROSS who signed the certificate — a separate authority, or its own subject —
+/// with the key purposes it asserts, so each pair of rows differs in nothing but the
+/// issuer: a certificate that may protect email reaches `ACTIVE` either way, and one that
+/// may not is created `FAILED` either way.
+///
+/// The key purposes are the ones the holder publishes as `ExtendedKeyUsageName`
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#ExtendedKeyUsageName")` lists
+/// `EMAIL_PROTECTION`, `TLS_WEB_SERVER_AUTHENTICATION`, `TLS_WEB_CLIENT_AUTHENTICATION`,
+/// `ANY` and `NONE` among them).
 const ISSUANCE_CASES: &[Issuance] = &[
     Issuance {
         case: "a certificate an authority issued, asserting emailProtection",
@@ -2241,15 +2252,22 @@ const ISSUANCE_CASES: &[Issuance] = &[
         case: "a certificate that signed itself, asserting emailProtection",
         issued_by_an_authority: false,
         purposes: &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
-        created_in: "FAILED",
-        settles_into: "FAILED",
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
+    },
+    Issuance {
+        case: "a certificate an authority issued, asserting anyExtendedKeyUsage",
+        issued_by_an_authority: true,
+        purposes: &[rcgen::ExtendedKeyUsagePurpose::Any],
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
     },
     Issuance {
         case: "a certificate that signed itself, asserting anyExtendedKeyUsage",
         issued_by_an_authority: false,
         purposes: &[rcgen::ExtendedKeyUsagePurpose::Any],
-        created_in: "FAILED",
-        settles_into: "FAILED",
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
     },
     Issuance {
         case: "a certificate an authority issued, asserting no key purpose at all",
@@ -2262,18 +2280,38 @@ const ISSUANCE_CASES: &[Issuance] = &[
         case: "a certificate that signed itself, asserting no key purpose at all",
         issued_by_an_authority: false,
         purposes: &[],
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
+    },
+    Issuance {
+        case: "a certificate an authority issued, asserting only the TLS purposes",
+        issued_by_an_authority: true,
+        purposes: &[
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ],
+        created_in: "FAILED",
+        settles_into: "FAILED",
+    },
+    Issuance {
+        case: "a certificate that signed itself, asserting only the TLS purposes",
+        issued_by_an_authority: false,
+        purposes: &[
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ],
         created_in: "FAILED",
         settles_into: "FAILED",
     },
 ];
 
-/// RULE: a recipient validates an S/MIME signature by following the signer's certificate up
-/// to the authority that issued it, so WHO signed that certificate is part of the
-/// preparation: an association naming a certificate that signed itself — one whose chain of
-/// trust ends in itself — has nothing to prepare and is created `FAILED`, while one naming
-/// a certificate an authority issued is created `PROVISIONING` and becomes `ACTIVE`.
+/// RULE: the preparation of an association reads only what the certificate the ARN names
+/// IS — held, issued, still valid, and permitted to protect email — and not which authority
+/// signed it, so a certificate whose issuer field names its own subject is created
+/// `PROVISIONING` and becomes `ACTIVE` exactly as one a separate authority signed, and the
+/// pair only ever differs where the key purposes differ.
 #[tokio::test]
-async fn the_preparation_of_an_association_weighs_who_issued_the_certificate() {
+async fn the_preparation_of_an_association_ignores_who_issued_the_certificate() {
     for Issuance {
         case,
         issued_by_an_authority,
@@ -2557,11 +2595,12 @@ enum Stage {
     CleanedUp,
 }
 
-/// The rows span what the rule generalises over: an association SES prepares a certificate
-/// for, and the ways there is none to prepare — a certificate the holder states a validity
-/// for but which cannot be signed with (one that signed itself, and one asserting only the
-/// TLS purposes), and an ARN the holder has nothing under. The first three rows are
-/// certificates the holder DOES state a validity for, so a row that states none proves the
+/// The rows span what the rule generalises over: associations SES prepares a certificate
+/// for — one a separate authority signed and one that signed itself, both of which it
+/// prepares — and the ways there is none to prepare: a certificate the holder states a
+/// validity for but which cannot be signed with (asserting only the TLS purposes, whoever
+/// signed it), and an ARN the holder has nothing under. Every row but the last is a
+/// certificate the holder DOES state a validity for, so a row that states none proves the
 /// member's absence is the rule rather than a validity nobody knows.
 fn stated_validity_cases() -> Vec<StatedValidity> {
     vec![
@@ -2573,11 +2612,19 @@ fn stated_validity_cases() -> Vec<StatedValidity> {
         StatedValidity {
             case: "a certificate that signed itself asserting emailProtection",
             held: HeldForValidity::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::EmailProtection]),
-            prepared: false,
+            prepared: true,
         },
         StatedValidity {
             case: "a certificate asserting only the TLS purposes",
             held: HeldForValidity::Imported(&[
+                rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            ]),
+            prepared: false,
+        },
+        StatedValidity {
+            case: "a certificate that signed itself asserting only the TLS purposes",
+            held: HeldForValidity::SelfSigned(&[
                 rcgen::ExtendedKeyUsagePurpose::ServerAuth,
                 rcgen::ExtendedKeyUsagePurpose::ClientAuth,
             ]),

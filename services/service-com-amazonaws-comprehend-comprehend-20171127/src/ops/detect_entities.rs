@@ -1116,6 +1116,53 @@ const UNIT_PATTERN: &str = "kilograms?|kilogrammes?|kg|grams?|grammes?|milligram
      degrees?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|\
      decades?|centuries?|century";
 
+/// A day of a month written in digits, as a regex: with or without the ordinal
+/// suffix English attaches to them (`6`, `6th`).
+const DIGIT_DAY_PATTERN: &str = r"\d{1,2}(?:st|nd|rd|th)?";
+
+/// The English ordinal words a day of a month is written with, as a regex
+/// alternation: the day part of a date expression spelled out in words rather than in
+/// digits.
+///
+/// Source: the ordinals of 1 to 31, the days a Gregorian month can name — so the
+/// compound branch is `twenty-<unit>` and `thirty-first` and nothing further, each
+/// written with the hyphen or the space English spells it with. Longer alternatives
+/// come first, for the reason [`MONTH_PATTERN`] gives.
+///
+/// An ordinal WORD reads as a day only where `of` or the determiner `the` links it to
+/// the month or weekday it names a day of: standing unlinked in running English it is
+/// an adverbial ordinal instead (`may first be reviewed`, `march second`), and three
+/// month names are ordinary English words too, so every rule below asks for that link
+/// while the digit forms, which no English sentence reads as an adverb, do not.
+const ORDINAL_DAY_WORD_PATTERN: &str = "twenty[ \\t\\-](?:first|second|third|fourth|fifth|sixth|\
+     seventh|eighth|ninth)|thirty[ \\t\\-]first|thirtieth|twentieth|thirteenth|fourteenth|\
+     fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|eleventh|twelfth|tenth|first|second|\
+     third|fourth|fifth|sixth|seventh|eighth|ninth";
+
+/// A day of a month as a date expression writes it, as a regex alternation: either in
+/// digits ([`DIGIT_DAY_PATTERN`]) or spelled out as an ordinal word
+/// ([`ORDINAL_DAY_WORD_PATTERN`]). The day part of a position where the link to the
+/// calendar word is already there, so either way of writing the day is read.
+fn day_of_month_pattern() -> String {
+    format!(r"{DIGIT_DAY_PATTERN}|{ORDINAL_DAY_WORD_PATTERN}")
+}
+
+/// The day part a month name carries BEHIND it, as a regex alternation: a day in
+/// digits, with or without the determiner (`August 6`, `August the 6th`), or an
+/// ordinal word the determiner links to the month (`August the sixth`).
+fn day_after_month_pattern() -> String {
+    format!(r"(?:the\s+)?{DIGIT_DAY_PATTERN}|the\s+(?:{ORDINAL_DAY_WORD_PATTERN})")
+}
+
+/// The day part standing in FRONT of a month name, with the link it carries to it, as
+/// a regex alternation: a day in digits, with or without the `of` (`6 August`, `the
+/// 6th of August`), or an ordinal word `of` links to the month (`the sixth of
+/// August`). The trailing separator is part of each alternative, so the month name
+/// follows it directly.
+fn day_before_month_pattern() -> String {
+    format!(r"{DIGIT_DAY_PATTERN}\s+(?:of\s+)?|(?:{ORDINAL_DAY_WORD_PATTERN})\s+of\s+")
+}
+
 /// English number words, as a regex alternation.
 const NUMBER_WORD_PATTERN: &str = "one|two|three|four|five|six|seven|eight|nine|ten|eleven|\
      twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|\
@@ -1248,6 +1295,11 @@ impl PatternRule {
 fn pattern_rules() -> &'static [PatternRule] {
     static RULES: OnceLock<Vec<PatternRule>> = OnceLock::new();
     RULES.get_or_init(|| {
+        // The day a date expression names, with the link it carries to the month: one
+        // day part per order, so the two rules below cannot drift on which ways of
+        // writing a day they read.
+        let day_after_month = day_after_month_pattern();
+        let day_before_month = day_before_month_pattern();
         vec![
             // Entities that do not fit any other category: the modelled `OTHER`.
             PatternRule::new(
@@ -1288,16 +1340,24 @@ fn pattern_rules() -> &'static [PatternRule] {
             // Dates: calendar forms first, then the looser ones.
             PatternRule::new(r"\b\d{4}-\d{2}-\d{2}\b", TYPE_DATE, 6),
             PatternRule::new(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b", TYPE_DATE, 6),
+            // A month name with the day it names, in either order: English writes the
+            // day in digits (`August 6`, `6 August`, `the 6th of August`) and as an
+            // ordinal word (`August the sixth`, `the sixth of August`) for the same
+            // calendar day. The determiner and the `of` that link the day to the month
+            // are part of the expression — they are what says the day belongs to that
+            // month — so they are inside the span; an ordinal WORD is read as the day
+            // only where one of them is there, for the reason
+            // [`ORDINAL_DAY_WORD_PATTERN`] gives.
             PatternRule::new(
                 &format!(
-                    r"(?i)\b(?:{MONTH_PATTERN})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b"
+                    r"(?i)\b(?:{MONTH_PATTERN})\.?\s+(?:{day_after_month})(?:,?\s+\d{{4}})?\b"
                 ),
                 TYPE_DATE,
                 6,
             ),
             PatternRule::new(
                 &format!(
-                    r"(?i)\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{MONTH_PATTERN})\.?(?:,?\s+\d{{4}})?\b"
+                    r"(?i)\b(?:the\s+)?(?:{day_before_month})(?:{MONTH_PATTERN})\.?(?:,?\s+\d{{4}})?\b"
                 ),
                 TYPE_DATE,
                 6,
@@ -1595,10 +1655,11 @@ fn continues_span(previous: &Token, gap: &str) -> bool {
 ///
 /// RULE: the span reported for an entity covers the complete mention, so a date
 /// expression written with the deictic modifier that says WHICH day it names
-/// (`next Friday`) or with the part of the day that narrows it (`Friday morning`)
-/// is reported whole, with `BeginOffset` at the modifier's first character — the
-/// offsets a client highlights or redacts the mention with have to cover all of it,
-/// and `Text` is the characters they delimit.
+/// (`next Friday`), with the day of the month that names which day of the calendar
+/// word it is (`Friday the thirteenth`) or with the part of the day that narrows it
+/// (`Friday morning`) is reported whole, with `BeginOffset` at the modifier's first
+/// character — the offsets a client highlights or redacts the mention with have to
+/// cover all of it, and `Text` is the characters they delimit.
 ///
 /// Both sides are extended over whitespace WITHIN a line only, since a line break
 /// ends a mention, and over words that are never entities of their own, so no
@@ -1606,6 +1667,8 @@ fn continues_span(previous: &Token, gap: &str) -> bool {
 fn complete_date_mention(text: &str, start: usize, end: usize) -> (usize, usize) {
     static PREFIX: OnceLock<Regex> = OnceLock::new();
     static SUFFIX: OnceLock<Regex> = OnceLock::new();
+    static NAMED_DAY: OnceLock<Regex> = OnceLock::new();
+    static CALENDAR_WORD: OnceLock<Regex> = OnceLock::new();
     // A run of modifiers, since English stacks them (`this coming Monday`), and all
     // of the run belongs to the one expression.
     let prefix = PREFIX.get_or_init(|| {
@@ -1615,6 +1678,23 @@ fn complete_date_mention(text: &str, start: usize, end: usize) -> (usize, usize)
     let suffix = SUFFIX.get_or_init(|| {
         Regex::new(&format!(r"(?i)^[ \t]+(?:{DAY_PART_PATTERN})\b"))
             .expect("a valid day part pattern")
+    });
+    // The day of the month a calendar word carries behind it, written in digits or as
+    // an ordinal word: `the` plus a day says which day of that weekday or month the
+    // expression names, so it is the rest of the one mention.
+    let named_day = NAMED_DAY.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)^[ \t]+the[ \t]+(?:{})\b",
+            day_of_month_pattern()
+        ))
+        .expect("a valid day of month pattern")
+    });
+    // Which spans a day can be read onto: only one already naming the weekday or the
+    // month the day belongs to, since `the` plus an ordinal standing behind anything
+    // else (`tomorrow the first step`) names no day.
+    let calendar_word = CALENDAR_WORD.get_or_init(|| {
+        Regex::new(&format!(r"(?i)\b(?:{WEEKDAY_PATTERN}|{MONTH_PATTERN})\.?$"))
+            .expect("a valid calendar word pattern")
     });
 
     // Each side is searched over a WINDOW of the document rather than over all of it
@@ -1639,24 +1719,58 @@ fn complete_date_mention(text: &str, start: usize, end: usize) -> (usize, usize)
         }
         None => start,
     };
-    let end = match suffix.find(&text[end..window_end(text, end, MENTION_COMPLETION_WINDOW_BYTES)]) {
-        Some(day_part) => {
-            let candidate = end + day_part.end();
-            // Likewise behind: a day part the window cut short (`mornings`) is not
-            // one, whatever the slice's end looks like to the pattern.
-            if text[candidate..]
-                .chars()
-                .next()
-                .is_some_and(char::is_alphanumeric)
-            {
-                end
-            } else {
-                candidate
-            }
-        }
-        None => end,
+    // The day of the month first, since it stands between the calendar word and any
+    // part of the day that narrows it (`Friday the thirteenth morning`).
+    let end = if ends_with_calendar_word(text, end, calendar_word) {
+        extend_mention_end(text, end, named_day)
+    } else {
+        end
     };
+    let end = extend_mention_end(text, end, suffix);
     (start, end)
+}
+
+/// Whether the span ending at `end` names the weekday or the month a day behind it
+/// would be a day OF — what [`complete_date_mention`] asks before reading one onto it.
+///
+/// Read over the same bounded window as the rest of the completion, and over a WHOLE
+/// word: the window may cut a longer word down to a calendar word (`...march` out of
+/// `aftermarch`), which the slice's own start reads as a word boundary, so the
+/// document's character in front of the match is what decides, exactly as it is on the
+/// modifier side.
+fn ends_with_calendar_word(text: &str, end: usize, calendar_word: &Regex) -> bool {
+    let floor = window_start(text, end, MENTION_COMPLETION_WINDOW_BYTES);
+    let Some(found) = calendar_word.find(&text[floor..end]) else {
+        return false;
+    };
+    !text[..floor + found.start()]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+}
+
+/// A date mention's end, extended over what `tail` matches directly behind it, or
+/// `end` itself when nothing does.
+///
+/// The lookahead is bounded by the same WINDOW the rest of the completion is, so it
+/// costs a constant per mention, and a match the window's own edge cut short
+/// (`mornings` read as `morning`) is not one: the document's character behind the
+/// candidate is what decides.
+fn extend_mention_end(text: &str, end: usize, tail: &Regex) -> usize {
+    let Some(found) = tail.find(&text[end..window_end(text, end, MENTION_COMPLETION_WINDOW_BYTES)])
+    else {
+        return end;
+    };
+    let candidate = end + found.end();
+    if text[candidate..]
+        .chars()
+        .next()
+        .is_some_and(char::is_alphanumeric)
+    {
+        end
+    } else {
+        candidate
+    }
 }
 
 /// Where a lookbehind of `width` bytes in front of `start` begins, on a character

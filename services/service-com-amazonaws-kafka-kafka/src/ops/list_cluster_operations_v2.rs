@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The operations are listed FROM a cluster, so an endpoint that holds no
         // cluster for this ARN has no history to serve — which is a missing
         // resource, not an empty page.
-        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn) else {
+        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn, now) else {
             return Err(
                 ListClusterOperationsV2ErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),

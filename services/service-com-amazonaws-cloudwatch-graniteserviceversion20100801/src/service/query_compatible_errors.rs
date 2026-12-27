@@ -45,11 +45,13 @@
 //! deserialize -> validate -> handle -> serialize sequence and every status, shape and
 //! message it answers with.
 //!
-//! What is deliberately LEFT ALONE: the HTTP status, the `message`, every other member and
+//! What is deliberately LEFT ALONE: the `message`, every other member and
 //! header, the whole success path, a header a layer below already reported the class in, and
 //! the emulator's own synthetic signals ([`NOT_A_SERVICE_CLASS`]) — the scaffold's 501 and
 //! the authorization layer's 403 belong to no class of this service's API, so they are
-//! answered exactly as the layer that built them wrote them.
+//! answered exactly as the layer that built them wrote them. The HTTP status is left alone too,
+//! save for the one class of failure the query vocabulary itself decides it for
+//! ([`FAULTS_WITH_NO_QUERY_CODE`]).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
@@ -219,6 +221,30 @@ pub(super) fn is_a_modelled_fault(named: &str) -> bool {
     MODELLED_FAULTS.binary_search(&named).is_ok()
 }
 
+/// The faults of this service's API the model declares NO `awsQueryError` code for
+/// (`smithy_query(query="shape",shape="ConflictException,KmsAccessDeniedException,KmsKeyDisabledException",model_path="services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/smithy-model/com-amazonaws-cloudwatch-graniteserviceversion20100801.json")`
+/// — every OTHER fault of the list above carries one).
+///
+/// A fault that carries the code is reported from the error value itself, under that code and
+/// at the response status the trait declares with it. These have no such code to read, and a
+/// client that asked for the query vocabulary is still owed the class and a status that
+/// vocabulary speaks: it is reported under the name the API declares the fault by — there is no
+/// other name for it — at the status that wire answers a fault of its side with
+/// ([`QUERY_SENDER_FAULT_STATUS`]).
+///
+/// Sorted, and read with a binary search, like the list above.
+const FAULTS_WITH_NO_QUERY_CODE: &[&str] = &[
+    "ConflictException",
+    "KmsAccessDeniedException",
+    "KmsKeyDisabledException",
+];
+
+/// Whether the model declares no `awsQueryError` code for the fault `named`
+/// ([`FAULTS_WITH_NO_QUERY_CODE`]).
+fn has_no_query_code(named: &str) -> bool {
+    FAULTS_WITH_NO_QUERY_CODE.binary_search(&named).is_ok()
+}
+
 /// The names that are NOT classes of this service's API, and so are stated under no package.
 ///
 /// Both are the emulator's own synthetic signals (`crate::scaffolded`): the scaffold's
@@ -258,6 +284,16 @@ pub(super) const FIRST_FAILURE_STATUS: u16 = 400;
 
 /// The lowest status whose fault is the service's own.
 pub(super) const FIRST_SERVER_FAULT_STATUS: u16 = 500;
+
+/// The status the query vocabulary answers a fault the CALLER caused with.
+///
+/// The query wire reports a sender fault as a 400 and names the class in the envelope rather
+/// than in the status, which is why every `awsQueryError` of this model that belongs to a
+/// client error but one declares that very response code; the ones that declare another (a
+/// not-found's 404, a concurrent modification's 429) are per-class overrides of it. A class the
+/// model declares no such code for ([`FAULTS_WITH_NO_QUERY_CODE`]) has no override, so a client
+/// speaking that vocabulary is answered at the status it states for the side the fault is on.
+const QUERY_SENDER_FAULT_STATUS: u16 = 400;
 
 /// The local shape name a discriminator value names: the part after the package, since a
 /// value may already arrive qualified.
@@ -366,6 +402,17 @@ pub(super) fn restated_body(resp: &mut RtResponse, body: Vec<u8>) {
     *resp.body_mut() = SdkBody::from(body);
 }
 
+/// `resp` answered under `status` instead of the one its renderer wrote.
+///
+/// A status outside the range HTTP states one in could not be built, in which case the answer
+/// keeps the status the renderer gave it: the class is still named in the body and in the
+/// header, so nothing of the refusal is lost.
+fn restated_status(resp: &mut RtResponse, status: u16) {
+    if let Ok(restated) = ::aws_smithy_runtime_api::http::StatusCode::try_from(status) {
+        *resp.status_mut() = restated;
+    }
+}
+
 /// `resp` as this `awsQueryCompatible` service answers it: the class named in full in the
 /// body, and its legacy query code reported in the header for a client that asked for one.
 ///
@@ -412,6 +459,23 @@ pub fn completing_the_envelope(req: &RtRequest, mut resp: RtResponse) -> RtRespo
             let _ = resp
                 .headers_mut()
                 .try_insert(QUERY_ERROR_HEADER, format!("{};{fault}", class.query_code));
+        }
+    } else if has_no_query_code(&named) && asked_for_the_query_error(req) {
+        // A fault of the API the model declares no legacy code for: the class is reported under
+        // the name the API declares it by, and a fault the caller caused is answered at the
+        // status the query vocabulary states for one.
+        if resp.status().as_u16() < FIRST_SERVER_FAULT_STATUS {
+            restated_status(&mut resp, QUERY_SENDER_FAULT_STATUS);
+        }
+        if resp.headers().get(QUERY_ERROR_HEADER).is_none() {
+            let fault = if resp.status().as_u16() >= FIRST_SERVER_FAULT_STATUS {
+                RECEIVER_FAULT
+            } else {
+                SENDER_FAULT
+            };
+            let _ = resp
+                .headers_mut()
+                .try_insert(QUERY_ERROR_HEADER, format!("{named};{fault}"));
         }
     }
     resp

@@ -11,13 +11,32 @@
 //! never pull, so a create carrying one is refused before a workflow or a version exists,
 //! rather than stored and left to surface when a run asks for the image.
 //!
-//! What makes a URI a private-registry one is the LABELS that name the registry — the owning
-//! account's 12-digit id, the two fixed `dkr.ecr` labels and the registry's Region — followed
-//! by a repository of that registry. The zone those labels are served in is deliberately left
-//! open: AWS publishes a registry under `amazonaws.com` (its own partition's suffix), while
-//! this emulator publishes the very same registry under a zone a client can actually reach,
-//! so a destination composed from a repository URI this emulator handed out is the same
-//! private-registry form as one composed from AWS's.
+//! What makes a URI a private-registry one is the REGISTRY it addresses, followed by a
+//! repository of that registry. A registry is addressed in either of the two ways a client
+//! can hold one:
+//!
+//! * by the LABELS that name it — the owning account's 12-digit id, the two fixed `dkr.ecr`
+//!   labels and the registry's Region — whatever zone those labels are served in, which is
+//!   left open deliberately: AWS publishes a registry under `amazonaws.com` (its own
+//!   partition's suffix) and this emulator serves the very same labels over a zone a client
+//!   can reach;
+//! * by an ADDRESS this emulator PUBLISHED one of its own private registries at
+//!   ([`emulator_registry_authorities`]). `Repository$repositoryUri` is "The URI for the
+//!   repository. You can use this URI for container image `push` and `pull` operations", and
+//!   what Amazon ECR publishes there is an address a container client of this emulator dials;
+//!   a caller doing the documented thing composes its destination on that very value, so a
+//!   destination carrying it addresses a repository of the account's own private registry
+//!   exactly as one carrying the labels does.
+//!
+//! A destination written on any registry that is NEITHER is refused, which is the one class
+//! the service refuses here.
+//!
+//! The other question a stored map answers is the converse one: whether a task asking for a
+//! particular image is served one at all ([`ContainerImageSources::maps`]). An image of the
+//! account's own private registry is pulled from there; any other is pulled only where the map
+//! maps it — by the image itself, or by the upstream registry it is written on — and an image
+//! neither covers is one the workflow reports a diagnostic about
+//! ([`super::workflow_ingest`]) rather than one it silently fails to pull.
 
 use ::std::sync::LazyLock;
 
@@ -57,18 +76,37 @@ static REPOSITORY_NAME: LazyLock<::regex::Regex> = LazyLock::new(|| {
         .expect("the modelled repository name form is a valid expression")
 });
 
+/// Every address this emulator PUBLISHES one of this account's own private Amazon ECR
+/// registries at, read out of the registry's own store on the shared engine.
+///
+/// Amazon ECR is what says which addresses those are: it publishes each repository of a
+/// registry at the address it serves that registry on (`Repository$repositoryUri`), and a
+/// caller composes a destination image on the value it was handed. Read through that
+/// service's own accessor, so this reading cannot drift from what was published; an engine
+/// carrying no registry store answers the empty list, which names no address at all.
+#[must_use]
+pub fn emulator_registry_authorities<Eng: Send + Sync + 'static>(engine: &Eng) -> Vec<String> {
+    ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::published_registry_authorities(engine)
+}
+
 /// Why the container registry map a request carries is unacceptable, or `None` when every
 /// mapping in it names a destination in a private Amazon ECR registry.
+///
+/// `registry_authorities` are the addresses this emulator publishes its own private registries
+/// at ([`emulator_registry_authorities`]), beside the registry hosts AWS's own layout names.
 ///
 /// The FIRST mapping whose destination is written on anything else is the one reported, with
 /// that mapping's own `sourceImage` and the destination it carried as the variable parts of
 /// the refusal.
 #[must_use]
-pub fn container_registry_map_rejection(map: Option<&ContainerRegistryMap>) -> Option<String> {
+pub fn container_registry_map_rejection(
+    map: Option<&ContainerRegistryMap>,
+    registry_authorities: &[String],
+) -> Option<String> {
     let mappings = map?.image_mappings.as_ref()?;
     mappings.iter().find_map(|mapping| {
         let destination = mapping.destination_image.as_deref()?;
-        (!is_private_ecr_image_uri(destination)).then(|| {
+        (!is_private_ecr_image_uri(destination, registry_authorities)).then(|| {
             format!(
                 "Invalid ECR URI format for destination image in {source} mapping: \
                  '{destination}'. Destination image must be in the format: \
@@ -79,15 +117,129 @@ pub fn container_registry_map_rejection(map: Option<&ContainerRegistryMap>) -> O
     })
 }
 
+/// Where the container images a workflow's tasks ask for are pulled from, as the request
+/// settled it: the container registry map it carried, and the addresses this emulator
+/// publishes this account's own private registries at
+/// ([`emulator_registry_authorities`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ContainerImageSources<'a> {
+    /// The map the create carried, or `None` for one that carried none.
+    pub map: Option<&'a ContainerRegistryMap>,
+    /// The addresses this emulator published this account's own private registries at.
+    pub registry_authorities: &'a [String],
+}
+
+impl ContainerImageSources<'_> {
+    /// Whether a task asking for `image` is served one: an image of the account's OWN private
+    /// registry, which is pulled from there and needs nothing mapped, or one the container
+    /// registry map maps.
+    ///
+    /// A map maps an image either way it states a mapping: by the image itself
+    /// (`ImageMapping$sourceImage`, "the URI of the source image in the upstream registry"),
+    /// or by the upstream REGISTRY the image is written on
+    /// (`RegistryMapping$upstreamRegistryUrl`, "The URI of the upstream registry"), narrowed
+    /// to the repositories under `upstreamRepositoryPrefix` where the mapping states one.
+    #[must_use]
+    pub fn maps(&self, image: &str) -> bool {
+        if is_private_ecr_image_uri(image, self.registry_authorities) {
+            return true;
+        }
+        let Some(map) = self.map else {
+            return false;
+        };
+        let mapped_by_image = map
+            .image_mappings
+            .iter()
+            .flatten()
+            .any(|mapping| mapping.source_image.as_deref() == Some(image));
+        if mapped_by_image {
+            return true;
+        }
+        let (registry, repository) = image_parts(image);
+        map.registry_mappings
+            .iter()
+            .flatten()
+            .any(|mapping| registry_mapping_covers(mapping, registry, repository))
+    }
+}
+
+/// Whether one upstream-registry mapping covers an image written on `registry` under
+/// `repository`.
+///
+/// The mapping is of a whole upstream registry, so it covers every repository of that registry
+/// unless it names an `upstreamRepositoryPrefix` — "The repository prefix of the corresponding
+/// repository in the upstream registry" — in which case it covers the repositories under that
+/// prefix. An image naming no registry at all is on none this mapping states.
+fn registry_mapping_covers(
+    mapping: &crate::ops::types::RegistryMapping,
+    registry: Option<&str>,
+    repository: &str,
+) -> bool {
+    let Some(registry) = registry else {
+        return false;
+    };
+    if !names_the_same_registry(&mapping.upstream_registry_url, registry) {
+        return false;
+    }
+    mapping
+        .upstream_repository_prefix
+        .as_deref()
+        .is_none_or(|prefix| repository.starts_with(prefix.trim_end_matches('/')))
+}
+
+/// Whether `upstream` — an upstream registry as a mapping writes it — names the registry
+/// `registry` an image is written on.
+///
+/// A registry URL may be written with the scheme a browser needs or with a trailing separator,
+/// neither of which is part of the host a client dials, and a host is compared without regard
+/// to case.
+fn names_the_same_registry(upstream: &str, registry: &str) -> bool {
+    let upstream = upstream
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    upstream.eq_ignore_ascii_case(registry)
+}
+
+/// How an image reference divides: the registry it is written on and the repository path under
+/// it, or no registry and the whole reference for one that names none.
+fn image_parts(image: &str) -> (Option<&str>, &str) {
+    match image.split_once('/') {
+        // A reference's first component addresses a registry only when it carries what a host
+        // carries — a dot or a port — or names the local one; otherwise it is the first
+        // component of the repository path, and the registry the reference is pulled from is
+        // left implicit.
+        Some((first, path))
+            if first.contains('.') || first.contains(':') || first == "localhost" =>
+        {
+            (Some(first), path)
+        }
+        _ => (None, image),
+    }
+}
+
 /// Whether `image` addresses an image in a PRIVATE Amazon ECR registry: a registry host whose
-/// labels name an account's registry in a Region, then a repository of that registry,
-/// optionally qualified by a tag, a digest, or both.
+/// labels name an account's registry in a Region, or an address this emulator publishes one of
+/// its own registries at (`registry_authorities`, [`emulator_registry_authorities`]), then a
+/// repository of that registry, optionally qualified by a tag, a digest, or both.
 #[must_use]
-pub fn is_private_ecr_image_uri(image: &str) -> bool {
+pub fn is_private_ecr_image_uri(image: &str, registry_authorities: &[String]) -> bool {
     let Some((authority, path)) = image.split_once('/') else {
         return false;
     };
-    names_a_private_registry(authority) && names_a_repository(path)
+    let addresses_a_registry = names_a_private_registry(authority)
+        || addresses_a_published_registry(authority, registry_authorities);
+    addresses_a_registry && names_a_repository(path)
+}
+
+/// Whether `authority` is one of the addresses this emulator published a private registry of
+/// this account at — compared as the value stands, because a published authority is DIALLED as
+/// it stands and a client composes its destination on exactly the value it was handed.
+fn addresses_a_published_registry(authority: &str, registry_authorities: &[String]) -> bool {
+    registry_authorities
+        .iter()
+        .any(|published| published == authority)
 }
 
 /// Whether `authority` names a private Amazon ECR registry: `<account-id>.dkr.ecr.<region>.`
@@ -171,6 +323,24 @@ mod tests {
         private: bool,
     }
 
+    /// The addresses this emulator published its own private registries at, for the rows
+    /// written on one: a bare `host:port` of a socket this emulator serves a registry on, as
+    /// Amazon ECR publishes a repository of that registry at (`Repository$repositoryUri`), and
+    /// the same registry's own AWS-shaped name over that socket.
+    const PUBLISHED: &[&str] = &[
+        "127.0.0.1:44201",
+        "[::1]:44201",
+        "000000000000.dkr.ecr.us-west-2.localhost:44201",
+    ];
+
+    /// [`PUBLISHED`] as the reading takes it.
+    fn published() -> Vec<String> {
+        PUBLISHED
+            .iter()
+            .map(|&address| address.to_string())
+            .collect()
+    }
+
     /// The table: the forms the private-registry URI admits, and the forms that are something
     /// else. The rule generalises over the registry a destination is written on and over the
     /// way the image is qualified, so the rows differ along both.
@@ -209,6 +379,31 @@ mod tests {
             case: "a registry served in a zone a client can reach",
             destination: "123456789012.dkr.ecr.us-west-2.localhost:9297/aligner:v1",
             private: true,
+        },
+        Row {
+            case: "a repository at an address this emulator published a registry at",
+            destination: "127.0.0.1:44201/genomics:task",
+            private: true,
+        },
+        Row {
+            case: "a repository at a published address written for another interface",
+            destination: "[::1]:44201/genomics@sha256:9b2a",
+            private: true,
+        },
+        Row {
+            case: "a published registry name carrying the socket's port",
+            destination: "000000000000.dkr.ecr.us-west-2.localhost:44201/genomics:task",
+            private: true,
+        },
+        Row {
+            case: "an address of this emulator no registry is published at",
+            destination: "127.0.0.1:9297/genomics:task",
+            private: false,
+        },
+        Row {
+            case: "a published address with no repository after it",
+            destination: "127.0.0.1:44201/",
+            private: false,
         },
         Row {
             case: "the public registry",
@@ -283,13 +478,32 @@ mod tests {
     ];
 
     #[test]
-    fn a_destination_is_private_only_when_its_labels_name_a_private_registry() {
+    fn a_destination_is_private_only_when_it_addresses_a_private_registry() {
         for row in ROWS {
-            let reading = is_private_ecr_image_uri(row.destination);
+            let reading = is_private_ecr_image_uri(row.destination, &published());
             assert_eq!(
                 reading, row.private,
                 "case {:?}: expected {} for {:?}, got {reading}",
                 row.case, row.private, row.destination
+            );
+        }
+    }
+
+    /// Nothing published: a destination written on an ADDRESS is then on no registry of this
+    /// emulator at all, while the ones AWS's own labels name read exactly as before.
+    #[test]
+    fn an_address_names_a_registry_only_while_one_is_published_there() {
+        for row in ROWS {
+            let authority = row
+                .destination
+                .split_once('/')
+                .map_or("", |(authority, _path)| authority);
+            let expected = row.private && names_a_private_registry(authority);
+            let reading = is_private_ecr_image_uri(row.destination, &[]);
+            assert_eq!(
+                reading, expected,
+                "case {:?}: expected {expected} for {:?} with nothing published, got {reading}",
+                row.case, row.destination
             );
         }
     }
@@ -304,7 +518,7 @@ mod tests {
                     destination_image: Some(row.destination.to_string()),
                 }]),
             };
-            let refusal = container_registry_map_rejection(Some(&map));
+            let refusal = container_registry_map_rejection(Some(&map), &published());
             assert_eq!(
                 refusal.is_none(),
                 row.private,
@@ -332,7 +546,7 @@ mod tests {
     #[test]
     fn a_map_with_nothing_to_check_is_accepted() {
         assert!(
-            container_registry_map_rejection(None).is_none(),
+            container_registry_map_rejection(None, &published()).is_none(),
             "case \"no map at all\": a request carrying no map has no mapping to refuse"
         );
         for (case, map) in [
@@ -361,7 +575,7 @@ mod tests {
                 },
             ),
         ] {
-            let refusal = container_registry_map_rejection(Some(&map));
+            let refusal = container_registry_map_rejection(Some(&map), &published());
             assert!(
                 refusal.is_none(),
                 "case {case:?}: there is no destination to refuse, got {refusal:?}"

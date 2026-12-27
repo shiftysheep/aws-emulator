@@ -17,8 +17,10 @@
 //! Only a cross-service suite can pin this: the records are written by the service that
 //! SERVES the calls (Amazon Cognito user pools, awsJson1_1) and read back through
 //! `cloudtrail:LookupEvents` (awsJson1_1) — two services over ONE engine, as
-//! `core/router/src/lib.rs` mounts them. `cognito_idp_management_events.rs` covers the three
-//! outcomes of a SIGNED administrative read; what this suite adds is the unsigned half of the
+//! `core/router/src/lib.rs` mounts them. The three outcomes of a SIGNED administrative read are
+//! covered by that service's own crate suite
+//! (`services/service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice/tests/all/management_event_recording.rs`);
+//! what this suite adds is the unsigned half of the
 //! same API, the Region its records are filed in, and the member-by-member content of a
 //! sign-in record.
 //!

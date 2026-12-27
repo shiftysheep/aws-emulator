@@ -22,17 +22,24 @@
 //!   `EnumValues`. A member whose shape none of those four values names — a list of
 //!   identifiers, say — carries no `Type` at all rather than one the model does not have for
 //!   it.
-//! * `Sensitive` marks the settings the model marks `@sensitive` (a password, a secret), and
-//!   is absent on the rest: the member is "a value that marks this endpoint setting as
-//!   sensitive" (`EndpointSetting$Sensitive`), so it is carried where the marking holds.
+//! * `Sensitive` is reported for EVERY setting — "a value that marks this endpoint setting as
+//!   sensitive" (`EndpointSetting$Sensitive`) is a flag a reader redacts by, so a setting it
+//!   does not hold for is reported as not sensitive rather than left unanswered. It holds for
+//!   the members the model marks `@sensitive` (a password, a secret) and for the settings
+//!   whose value is the customer's own connection identity ([`CONNECTION_IDENTITY_SETTINGS`]).
+//! * `ServerlessObject` is reported for every setting as well: which object of DMS Serverless
+//!   the setting may be configured on, out of the four this service names
+//!   ([`SERVERLESS_DATA_PROVIDER`], [`SERVERLESS_MIGRATION_PROJECT`],
+//!   [`SERVERLESS_REPLICATION_CONFIG`], [`SERVERLESS_NOT_SUPPORTED`]) — read from the model's
+//!   own serverless shapes wherever they state it ([`serverless_object`]).
 //! * `IntValueMin` and `IntValueMax` are the bounds the model publishes for an integer
 //!   setting (`@range`), which is what those members are "of an endpoint setting that is of
 //!   type int".
 //! * `Applicability` is "the relevance or validity of an endpoint setting for an engine name
-//!   and its endpoint type" (`EndpointSetting$Applicability`): the endpoint direction the
-//!   setting is valid in, which is the direction the setting's own documentation restricts it
-//!   to ([`EngineSettingsFamily::applicability`]) and otherwise the directions DMS runs that
-//!   engine in at all ([`super::ENDPOINT_ENGINES`]).
+//!   and its endpoint type" (`EndpointSetting$Applicability`): a RESTRICTION, so it is
+//!   reported only for a setting whose own documentation restricts it to one endpoint
+//!   direction ([`EngineSettingsFamily::applicability`]). A setting valid on every endpoint
+//!   its engine runs is restricted to nothing and carries no `Applicability` at all.
 //!
 //! `Units` and `DefaultValue` are reported for no setting: the model publishes a unit and a
 //! default for none of these members in any form this report can read, and a value invented
@@ -42,14 +49,15 @@ use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::{EnumTrait, RangeTrait};
 
 use crate::ops::types::{
-    DmsTransferSettings, DocDbSettings, DynamoDbSettings, ElasticsearchSettings, EndpointSetting,
-    GcpMySQLSettings, IBMDb2Settings, KafkaSettings, KinesisSettings, MicrosoftSQLServerSettings,
-    MongoDbSettings, MySQLSettings, NeptuneSettings, OracleSettings, PostgreSQLSettings,
-    RedisSettings, RedshiftSettings, S3Settings, SybaseSettings, TimestreamSettings,
+    DmsTransferSettings, DocDbDataProviderSettings, DocDbSettings, DynamoDbSettings,
+    ElasticsearchSettings, EndpointSetting, GcpMySQLSettings, IBMDb2Settings,
+    IbmDb2LuwDataProviderSettings, KafkaSettings, KinesisSettings,
+    MicrosoftSQLServerSettings, MicrosoftSqlServerDataProviderSettings, MongoDbDataProviderSettings,
+    MongoDbSettings, MySQLSettings, MySqlDataProviderSettings, NeptuneSettings,
+    OracleDataProviderSettings, OracleSettings, PostgreSQLSettings, PostgreSqlDataProviderSettings,
+    RedisSettings, RedshiftDataProviderSettings, RedshiftSettings, S3Settings,
+    SybaseAseDataProviderSettings, SybaseSettings, TimestreamSettings,
 };
-
-use super::endpoint_types::{ENDPOINT_TYPE_SOURCE, ENDPOINT_TYPE_TARGET};
-use super::engine_display_name;
 
 /// A setting whose value is text, as `EndpointSettingTypeValue` models it.
 pub const SETTING_TYPE_STRING: &str = "string";
@@ -70,8 +78,174 @@ pub const APPLICABILITY_SOURCE_ONLY: &str = "SOURCE_ONLY";
 /// A setting that is valid only on an endpoint DMS migrates data INTO.
 pub const APPLICABILITY_TARGET_ONLY: &str = "TARGET_ONLY";
 
-/// A setting that is valid on an endpoint of either direction.
+/// A setting whose own documentation places it on an endpoint of either direction, which is
+/// no restriction at all: such a setting is reported with no `Applicability`.
 pub const APPLICABILITY_BOTH: &str = "BOTH";
+
+/// A setting configured on the DMS Serverless DATA PROVIDER — the object that holds how DMS
+/// reaches the data store (`CreateDataProvider`, `DataProviderSettings`).
+pub const SERVERLESS_DATA_PROVIDER: &str = "DataProvider";
+
+/// A setting configured on the DMS Serverless MIGRATION PROJECT — the object that names, per
+/// data provider, the Secrets Manager secret the credentials are read from
+/// (`DataProviderDescriptorDefinition`).
+pub const SERVERLESS_MIGRATION_PROJECT: &str = "MigrationProject";
+
+/// A setting configured on the DMS Serverless REPLICATION CONFIGURATION — the object that
+/// holds how one replication moves the data (`CreateReplicationConfig`).
+pub const SERVERLESS_REPLICATION_CONFIG: &str = "ReplicationConfig";
+
+/// A setting DMS Serverless configures on no object of its own.
+pub const SERVERLESS_NOT_SUPPORTED: &str = "NotSupported";
+
+/// The settings whose value is the customer's OWN connection identity — the host the data
+/// store answers on, the database held on it, or the name it is logged in to with — which the
+/// report marks sensitive beside the members the model itself marks `@sensitive`.
+///
+/// A handle to an Amazon Web Services resource is not one of them: a stream, a bucket or a
+/// role ARN names a resource of the account the caller is already authorized in, and the
+/// report marks none of those sensitive.
+pub const CONNECTION_IDENTITY_SETTINGS: &[&str] = &[
+    // "The host name of the endpoint database" (`MySQLSettings$ServerName`), and the ASM
+    // server of an Oracle source beside it.
+    "ServerName",
+    "AsmServer",
+    // "broker locations in your Kafka cluster that host your Kafka instance"
+    // (`KafkaSettings$Broker`).
+    "Broker",
+    // "The endpoint for the OpenSearch cluster" (`ElasticsearchSettings$EndpointUri`).
+    "EndpointUri",
+    // "Database name for the endpoint" (`MySQLSettings$DatabaseName`).
+    "DatabaseName",
+    // "Endpoint connection user name" (`MySQLSettings$Username`) and the per-engine user
+    // names beside it: the ASM user of an Oracle source, the SASL user of a Kafka target and
+    // the Redis auth user.
+    "Username",
+    "AsmUser",
+    "SaslUsername",
+    "AuthUserName",
+];
+
+/// The settings that configure the CONNECTION to the data store rather than the migration of
+/// it — the store's own address, the transport security used to reach it, and how DMS
+/// authenticates to it.
+///
+/// A data provider is where the connection to the store is configured, so these are read off
+/// it exactly as the members of a modelled data provider settings shape are
+/// ([`EngineSettingsFamily::data_provider`]), which is what each entry mirrors: an address
+/// stands where `ServerName` and `Port` stand, and the certificate and protocol settings where
+/// `SslMode` and `CertificateArn` do.
+pub const CONNECTION_SETTINGS: &[&str] = &[
+    // "The host name of the endpoint database" and "Endpoint TCP port"
+    // (`MySQLSettings$ServerName`, `$Port`), which a modelled data provider declares as its
+    // own first two members.
+    "ServerName",
+    "Port",
+    // "The endpoint for the OpenSearch cluster" (`ElasticsearchSettings$EndpointUri`),
+    // "broker locations in your Kafka cluster that host your Kafka instance"
+    // (`KafkaSettings$Broker`) and "The topic to which you migrate the data"
+    // (`KafkaSettings$Topic`) — each the address the store is reached at, where `ServerName`
+    // and `Port` stand for a database.
+    "EndpointUri",
+    "Broker",
+    "Topic",
+    // "The Amazon Resource Name (ARN) for the Amazon Kinesis Data Streams endpoint"
+    // (`KinesisSettings$StreamArn`) — the address of the stream the data is written to.
+    "StreamArn",
+    // "The name of the Amazon S3 bucket where DMS can temporarily store migrated graph data"
+    // and the folder in it (`NeptuneSettings$S3BucketName`, `$S3BucketFolder`), and "The name
+    // of the S3 bucket" with its folder for an Amazon S3 store itself
+    // (`S3Settings$BucketName`, `$BucketFolder`).
+    "S3BucketName",
+    "S3BucketFolder",
+    "BucketName",
+    "BucketFolder",
+    // "If you want Identity and Access Management (IAM) authorization enabled for this
+    // endpoint" (`NeptuneSettings$IamAuthEnabled`) — how DMS authenticates to the store.
+    "IamAuthEnabled",
+    // "The Amazon Resource Name (ARN) used by the service access IAM role" — the role DMS
+    // reaches the store with, which every engine that needs one publishes.
+    "ServiceAccessRoleArn",
+    // The transport security of a connection to a Kafka or Redis target: the certificates,
+    // the private key, the protocol and the host verification, which stand where a modelled
+    // data provider's `SslMode` and `CertificateArn` stand.
+    "SslCaCertificateArn",
+    "SslClientCertificateArn",
+    "SslClientKeyArn",
+    "SslEndpointIdentificationAlgorithm",
+    "SslSecurityProtocol",
+    "SecurityProtocol",
+    "SaslMechanism",
+    "AuthType",
+];
+
+/// The settings that carry the CREDENTIALS an endpoint logs in to the data store with, in
+/// clear text.
+///
+/// Where the engine publishes the Secrets Manager pair ([`MIGRATION_PROJECT_SETTINGS`]), a
+/// serverless replication reads the credentials from that secret instead — "You can specify
+/// the values for this setting and SecretsManagerSecretId. Or you can specify clear-text
+/// values for UserName, Password, ServerName, and Port" — so the clear-text login is
+/// configured on no serverless object at all. Where the engine publishes no such secret, the
+/// login is part of the connection the data provider holds, exactly as the SSL material beside
+/// it is.
+pub const CREDENTIAL_SETTINGS: &[&str] = &[
+    "Username",
+    "Password",
+    "AsmUser",
+    "AsmPassword",
+    "AuthUserName",
+    "AuthPassword",
+    "SaslUsername",
+    "SaslPassword",
+    "SslClientKeyPassword",
+    "SecurityDbEncryption",
+];
+
+/// The setting that names which DATABASE of the store a connection is opened onto.
+///
+/// It is a data provider's wherever DMS Serverless has a data provider for the engine
+/// ([`EngineSettingsFamily::data_provider`]) — it is the object that holds it
+/// (`DocDbDataProviderSettings$DatabaseName`). A store DMS Serverless reaches without a data
+/// provider has no such object to carry it, so the database a replication writes into is read
+/// with the rest of that replication's own configuration.
+pub const DATA_STORE_DATABASE_SETTING: &str = "DatabaseName";
+
+/// The settings that name the Secrets Manager secret an endpoint's credentials are read from,
+/// which is what a migration project holds per data provider
+/// (`DataProviderDescriptorDefinition$SecretsManagerSecretId`,
+/// `$SecretsManagerAccessRoleArn`).
+pub const MIGRATION_PROJECT_SETTINGS: &[&str] =
+    &["SecretsManagerSecretId", "SecretsManagerAccessRoleArn"];
+
+/// The settings DMS Serverless configures on none of its objects, whichever engine publishes
+/// them.
+pub const SERVERLESS_UNSUPPORTED_SETTINGS: &[&str] = &[
+    // "The KMS key identifier that is used to encrypt the content on the replication
+    // instance" (`DocDbSettings$KmsKeyId`) and "Cleans and recreates table metadata
+    // information on the replication instance when a mismatch occurs"
+    // (`MySQLSettings$CleanSourceMetadataOnMismatch`): a serverless replication runs on no
+    // replication instance of the account's own, so a setting of one is configured nowhere.
+    "KmsKeyId",
+    "CleanSourceMetadataOnMismatch",
+    // "This attribute allows you to specify the authentication method as 'iam auth'"
+    // (`MySQLSettings$AuthenticationMethod`): a serverless replication authenticates with
+    // what its migration project names, so the endpoint's own choice is configured nowhere.
+    "AuthenticationMethod",
+    // "DMS only uses this setting if the target endpoint is a DocumentDB elastic cluster"
+    // (`DocDbSettings$ReplicateShardCollections`), "DMS retrieves the entire document from the
+    // DocumentDB source during migration" (`$UseUpdateLookUp`) and "OpenSearch and an
+    // Elasticsearch cluster only support the _doc documentation type in versions 7. x and
+    // later" (`ElasticsearchSettings$UseNewMappingType`): engine features serverless
+    // configures nowhere.
+    "ReplicateShardCollections",
+    "UseUpdateLookUp",
+    "UseNewMappingType",
+    // "Sets the client statement timeout (in seconds) for a MySQL source endpoint"
+    // (`MySQLSettings$ExecuteTimeout`): the timeout of the client DMS opens the connection
+    // with, which a serverless replication does not configure.
+    "ExecuteTimeout",
+];
 
 /// One family of engines and the settings structure they share.
 ///
@@ -85,12 +259,32 @@ pub struct EngineSettingsFamily {
     pub engines: &'static [&'static str],
     /// The settings structure whose members are the settings these engines publish.
     pub settings: &'static Schema,
-    /// The settings of this family whose own documentation restricts them to ONE endpoint
+    /// The settings structure of the DMS Serverless DATA PROVIDER for this data store, as
+    /// `DataProviderSettings` declares one, or `None` for a store that union names no data
+    /// provider for.
+    ///
+    /// A setting this shape declares a member of the same name is one DMS Serverless
+    /// configures on a data provider, which is what makes that reading the model's own rather
+    /// than a list written out here.
+    pub data_provider: Option<&'static Schema>,
+    /// The settings of this family DMS Serverless places on another object than the shared
+    /// reading of what the setting configures does, each paired with that object.
+    ///
+    /// A family publishes one only where the data store makes the setting mean something else
+    /// than its name does elsewhere, and the reason is written beside each entry.
+    pub serverless: &'static [(&'static str, &'static str)],
+    /// Whether DMS Serverless runs a replication for this data store at all.
+    ///
+    /// A store it runs none for has no object of its own to configure: every setting such an
+    /// engine publishes is reported as configured on none ([`SERVERLESS_NOT_SUPPORTED`]).
+    pub serverless_replication: bool,
+    /// The settings of this family whose own documentation places them on ONE endpoint
     /// direction, each paired with that direction.
     ///
-    /// A setting absent from this list is published for every direction DMS runs the engine
-    /// in: the list carries only what the model's own member documentation states, and the
-    /// quote grounding each entry is written beside it.
+    /// A setting absent from this list, and one paired with [`APPLICABILITY_BOTH`], is
+    /// restricted to no direction and is reported with no `Applicability`: the list carries
+    /// only what the model's own member documentation states, and the quote grounding each
+    /// entry is written beside it.
     pub applicability: &'static [(&'static str, &'static str)],
 }
 
@@ -104,11 +298,19 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["mysql", "mariadb", "aurora", "aurora-serverless"],
         settings: &MySQLSettings::SCHEMA,
+        // `MariaDbDataProviderSettings` declares the same members as the MySQL one, so one
+        // shape reads the whole family.
+        data_provider: Some(&MySqlDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "Specifies the time zone for the source MySQL database."
             ("ServerTimezone", APPLICABILITY_SOURCE_ONLY),
             // "Sets the client statement timeout (in seconds) for a MySQL source endpoint."
             ("ExecuteTimeout", APPLICABILITY_SOURCE_ONLY),
+            // "Specifies how often to check the binary log for new changes/events when the
+            // database is idle" — the binary log DMS reads is the SOURCE's.
+            ("EventsPollInterval", APPLICABILITY_SOURCE_ONLY),
             // "Specifies the maximum size (in KB) of any .csv file used to transfer data to a
             // MySQL-compatible database" — the data is transferred to the TARGET.
             ("MaxFileSize", APPLICABILITY_TARGET_ONLY),
@@ -122,9 +324,25 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["gcp-mysql"],
         settings: &GcpMySQLSettings::SCHEMA,
-        // Google Cloud SQL for MySQL is a source only, so every setting of it is already
-        // published for that one direction.
-        applicability: &[],
+        // A MySQL data provider is a MySQL-compatible server wherever it runs.
+        data_provider: Some(&MySqlDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
+        applicability: &[
+            // "Specifies how often to check the binary log for new changes/events when the
+            // database is idle" — the binary log DMS reads is the SOURCE's.
+            ("EventsPollInterval", APPLICABILITY_SOURCE_ONLY),
+            // "Specifies the time zone for the source MySQL database."
+            ("ServerTimezone", APPLICABILITY_SOURCE_ONLY),
+            // "Specifies the maximum size (in KB) of any .csv file used to transfer data to a
+            // MySQL-compatible database" — the data is transferred to the TARGET.
+            ("MaxFileSize", APPLICABILITY_TARGET_ONLY),
+            // "Improves performance when loading data into the MySQL-compatible target
+            // database."
+            ("ParallelLoadThreads", APPLICABILITY_TARGET_ONLY),
+            // "Specifies where to migrate source tables on the target".
+            ("TargetDbType", APPLICABILITY_TARGET_ONLY),
+        ],
     },
     EngineSettingsFamily {
         engines: &[
@@ -134,6 +352,9 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
             "babelfish",
         ],
         settings: &PostgreSQLSettings::SCHEMA,
+        data_provider: Some(&PostgreSqlDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "If this value is set to N, you don't have to create tables or triggers on the
             // source database."
@@ -166,6 +387,9 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["oracle"],
         settings: &OracleSettings::SCHEMA,
+        data_provider: Some(&OracleDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "in order to use the Binary Reader to capture change data for an Amazon RDS for
             // Oracle as the source", on each of the five attributes that reading takes.
@@ -204,6 +428,9 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["sqlserver", "azuredb", "azure-sql-managed-instance"],
         settings: &MicrosoftSQLServerSettings::SCHEMA,
+        data_provider: Some(&MicrosoftSqlServerDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "Use the TrimSpaceInChar source endpoint setting to right-trim data on CHAR and
             // NCHAR data types during migration."
@@ -217,6 +444,9 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["sybase"],
         settings: &SybaseSettings::SCHEMA,
+        data_provider: Some(&SybaseAseDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         // Every member of `SybaseSettings` is a connection parameter, which SAP ASE takes in
         // either direction; none of their docs names a direction.
         applicability: &[],
@@ -224,6 +454,11 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["db2", "db2-zos"],
         settings: &IBMDb2Settings::SCHEMA,
+        // `IbmDb2zOsDataProviderSettings` declares the same connection members as the LUW one
+        // beside the two Db2 LUW adds, so one shape reads both spellings.
+        data_provider: Some(&IbmDb2LuwDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "Enables ongoing replication (CDC) as a BOOLEAN value", and "For ongoing
             // replication (CDC), use CurrentLSN to specify a log sequence number (LSN) where
@@ -243,6 +478,16 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["mongodb"],
         settings: &MongoDbSettings::SCHEMA,
+        data_provider: Some(&MongoDbDataProviderSettings::SCHEMA),
+        serverless: &[
+            // The document-reading settings of a MongoDB source: DMS Serverless configures
+            // how it reads a MongoDB source's documents on none of its objects, unlike the
+            // DocumentDB source beside it, whose same-named settings a replication carries.
+            ("NestingLevel", SERVERLESS_NOT_SUPPORTED),
+            ("ExtractDocId", SERVERLESS_NOT_SUPPORTED),
+            ("DocsToInvestigate", SERVERLESS_NOT_SUPPORTED),
+        ],
+        serverless_replication: true,
         // MongoDB is a source only, so every setting of it is already published for that one
         // direction.
         applicability: &[],
@@ -250,6 +495,9 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["docdb", "documentdb"],
         settings: &DocDbSettings::SCHEMA,
+        data_provider: Some(&DocDbDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "DMS retrieves the entire document from the DocumentDB source during
             // migration."
@@ -264,6 +512,10 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["s3"],
         settings: &S3Settings::SCHEMA,
+        // `DataProviderSettings` names no data provider for Amazon S3.
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         applicability: &[
             // "Specifies how tables are defined in the S3 source files only."
             ("ExternalTableDefinition", APPLICABILITY_SOURCE_ONLY),
@@ -304,54 +556,89 @@ const ENGINE_ENDPOINT_SETTINGS: &[EngineSettingsFamily] = &[
     EngineSettingsFamily {
         engines: &["dynamodb"],
         settings: &DynamoDbSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         // Amazon DynamoDB is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["kinesis"],
         settings: &KinesisSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         // Amazon Kinesis is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["kafka"],
         settings: &KafkaSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         // Kafka is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["elasticsearch", "opensearch"],
         settings: &ElasticsearchSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         // The search services are targets only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["neptune"],
         settings: &NeptuneSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         // Amazon Neptune is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["redshift", "redshift-serverless"],
         settings: &RedshiftSettings::SCHEMA,
+        data_provider: Some(&RedshiftDataProviderSettings::SCHEMA),
+        serverless: &[],
+        serverless_replication: true,
         // Amazon Redshift is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["redis"],
         settings: &RedisSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        // DMS Serverless runs no replication to a Redis target, so every setting a Redis
+        // endpoint takes is configured on none of its objects.
+        serverless_replication: false,
         // Redis is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["timestream"],
         settings: &TimestreamSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[],
+        serverless_replication: true,
         // Amazon Timestream is a target only.
         applicability: &[],
     },
     EngineSettingsFamily {
         engines: &["dms-transfer"],
         settings: &DmsTransferSettings::SCHEMA,
+        data_provider: None,
+        serverless: &[
+            // "The name of the S3 bucket to use" of a DMS transfer endpoint, which moves a
+            // database's own files rather than opening a connection to a store: DMS
+            // Serverless runs no transfer, so the bucket is configured on none of its
+            // objects — unlike the bucket of an Amazon S3 endpoint, which IS the store.
+            ("BucketName", SERVERLESS_NOT_SUPPORTED),
+        ],
+        serverless_replication: true,
         // The transfer endpoint is a source only.
         applicability: &[],
     },
@@ -391,10 +678,14 @@ pub struct EndpointSettingRecord {
     pub setting_type: Option<&'static str>,
     /// The values the model constrains this setting to, for a setting of type `enum`.
     pub enum_values: Option<&'static [&'static str]>,
-    /// Whether the model marks this setting `@sensitive`.
+    /// Whether the value of this setting is one a reader redacts: a member the model marks
+    /// `@sensitive`, or one whose value is the customer's own connection identity.
     pub sensitive: bool,
-    /// The endpoint direction this setting is valid in.
-    pub applicability: &'static str,
+    /// Which object of DMS Serverless this setting may be configured on.
+    pub serverless_object: &'static str,
+    /// The ONE endpoint direction this setting's own documentation restricts it to, or `None`
+    /// for a setting restricted to no direction.
+    pub applicability: Option<&'static str>,
     /// The least value the model admits for an integer setting.
     pub int_value_min: Option<i32>,
     /// The greatest value the model admits for an integer setting.
@@ -411,11 +702,15 @@ impl EndpointSettingRecord {
             enum_values: self
                 .enum_values
                 .map(|values| values.iter().map(|value| (*value).to_string()).collect()),
-            // Carried where the marking holds and absent where it does not: the member marks
-            // a setting as sensitive rather than reporting a flag for every setting.
-            sensitive: self.sensitive.then_some(true),
+            // Reported for every setting, true or false: the member is the flag a reader
+            // redacts a value by, which an absent member answers for no setting.
+            sensitive: Some(self.sensitive),
             units: None,
-            applicability: Some(self.applicability.to_string()),
+            serverless_object: Some(self.serverless_object.to_string()),
+            // Carried only where the setting's own documentation restricts it to one
+            // direction: the member reports a restriction, and a setting valid on every
+            // endpoint its engine runs is restricted to none.
+            applicability: self.applicability.map(str::to_string),
             int_value_min: self.int_value_min,
             int_value_max: self.int_value_max,
             default_value: None,
@@ -434,69 +729,108 @@ pub fn endpoint_setting_catalog(engine_name: &str) -> Vec<EndpointSettingRecord>
     let Some(family) = family_of(engine_name) else {
         return Vec::new();
     };
-    let directions = engine_endpoint_directions(engine_name);
     family
         .settings
         .members()
         .iter()
-        .filter_map(|member| setting_of(member, family, directions))
+        .filter_map(|member| setting_of(member, family))
         .collect()
 }
 
-/// The directions DMS runs `engine_name` in at all, as the endpoint type catalog publishes
-/// them: an engine listed in one direction only is valid in that one, an engine listed in
-/// both is valid in both.
+/// Which object of DMS Serverless a setting of `family` may be configured on, out of the four
+/// values this report publishes.
 ///
-/// A second SPELLING of an engine is the same data store, which the type catalog publishes
-/// once ("documentdb is docdb's other spelling"), so a spelling is resolved through the
-/// expanded name both spellings share.
-fn engine_endpoint_directions(engine_name: &str) -> &'static str {
-    let display_name = engine_display_name(engine_name);
-    let mut source = false;
-    let mut target = false;
-    for entry in super::ENDPOINT_ENGINES {
-        if engine_display_name(entry.engine_name) != display_name {
-            continue;
-        }
-        match entry.endpoint_type {
-            ENDPOINT_TYPE_SOURCE => source = true,
-            ENDPOINT_TYPE_TARGET => target = true,
-            _ => {}
-        }
+/// The reading is the model's own wherever the model states it: the secret an endpoint's
+/// credentials are read from is what a migration project holds per data provider
+/// ([`MIGRATION_PROJECT_SETTINGS`]), and a setting the engine's own data provider settings
+/// shape declares, or the database it opens a connection onto
+/// ([`DATA_STORE_DATABASE_SETTING`]), is one a data provider holds
+/// ([`EngineSettingsFamily::data_provider`]). What the model does not state is read off what
+/// the setting CONFIGURES: the connection to the store ([`CONNECTION_SETTINGS`]) and the login
+/// an engine publishes no secret for ([`CREDENTIAL_SETTINGS`]) are a data provider's, a setting
+/// serverless offers on no object at all ([`SERVERLESS_UNSUPPORTED_SETTINGS`]) is on none, and
+/// everything else tunes how one replication moves the data, which is the replication
+/// configuration's. A family that places one of its settings elsewhere than this reading does
+/// says so itself ([`EngineSettingsFamily::serverless`]), and one DMS Serverless runs no
+/// replication for at all places every setting on none
+/// ([`EngineSettingsFamily::serverless_replication`]).
+fn serverless_object(name: &str, family: &'static EngineSettingsFamily) -> &'static str {
+    if !family.serverless_replication {
+        return SERVERLESS_NOT_SUPPORTED;
     }
-    match (source, target) {
-        (true, false) => APPLICABILITY_SOURCE_ONLY,
-        (false, true) => APPLICABILITY_TARGET_ONLY,
-        _ => APPLICABILITY_BOTH,
+    if let Some((_, object)) = family
+        .serverless
+        .iter()
+        .find(|(setting, _)| *setting == name)
+    {
+        return object;
     }
+    if MIGRATION_PROJECT_SETTINGS.contains(&name) {
+        return SERVERLESS_MIGRATION_PROJECT;
+    }
+    if CREDENTIAL_SETTINGS.contains(&name) {
+        // Read from the secret where the engine publishes one, and part of the connection
+        // where it publishes none.
+        return if publishes_a_secret(family) {
+            SERVERLESS_NOT_SUPPORTED
+        } else {
+            SERVERLESS_DATA_PROVIDER
+        };
+    }
+    if CONNECTION_SETTINGS.contains(&name) {
+        return SERVERLESS_DATA_PROVIDER;
+    }
+    let on_data_provider = family.data_provider.is_some_and(|settings| {
+        name == DATA_STORE_DATABASE_SETTING
+            || settings
+                .members()
+                .iter()
+                .any(|member| member.member_name() == Some(name))
+    });
+    if on_data_provider {
+        return SERVERLESS_DATA_PROVIDER;
+    }
+    if SERVERLESS_UNSUPPORTED_SETTINGS.contains(&name) {
+        return SERVERLESS_NOT_SUPPORTED;
+    }
+    SERVERLESS_REPLICATION_CONFIG
+}
+
+/// Whether this family publishes the Secrets Manager pair, which is what makes a serverless
+/// replication read the endpoint's credentials from a secret rather than from the endpoint.
+fn publishes_a_secret(family: &'static EngineSettingsFamily) -> bool {
+    family.settings.members().iter().any(|member| {
+        member
+            .member_name()
+            .is_some_and(|name| MIGRATION_PROJECT_SETTINGS.contains(&name))
+    })
 }
 
 /// One member of a settings structure, read as a setting of the engine, or `None` for a
 /// member carrying no name to publish it under.
-///
-/// `directions` is what the engine itself is run in, which a setting whose own documentation
-/// restricts it to one direction narrows.
 fn setting_of(
     member: &'static Schema,
     family: &'static EngineSettingsFamily,
-    directions: &'static str,
 ) -> Option<EndpointSettingRecord> {
     let name = member.member_name()?;
     let enum_values = enum_values_of(member);
     let (int_value_min, int_value_max) = integer_bounds_of(member);
+    let marked_sensitive = member
+        .traits()
+        .and_then(|traits| traits.get(&aws_smithy_schema::traits::SensitiveTrait::TRAIT_ID))
+        .is_some();
     Some(EndpointSettingRecord {
         name,
         setting_type: setting_type_of(member, enum_values.is_some()),
         enum_values,
-        sensitive: member
-            .traits()
-            .and_then(|traits| traits.get(&aws_smithy_schema::traits::SensitiveTrait::TRAIT_ID))
-            .is_some(),
+        sensitive: marked_sensitive || CONNECTION_IDENTITY_SETTINGS.contains(&name),
+        serverless_object: serverless_object(name, family),
         applicability: family
             .applicability
             .iter()
             .find(|(setting, _)| *setting == name)
-            .map_or(directions, |(_, applicability)| applicability),
+            .map(|(_, applicability)| *applicability)
+            .filter(|applicability| *applicability != APPLICABILITY_BOTH),
         int_value_min,
         int_value_max,
     })
@@ -645,34 +979,31 @@ mod tests {
         }
     }
 
-    /// Every reported applicability is a direction, and a setting the family restricts
-    /// carries the restricted direction while every other carries the engine's own.
+    /// `Applicability` is a RESTRICTION: it is reported exactly for a setting whose own
+    /// documentation places it on ONE endpoint direction, and for no other setting.
     #[test]
-    fn applicability_is_the_direction_the_setting_is_valid_in() {
+    fn applicability_is_reported_only_where_the_setting_is_restricted_to_one_direction() {
         for engine in super::super::ENDPOINT_ENGINES {
             let family = family_of(engine.engine_name).expect("the engine's settings family");
-            let directions = engine_endpoint_directions(engine.engine_name);
             for record in endpoint_setting_catalog(engine.engine_name) {
                 let restricted = family
                     .applicability
                     .iter()
                     .find(|(setting, _)| *setting == record.name)
-                    .map(|(_, applicability)| *applicability);
+                    .map(|(_, applicability)| *applicability)
+                    .filter(|applicability| *applicability != APPLICABILITY_BOTH);
                 assert_eq!(
-                    record.applicability,
-                    restricted.unwrap_or(directions),
-                    "case {:?}/{:?}: expected the direction the setting is valid in",
-                    engine.engine_name,
-                    record.name
+                    record.applicability, restricted,
+                    "case {:?}/{:?}: expected the restriction the setting's own documentation \
+                     states, got {:?}",
+                    engine.engine_name, record.name, record.applicability
                 );
                 assert!(
-                    [
-                        APPLICABILITY_SOURCE_ONLY,
-                        APPLICABILITY_TARGET_ONLY,
-                        APPLICABILITY_BOTH
-                    ]
-                    .contains(&record.applicability),
-                    "case {:?}/{:?}: expected an endpoint direction, got {:?}",
+                    record.applicability.is_none_or(|applicability| {
+                        [APPLICABILITY_SOURCE_ONLY, APPLICABILITY_TARGET_ONLY]
+                            .contains(&applicability)
+                    }),
+                    "case {:?}/{:?}: expected one endpoint direction, got {:?}",
                     engine.engine_name,
                     record.name,
                     record.applicability
@@ -703,27 +1034,71 @@ mod tests {
         }
     }
 
-    /// An engine DMS runs in one direction only publishes every setting for that direction,
-    /// unless the setting's own documentation restricts it.
+    /// A setting no documentation restricts to one direction carries no `Applicability` at
+    /// all, whichever directions DMS runs the engine in.
     #[test]
-    fn an_engine_of_one_direction_publishes_its_settings_for_that_direction() {
-        // One row per direction a one-way engine runs in, naming engines the issue did not
-        // cite.
-        let cases: &[(&str, &str)] = &[
-            ("dynamodb", APPLICABILITY_TARGET_ONLY),
-            ("kinesis", APPLICABILITY_TARGET_ONLY),
-            ("neptune", APPLICABILITY_TARGET_ONLY),
-            ("redshift", APPLICABILITY_TARGET_ONLY),
-            ("mongodb", APPLICABILITY_SOURCE_ONLY),
-            ("gcp-mysql", APPLICABILITY_SOURCE_ONLY),
-            ("dms-transfer", APPLICABILITY_SOURCE_ONLY),
-        ];
-        for (engine_name, expected) in cases {
+    fn an_unrestricted_setting_carries_no_applicability() {
+        // One row per engine whose published settings their own documentation restricts
+        // nowhere, spanning engines DMS runs as a target only, as a source only, and in both
+        // directions.
+        for engine_name in ["dynamodb", "kinesis", "neptune", "redshift", "mongodb", "sybase"] {
             for record in endpoint_setting_catalog(engine_name) {
                 assert_eq!(
-                    record.applicability, *expected,
-                    "case {engine_name:?}/{:?}: expected {expected:?}, got {:?}",
+                    record.applicability, None,
+                    "case {engine_name:?}/{:?}: expected no restriction, got {:?}",
                     record.name, record.applicability
+                );
+            }
+        }
+    }
+
+    /// Every setting reports which DMS Serverless object it is configured on, and that is one
+    /// of the four values the report publishes.
+    #[test]
+    fn every_setting_is_placed_on_one_serverless_object() {
+        for engine in super::super::ENDPOINT_ENGINES {
+            for record in endpoint_setting_catalog(engine.engine_name) {
+                assert!(
+                    [
+                        SERVERLESS_DATA_PROVIDER,
+                        SERVERLESS_MIGRATION_PROJECT,
+                        SERVERLESS_REPLICATION_CONFIG,
+                        SERVERLESS_NOT_SUPPORTED
+                    ]
+                    .contains(&record.serverless_object),
+                    "case {:?}/{:?}: expected a serverless object, got {:?}",
+                    engine.engine_name,
+                    record.name,
+                    record.serverless_object
+                );
+            }
+        }
+    }
+
+    /// A setting the engine's own data provider settings shape declares is placed on a data
+    /// provider, whatever its name: the placement is read off the model rather than off a
+    /// list of names.
+    #[test]
+    fn a_setting_the_engines_data_provider_declares_is_placed_on_one() {
+        for family in ENGINE_ENDPOINT_SETTINGS {
+            let Some(data_provider) = family.data_provider else {
+                continue;
+            };
+            let declared: Vec<&str> = data_provider
+                .members()
+                .iter()
+                .filter_map(|member| member.member_name())
+                .collect();
+            let engine_name = family.engines[0];
+            for record in endpoint_setting_catalog(engine_name) {
+                if !declared.contains(&record.name) {
+                    continue;
+                }
+                assert_eq!(
+                    record.serverless_object, SERVERLESS_DATA_PROVIDER,
+                    "case {engine_name:?}/{:?}: expected a setting the data provider declares \
+                     to be placed on it, got {:?}",
+                    record.name, record.serverless_object
                 );
             }
         }

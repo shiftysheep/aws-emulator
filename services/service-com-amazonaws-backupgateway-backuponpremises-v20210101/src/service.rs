@@ -166,6 +166,19 @@ pub(crate) fn element_member_path(list_member: &str, position: usize, member: &s
     ])
 }
 
+/// The validation path of the element at `position` of the list member `list_member` —
+/// the path a violation of the ELEMENT ITSELF is reported at, for a list whose elements
+/// are values rather than structures (a list of tag keys), where
+/// [`element_member_path`] names a member inside the element.
+///
+/// `position` counts from 1, as a validation path counts a list's elements.
+pub(crate) fn element_path(list_member: &str, position: usize) -> String {
+    validation_path::join(&[
+        validation_path::member(list_member),
+        validation_path::element(position),
+    ])
+}
+
 /// This service's whole `ValidationException$Message` for ONE constraint a HANDLER refused
 /// itself: a rule the model states in prose, which no trait expresses and the boundary
 /// validator therefore never saw.

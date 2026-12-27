@@ -225,7 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // corresponding launch parameters inherited from the source version"
         // (`SourceVersion`), and a field carrying no text carries no value to overwrite one
         // with, so the source's parameter stands. A version that inherits nothing keeps the
-        // data the request carried, as sent.
+        // data the request carried, as sent — a value outside a modelled value set included,
+        // which the LAUNCH is what refuses
+        // ([`crate::service::launch_template_instance_types`]).
         let specified = specified_launch_template_data(&input.launch_template_data);
 
         // WHETHER THIS SERVICE CAN READ THE IMAGE THIS VERSION NAMES, screened before anything is

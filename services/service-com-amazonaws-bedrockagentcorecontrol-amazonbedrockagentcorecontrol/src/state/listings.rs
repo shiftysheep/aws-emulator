@@ -44,15 +44,23 @@ impl CodeInterpreterRecord {
     /// `CodeInterpreterSummary` declares, every one of them off the same record
     /// [`CodeInterpreterRecord::get_output`] renders, so the listing and the read
     /// report one interpreter alike.
+    ///
+    /// The sandbox the SERVICE provides is reported as a CATALOG entry rather
+    /// than as a resource of the account: it carries the name and description the
+    /// service publishes for it and no lifecycle instant at all, because nothing
+    /// created it and nothing updates it, so there is no `createdAt` or
+    /// `lastUpdatedAt` to report. An interpreter this account created carries
+    /// both, off the record its create wrote.
     pub fn summary(&self) -> CodeInterpreterSummary {
+        let lifecycle = !self.is_service_provided();
         CodeInterpreterSummary {
             code_interpreter_id: self.code_interpreter_id.clone(),
             code_interpreter_arn: self.code_interpreter_arn.clone(),
             name: Some(self.name.clone()),
             description: self.description.clone(),
             status: self.status.clone(),
-            created_at: timestamp(self.created_at),
-            last_updated_at: Some(timestamp(self.updated_at)),
+            created_at: lifecycle.then(|| timestamp(self.created_at)),
+            last_updated_at: lifecycle.then(|| timestamp(self.updated_at)),
         }
     }
 }

@@ -544,6 +544,10 @@ pub struct ShellSession {
     /// ([`ShellSession::allowing_time`]) — `None` for a caller that allows it whatever time
     /// its own words state.
     allowed_time: Option<::std::time::Duration>,
+    /// The most bytes this session may HOLD for its caller at once, over its captures and the
+    /// two streams it keeps together ([`ShellSession::holding_at_most`]) — `None` for a caller
+    /// that keeps whatever [`OutputLimits`] and [`Bounds`] alone admit.
+    stream_allowance: Option<usize>,
     /// The FUNCTIONS the program itself defined, by the name each is called by: "the function
     /// shall be defined within the current shell execution environment", so a definition this
     /// program performed is a command every later command of it can name
@@ -707,10 +711,16 @@ impl ProgramFiles for SessionFiles<'_> {
 /// makes a long listing a form these sessions do not perform.
 impl ShellFiles for SessionFiles<'_> {
     fn read(&self, path: &str) -> Result<String, FileRefusal> {
+        if let Some(refusal) = self.session.name_refusal(path) {
+            return Err(refusal);
+        }
         self.session.read_path(path).ok_or(FileRefusal::NotFound)
     }
 
     fn write(&mut self, path: &str, text: &str, append: bool) -> Result<(), FileRefusal> {
+        if let Some(refusal) = self.session.name_refusal(path) {
+            return Err(refusal);
+        }
         if self.session.write_path(path, text, append) {
             Ok(())
         } else if self.session.tree_is_read_only(path) {
@@ -721,6 +731,9 @@ impl ShellFiles for SessionFiles<'_> {
     }
 
     fn make_directories(&mut self, path: &str) -> Result<(), FileRefusal> {
+        if let Some(refusal) = self.session.name_refusal(path) {
+            return Err(refusal);
+        }
         if self.session.tree_make_directories(path) {
             Ok(())
         } else if self.session.tree_is_read_only(path) {
@@ -731,6 +744,9 @@ impl ShellFiles for SessionFiles<'_> {
     }
 
     fn remove_file(&mut self, path: &str) -> Result<(), FileRefusal> {
+        if let Some(refusal) = self.session.name_refusal(path) {
+            return Err(refusal);
+        }
         if self.session.tree_holds_directory(path) {
             return Err(FileRefusal::IsADirectory);
         }
@@ -836,6 +852,7 @@ impl ShellSession {
             unresolved_program: None,
             memory_limit: None,
             memory_killed: false,
+            stream_allowance: None,
             ended_for_time: false,
             allowed_time: None,
             functions: BTreeMap::new(),
@@ -1215,6 +1232,29 @@ impl ShellSession {
     #[must_use]
     pub fn allowing_time(mut self, allowed: ::std::time::Duration) -> Self {
         self.allowed_time = Some(allowed);
+        self
+    }
+
+    /// Hold at most `bytes` for the caller at once, over everything one run of this session
+    /// holds for it: the whole capture stack (a pipeline's stages and the command
+    /// substitutions nested inside one another) and both kept streams, together.
+    ///
+    /// ONE allowance over every one of those places rather than a ceiling on each, because a
+    /// caller's own line chooses how many of them are live: with a ceiling per capture, a line
+    /// that nests them multiplies it, so what the process can be made to hold would follow
+    /// from the line and not from any stated figure. It also bounds a COUNTED read of a
+    /// character device ([`Self::read_path_bytes_up_to`]), which is a read whose size the
+    /// line states.
+    ///
+    /// [`OutputLimits`] still states how many lines are kept and how long one of them may be,
+    /// which bounds a stream of LINES; a caller whose programs may write one very long line (a
+    /// block of bytes with no terminator in it) states that ceiling high, and this is then what
+    /// bounds the run as a whole. Past it a line is truncated on a character boundary, no
+    /// further line is kept, and a write into a capture is the same refusal a write past that
+    /// capture's own ceiling is.
+    #[must_use]
+    pub fn holding_at_most(mut self, bytes: usize) -> Self {
+        self.stream_allowance = Some(bytes);
         self
     }
 

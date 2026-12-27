@@ -147,7 +147,11 @@
 //!   Controller for zonal shift — written by the service that OWNS the resource, because
 //!   ARC models no operation that registers one, and read by ARC, which reports a managed
 //!   resource, its zones and the shifts in progress for it and cannot see the store that
-//!   resource lives in.
+//!   resource lives in;
+//! * [`arc_zonal_shifts`], the other direction of that same hand-off: which Availability
+//!   Zones traffic is shifted away from for a resource — recorded by ARC, which holds the
+//!   zonal shifts, and read by the service that OWNS the resource, the only one that can
+//!   stop routing traffic to a zone and one that cannot see ARC's store.
 //!
 //! # Why a shared rule
 //!
@@ -373,6 +377,10 @@ pub mod anonymous_route_claim;
 /// no operation that registers one — and read by ARC, which reports a managed resource it
 /// cannot otherwise see.
 pub mod arc_managed_resources;
+/// Which Availability Zones traffic is currently shifted away from for a resource, recorded by
+/// Amazon Application Recovery Controller — which holds the zonal shifts — and read by the
+/// service that OWNS the resource, the only one that can stop routing traffic to a zone.
+pub mod arc_zonal_shifts;
 pub mod arn;
 /// The ONE reading of whether an Apache Avro object CONTAINER a caller supplied can be read
 /// under a bound — its blocks stored as they stand and its entries naming no collection — for
@@ -2034,16 +2042,21 @@ fn first_path_segment(path: &str) -> Option<&str> {
 /// A URI with no authority is already a path and is returned as it is. A URI whose
 /// authority is followed by nothing has the root path, which is what a request to the
 /// authority addresses.
+///
+/// A URI states an authority only when it OPENS with a scheme — the rule this crate states
+/// once, for the plane that resolves its resource from the host a request was sent to
+/// ([`data_plane_addressing::absolute_form_authority`]), and which this reader asks rather
+/// than restates. So in the origin form a wire carries, `://` inside a query value or a path
+/// segment is data, not a delimiter, and the path this returns is the one the parsed URI's own
+/// `path()` reports — which is what `Service::can_handle` is handed, so a claim and a refusal
+/// read one path.
 pub fn uri_path(uri: &str) -> &str {
-    let after_authority = match uri.find("://") {
+    let after_authority = match data_plane_addressing::absolute_form_authority_and_rest(uri) {
         None => uri,
-        Some(scheme_end) => {
-            let authority = &uri[scheme_end + 3..];
-            match authority.find('/') {
-                Some(path_start) => &authority[path_start..],
-                None => "/",
-            }
-        }
+        // What follows a stated authority is this target's path when it opens one; a target
+        // that follows it with a query, a fragment or nothing addresses the root path.
+        Some((_authority, after_authority)) if after_authority.starts_with('/') => after_authority,
+        Some(_) => "/",
     };
     after_authority
         .split(['?', '#'])
@@ -2265,15 +2278,10 @@ pub fn percent_decode_path_label(label: &str) -> String {
 /// function; they are left in place because this change does not own those services'
 /// issues and each one's routing is judged by its own suite. Nothing new should inline
 /// the split again — call this.
+/// Nothing about the split is written out twice: it is [`uri_path`]'s, so the two readers
+/// cannot come to disagree about which `://` delimits an authority.
 pub fn request_path(uri: &str) -> &str {
-    let path = uri.split('?').next().unwrap_or_default();
-    match path.find("://") {
-        Some(scheme_end) => match path[scheme_end + 3..].find('/') {
-            Some(authority_end) => &path[scheme_end + 3 + authority_end..],
-            None => "/",
-        },
-        None => path,
-    }
+    uri_path(uri)
 }
 
 /// The QUERY string of a request URI — everything after the first `?` — or `None` for a URI
@@ -2811,6 +2819,131 @@ mod tests {
                 actual, expected,
                 "case {case:?}: the path of {uri:?} expected {expected:?}, got {actual:?}"
             );
+        }
+    }
+
+    /// RULE: a `://` delimits an authority only when the whole text before it is a URI
+    /// scheme at the START of the target; anywhere later it is data, so the path of an
+    /// origin-form target is its own path whatever its query, fragment or segments carry.
+    ///
+    /// The rows vary where the `://` sits (a query value, several of them, a fragment, a
+    /// path segment), the URI form (origin and absolute), and the scheme's spelling (every
+    /// character RFC 3986 §3.1 admits, and prefixes that are no scheme: one carrying a
+    /// character no scheme has, one opening with a digit, and none at all). Both of this
+    /// crate's readers of a whole target are asked, and so is the PARSED URI the claim seam
+    /// reads, for every target a client can send.
+    #[test]
+    fn a_scheme_delimits_an_authority_only_at_the_start_of_a_uri() {
+        // (case, uri, expected path, whether a client can send this target — only such a
+        // target is also asked of `http::Uri`, the parser the claim seam reads)
+        let rows: [(&str, &str, &str, bool); 13] = [
+            (
+                "an origin-form target whose query value is a URL",
+                "/revocations?profileVersionArn=https://example.com/signing-profiles/p/v1",
+                "/revocations",
+                true,
+            ),
+            (
+                "an origin-form target with a URL in each of two query values",
+                "/revocations?a=https://example.com/one&b=ftp://example.net/two",
+                "/revocations",
+                true,
+            ),
+            (
+                "an origin-form target whose only query value is a URL",
+                "?redirect=https://example.com/elsewhere",
+                "",
+                false,
+            ),
+            (
+                "an origin-form target whose fragment is a URL",
+                "/tags/arn#https://example.com/other",
+                "/tags/arn",
+                true,
+            ),
+            (
+                "an origin-form target carrying a colon-slash-slash in a path segment",
+                "/keys/https://example.com/key",
+                "/keys/https://example.com/key",
+                true,
+            ),
+            (
+                "an absolute target whose query value is a URL",
+                "https://host.example/revocations?arn=https://example.com/p/v1",
+                "/revocations",
+                true,
+            ),
+            (
+                "an absolute target whose fragment is a URL",
+                "https://host.example/revocations#https://example.com/p",
+                "/revocations",
+                true,
+            ),
+            (
+                "an absolute target with a query string and no path",
+                "https://host.example?arn=https://example.com/p/v1",
+                "/",
+                true,
+            ),
+            (
+                // RFC 3986 §3.1 admits `+`, `-` and `.` after the first letter.
+                "a scheme spelled with every character its grammar admits",
+                "s3+aws-1.0://host.example/bucket/key",
+                "/bucket/key",
+                true,
+            ),
+            (
+                "a scheme-looking query value, which is no scheme of the target",
+                "/tags/arn?next=x://host.example/path",
+                "/tags/arn",
+                true,
+            ),
+            (
+                "a prefix that is no scheme because it carries a separator",
+                "/a/b://host.example/path",
+                "/a/b://host.example/path",
+                true,
+            ),
+            (
+                // No target a client can send: a request target is a path, an absolute URI,
+                // an authority or `*`, and a scheme opens with a letter.
+                "a prefix that is no scheme because it opens with a digit",
+                "1x://host.example/path",
+                "1x://host.example/path",
+                false,
+            ),
+            (
+                "a prefix that is no scheme because it is empty",
+                "://host.example/path",
+                "://host.example/path",
+                false,
+            ),
+        ];
+
+        for (case, uri, expected, sendable) in rows {
+            let actual = uri_path(uri);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: the path of {uri:?} expected {expected:?}, got {actual:?}"
+            );
+            let also = request_path(uri);
+            assert_eq!(
+                also, expected,
+                "case {case:?}: request_path of {uri:?} expected {expected:?}, got {also:?}"
+            );
+            // And the same answer the PARSED URI gives, which is what `Service::can_handle`
+            // is handed (`parts.uri.path()`): a claim and a refusal read one path.
+            if sendable {
+                let parsed: http::Uri = uri.parse().unwrap_or_else(|error| {
+                    panic!("case {case:?}: {uri:?} must parse as a request target: {error}")
+                });
+                let parsed_path = parsed.path();
+                assert_eq!(
+                    parsed_path, expected,
+                    "case {case:?}: the parsed URI's own path of {uri:?} expected \
+                     {expected:?}, got {parsed_path:?}"
+                );
+            }
         }
     }
 

@@ -1434,7 +1434,8 @@ where
 }
 
 /// An AWS Lambda client whose transport is the framework's IN-PROCESS callback into this same
-/// emulator — the one way this crate reaches the service that owns this type.
+/// emulator — the one way this crate reaches that service, for every type it owns (this one
+/// and [`super::layer_version_permissions`]).
 ///
 /// The callback is the framework's documented seam for calling another emulated service: it
 /// dispatches to the service mounted beside this one INSIDE this process. No socket is
@@ -1444,7 +1445,7 @@ where
 /// credential scope named, which `crate::state::request_region` has already narrowed to the
 /// characters a Region name is made of. The credentials are the emulator's own; the caller's
 /// `Authorization` header is never forwarded.
-fn in_process_lambda(
+pub(super) fn in_process_lambda(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_lambda::Client {

@@ -16,12 +16,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 pub struct StartAutomationExecutionInput {
     pub document_name: String,
     pub document_version: Option<String>,
-    pub parameters: Option<std::collections::HashMap<String, Vec<String>>>,
+    /// "A key-value map of execution parameters, which match the declared parameters in the
+    /// Automation runbook", held in an `indexmap::IndexMap` rather than a `HashMap` so the
+    /// order this request wrote its entries in survives into the execution it starts and into
+    /// what a read of that execution reports (`crate::state::automation`). The order is the
+    /// one the framework's streaming request reader hands the entries over in, which is the
+    /// order of the request's own body.
+    pub parameters: Option<insertion_ordered::HashMap<String, Vec<String>>>,
     pub client_token: Option<String>,
     pub mode: Option<String>,
     pub target_parameter_name: Option<String>,
     pub targets: Option<Vec<Target>>,
-    pub target_maps: Option<Vec<std::collections::HashMap<String, Vec<String>>>>,
+    /// "A key-value mapping of document parameters to target resources", each entry in the
+    /// same order-preserving map: the child execution this start fans out for one entry runs
+    /// with that entry's keys as its own parameters, so the entry's key order is what the
+    /// child's `Parameters` is reported in.
+    pub target_maps: Option<Vec<::indexmap::IndexMap<String, Vec<String>>>>,
     pub max_concurrency: Option<String>,
     pub max_errors: Option<String>,
     pub target_locations: Option<Vec<TargetLocation>>,

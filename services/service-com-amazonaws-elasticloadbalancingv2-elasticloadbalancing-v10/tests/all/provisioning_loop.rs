@@ -864,20 +864,17 @@ async fn load_balancer_identity_follows_name_scheme_and_type() {
         );
         seen_ids.push(id.clone());
 
-        // What each load balancer publishes as its `DNSName`: the NAME its family and scheme
-        // give it where every client of it is one inside the emulated network, and the address
-        // this emulator serves it at — the socket's own `host:port` — otherwise, so a client
-        // handed the value reaches the load balancer either way. A host under Elastic Load
+        // What each load balancer publishes as its `DNSName`: the address this emulator serves
+        // it at — the socket's own `host:port` — whatever its family and scheme, so a client
+        // handed the value reaches the load balancer. A host under Elastic Load
         // Balancing's own zone resolves nowhere near this process and is published by neither.
         // The whole table of forms is `load_balancer_dns_name_form.rs`.
         let dns_name = reply.text("DNSName").unwrap_or_default();
-        if !crate::load_balancer_dns_name_form::publishes_its_name(scheme) {
-            assert!(
-                crate::load_balancer_dns_name_form::is_reachable_authority(&dns_name),
-                "case {name}/{lb_type}/{scheme:?}: expected an address a client can dial, got \
-                 {dns_name:?}"
-            );
-        }
+        assert!(
+            crate::load_balancer_dns_name_form::is_reachable_authority(&dns_name),
+            "case {name}/{lb_type}/{scheme:?}: expected an address a client can dial, got \
+             {dns_name:?}"
+        );
         assert_eq!(
             reply.text("Type").as_deref(),
             Some(lb_type),

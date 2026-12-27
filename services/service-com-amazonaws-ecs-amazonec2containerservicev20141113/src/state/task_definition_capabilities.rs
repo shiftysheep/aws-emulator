@@ -6,13 +6,18 @@
 //!
 //! Every feature a revision declares that only a container instance publishing a
 //! capability can serve contributes that capability's attribute, and NOTHING a revision
-//! does not declare contributes one: a revision whose fields need no capability at all
-//! requires no attribute, and in particular no container-runtime API version is required
-//! of every revision alike — each `docker-remote-api.<version>` entry is derived from a
-//! field that the container runtime's create call carries only from that version on. The
+//! does not declare contributes one: a revision whose fields declare no such feature
+//! requires only the container-runtime API version the CREATE call Amazon ECS makes for a
+//! task's containers is served at ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — the one
+//! attribute a revision needs for being run on a container instance at all rather than for
+//! anything it declares, and one only a revision an instance can run requires
+//! ([`TaskDefinitionRecord::places_on_container_instances`]). Every other
+//! `docker-remote-api.<version>` entry is derived from a field that the container runtime's
+//! create call carries only from that version on. The
 //! list is reported
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
-//! first, container by container and feature by feature, then the ones the revision
+//! first, container by container and feature by feature, then the container-create version
+//! above, then the ones the revision
 //! as a whole needs — the task
 //! role's, fault injection, the execution role's image pull, the
 //! network stack its containers are created on and the Docker
@@ -67,16 +72,19 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_19: &str =
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.24";
 
-/// The Docker remote-API version that carries the two host-configuration members a
-/// container is created with that the container runtime grew at that version, as the agent
-/// publishes its API versions
-/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): the SOFT memory limit
-/// (`ContainerDefinition$memoryReservation` "maps to `MemoryReservation` in the docker
-/// container create command") and the hosts-file entries a container is created with
-/// (`$extraHosts` "maps to `ExtraHosts` in the docker container create command"). A
-/// container declaring either needs an instance speaking at least that version, and a
-/// revision whose containers declare neither requires nothing of the kind — the version is
-/// derived from those fields, never from the revision merely existing.
+/// The Docker remote-API version the CONTAINER-CREATE call Amazon ECS makes for a task's
+/// containers is served at, as the agent publishes its API versions
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`).
+///
+/// Required by a revision for being run on a container instance at all, not for anything it
+/// declares: `TaskDefinition$requiresAttributes` names "the container instance attributes
+/// required by your task", "used when determining task placement for tasks hosted on Amazon
+/// EC2 instances", and "isn't supported for tasks run on Fargate" — so a revision an
+/// instance can run requires it whatever its fields say
+/// ([`TaskDefinitionRecord::places_on_container_instances`]), and one pinned to capacity
+/// with no container instance requires only what its own features need. RECORDED pairing:
+/// the instance-hosted revisions carry this version as the one entry their fields earn
+/// them none of.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
@@ -243,20 +251,9 @@ pub(super) fn container_required_attributes(
     {
         require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_22.to_string());
     }
-    // The further members the agent writes into the host configuration it creates the
-    // container with, each needing the API version that carries it: the SOFT memory limit
-    // the container is reserved and the entries appended to its hosts file (both
-    // [`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), and the namespaced kernel
-    // parameters set in it ([`ATTRIBUTE_DOCKER_REMOTE_API_1_24`]). An EMPTY list configures
-    // nothing, the reading every other list a feature is derived from takes.
-    if container.memory_reservation.is_some()
-        || container
-            .extra_hosts
-            .as_ref()
-            .is_some_and(|entries| !entries.is_empty())
-    {
-        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
-    }
+    // The namespaced kernel parameters the agent sets in the container it creates need the
+    // API version that carries them ([`ATTRIBUTE_DOCKER_REMOTE_API_1_24`]). An EMPTY list
+    // configures nothing, the reading every other list a feature is derived from takes.
     if container
         .system_controls
         .as_ref()
@@ -368,11 +365,17 @@ impl TaskDefinitionRecord {
     /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// NO attribute is required of every revision alike: a container-runtime API version is
-    /// derived only from a FIELD the runtime's create call carries at that version (the soft
-    /// memory limit and the hosts-file entries of [`ATTRIBUTE_DOCKER_REMOTE_API_1_21`], the
-    /// kernel parameters of [`ATTRIBUTE_DOCKER_REMOTE_API_1_24`], and so on), so a revision
-    /// whose fields need none reads back with the empty list.
+    /// Beside the attributes its fields earn it, a revision a container INSTANCE can run
+    /// ([`TaskDefinitionRecord::places_on_container_instances`]) requires the API version
+    /// that instance's agent makes the container-create call at
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — the one attribute it requires for being run
+    /// there at all rather than for anything it declares, so the minimal instance-hosted
+    /// revision reads back with that entry alone and a revision pinned to capacity with no
+    /// container instance reads back with the attributes its fields need and no other. Every
+    /// FURTHER container-runtime API version is derived only from a FIELD the runtime's
+    /// create call carries at that version (the kernel parameters of
+    /// [`ATTRIBUTE_DOCKER_REMOTE_API_1_24`], the mounts of
+    /// [`ATTRIBUTE_DOCKER_REMOTE_API_1_22`], and so on).
     /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
@@ -388,6 +391,15 @@ impl TaskDefinitionRecord {
         let has_execution_role = self.execution_role_arn.is_some();
         for container in &self.container_definitions {
             container_required_attributes(container, has_execution_role, &mut names);
+        }
+        // Being run on a container instance at all needs the API version that instance's
+        // agent makes the container-create call for a task's containers at
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]): a revision an instance can run requires it
+        // once, whatever its fields declare, after the containers' own features and before
+        // the capabilities the revision as a whole needs. A revision pinned to capacity with
+        // no container instance requires nothing of the kind.
+        if self.places_on_container_instances() {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         }
         // A revision that names a TASK role has the agent serve that role's credentials to
         // its containers, which is its own capability ([`ATTRIBUTE_TASK_IAM_ROLE`]) — so a
@@ -439,6 +451,33 @@ impl TaskDefinitionRecord {
                 })
                 .collect(),
         )
+    }
+
+    /// Whether a task of this revision can be run on a CONTAINER INSTANCE — capacity whose
+    /// Amazon ECS container agent publishes the capabilities
+    /// [`TaskDefinitionRecord::requires_attributes`] is drawn from.
+    ///
+    /// `TaskDefinition$requiresAttributes` is "the container instance attributes required by
+    /// your task", "used when determining task placement for tasks hosted on Amazon EC2
+    /// instances", and "isn't supported for tasks run on Fargate" — so the attribute a
+    /// revision requires for being RUN on such an instance is required of every revision but
+    /// those the registration pinned to capacity Amazon Web Services operates itself, which
+    /// registers no container instance to the cluster.
+    ///
+    /// Read off `requiresCompatibilities`, "the task launch type that Amazon ECS validates
+    /// the task definition against": a registration that pinned Fargate ALONE asked to be
+    /// validated against that capacity only, while one that named another launch type beside
+    /// it, or named none at all, was validated for capacity of the caller's own too. The
+    /// launch types with container instances are every one but `FARGATE`
+    /// (`smithy_query(query="shape", shape="com.amazonaws.ecs#Compatibility")`: `EC2`,
+    /// `FARGATE`, `EXTERNAL`, `MANAGED_INSTANCES`), so a launch type added to that enum
+    /// later counts as instance capacity unless it is Amazon ECS's own.
+    pub fn places_on_container_instances(&self) -> bool {
+        self.requires_compatibilities.is_empty()
+            || self
+                .requires_compatibilities
+                .iter()
+                .any(|compatibility| compatibility != LAUNCH_TYPE_FARGATE)
     }
 
     /// Whether an image this revision's containers run is one a registry serves only to an

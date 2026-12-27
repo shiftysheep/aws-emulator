@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteCurationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteCurationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteCurationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -140,20 +131,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteCurationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteCurationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteCurationPolicy"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // `curationPolicyId` addresses the policy by its id or by the full ARN form the
+        // member's pattern also admits; both name the one stored record.
+        let curation_policy_id =
+            crate::state::curation_policy_id_of(&input.curation_policy_id).to_string();
+        let associated = store.agent_contexts_enforcing_curation_policy(&curation_policy_id);
+        let Some(record) = store.curation_policies.get_mut(&curation_policy_id) else {
+            return Err(DeleteCurationPolicyErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_CURATION_POLICY,
+                    &input.curation_policy_id,
+                ),
+            )
+            .into());
+        };
+
+        // "Deleting a policy that is already deleted succeeds": the tombstone this call
+        // would leave is already there, so nothing changes and nothing is refused.
+        if record.is_deleted() {
+            return Ok(DeleteCurationPolicyOutput {});
+        }
+
+        // "While the policy is associated with any agent context, the request fails with
+        // ConflictException. Disassociate it with DisassociateCurationPolicy first."
+        if !associated.is_empty() {
+            return Err(DeleteCurationPolicyErrorModeled::ConflictException(
+                crate::state::curation_policy_in_use_conflict(&curation_policy_id, &associated),
+            )
+            .into());
+        }
+
+        // "After the delete, GetCurationPolicy returns the policy with status DELETED":
+        // the record stays readable as the tombstone, so the delete moves its status
+        // rather than removing it.
+        record.delete(now);
+        // A token remembering a create or a publication of this policy can never replay
+        // a usable working copy again.
+        store.forget_tokens_naming(&curation_policy_id);
+
+        Ok(DeleteCurationPolicyOutput {})
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The curation policy store is unavailable.";

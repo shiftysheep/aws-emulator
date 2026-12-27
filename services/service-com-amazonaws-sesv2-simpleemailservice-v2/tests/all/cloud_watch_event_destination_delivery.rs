@@ -36,6 +36,16 @@
 //! raw message, which IS a MIME document and writes its headers inside it; and a bulk send,
 //! which composes one message per entry and resolves each message's dimensions from what is
 //! that entry's own.
+//!
+//! The SECOND rule these cases pin, which is why every row names the account's own series
+//! beside the destination's: the ACCOUNT has one series per metric of its own — the same
+//! `AWS/SES` metric carrying NO dimensions — and every email event of the account is counted
+//! once in it, whatever configuration set or event destination the send that produced it
+//! named. So a row whose destination matches nothing, and one with no destination or no
+//! configuration set at all
+//! ([`the_account_series_counts_every_send_whatever_set_it_named`]), still leaves the
+//! account's series behind, while a series carrying a DIMENSION exists only where a
+//! destination declared it.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -127,7 +137,21 @@ struct Row {
     recipient: &'static str,
     /// Exactly the series the send must leave in `AWS/SES`, each counting ONE event.
     expected: &'static [Series],
+    /// The metrics the ACCOUNT's own series counts this send's events under, each carrying
+    /// no dimensions at all: one per event the send produced, whatever the destination
+    /// above matched.
+    account: &'static [&'static str],
 }
+
+/// The account's own series after a send a recipient takes: the acceptance and the
+/// delivery, each under no dimensions.
+const ACCOUNT_AFTER_DELIVERY: &[&str] = &["Send", "Delivery"];
+
+/// The same after a send a recipient refuses: the acceptance and the failure.
+const ACCOUNT_AFTER_BOUNCE: &[&str] = &["Send", "Bounce"];
+
+/// The same after a send a recipient takes and then reports.
+const ACCOUNT_AFTER_COMPLAINT: &[&str] = &["Send", "Delivery", "Complaint"];
 
 /// Every value of the `EventType` enum
 /// (`smithy_query(query="shape",shape="EventType")`).
@@ -181,6 +205,7 @@ const ROWS: &[Row] = &[
                 ("X-Custom-Header", "header-of-this-send"),
             ],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a destination that declares only its own dimensions publishes no set \
@@ -210,6 +235,7 @@ const ROWS: &[Row] = &[
                 ("X-Custom-Header", "second-header"),
             ],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "one declared dimension, and the send supplies its tag",
@@ -228,6 +254,7 @@ const ROWS: &[Row] = &[
             metric: "Send",
             dimensions: &[("tier", "premium")],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a declared message tag the send does not supply carries its default",
@@ -253,6 +280,7 @@ const ROWS: &[Row] = &[
             metric: "Send",
             dimensions: &[("campaign", "autumn-push"), ("tier", "unset")],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a declared message tag the message declares in its own X-SES-MESSAGE-TAGS \
@@ -285,6 +313,7 @@ const ROWS: &[Row] = &[
                 ("tier", "from-the-header"),
             ],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a tag the send supplies by parameter decides a dimension a tag of the same \
@@ -308,6 +337,7 @@ const ROWS: &[Row] = &[
             metric: "Send",
             dimensions: &[("campaign", "from-the-parameter")],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a header dimension resolves whatever case the send spelled the header in, \
@@ -337,6 +367,7 @@ const ROWS: &[Row] = &[
                 ("X-Custom-Header", "spelled-in-another-case"),
             ],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a header dimension naming a header SES assembled for the message",
@@ -355,6 +386,7 @@ const ROWS: &[Row] = &[
             metric: "Send",
             dimensions: &[("Subject", SUBJECT)],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a LINK_TAG dimension carries its default, since no link of this send was \
@@ -384,6 +416,7 @@ const ROWS: &[Row] = &[
                 ("link-id", "no-link"),
             ],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a destination matching only DELIVERY counts the delivery and not the \
@@ -403,6 +436,7 @@ const ROWS: &[Row] = &[
             metric: "Delivery",
             dimensions: &[(CONFIGURATION_SET_TAG, "delivery-only-set")],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a destination matching every event type, for a recipient that rejects the \
@@ -428,6 +462,7 @@ const ROWS: &[Row] = &[
                 dimensions: &[("campaign", "winter-tease")],
             },
         ],
+        account: ACCOUNT_AFTER_BOUNCE,
     },
     Row {
         case: "a destination matching every event type, for a recipient that reports the \
@@ -457,6 +492,7 @@ const ROWS: &[Row] = &[
                 dimensions: &[(CONFIGURATION_SET_TAG, "every-type-complaint-set")],
             },
         ],
+        account: ACCOUNT_AFTER_COMPLAINT,
     },
     Row {
         case: "a destination that is off counts nothing",
@@ -472,6 +508,7 @@ const ROWS: &[Row] = &[
         headers: &[],
         recipient: ACCEPTING_RECIPIENT,
         expected: &[],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
     Row {
         case: "a destination matching an event type this send never produces counts \
@@ -488,6 +525,7 @@ const ROWS: &[Row] = &[
         headers: &[],
         recipient: ACCEPTING_RECIPIENT,
         expected: &[],
+        account: ACCOUNT_AFTER_DELIVERY,
     },
 ];
 
@@ -682,7 +720,9 @@ impl Emulator {
         .await;
     }
 
-    /// `SendEmail` through `set`, answering the `MessageId` it minted.
+    /// `SendEmail` through `set`, answering the `MessageId` it minted. An EMPTY `set` names
+    /// no configuration set at all, which is the send a client makes with nothing
+    /// configured.
     async fn send(
         &self,
         case: &str,
@@ -703,16 +743,18 @@ impl Emulator {
                     .collect(),
             );
         }
-        let request = json!({
+        let mut request = json!({
             "FromEmailAddress": SENDER,
             "Destination": {"ToAddresses": [recipient]},
-            "ConfigurationSetName": set,
             "Content": {"Simple": simple},
             "EmailTags": email_tags
                 .iter()
                 .map(|(name, value)| json!({"Name": name, "Value": value}))
                 .collect::<Vec<Value>>(),
         });
+        if !set.is_empty() {
+            request["ConfigurationSetName"] = json!(set);
+        }
         let reply = self
             .ses_ok(case, "POST", "/v2/email/outbound-emails", Some(request))
             .await;
@@ -912,11 +954,15 @@ fn now_secs() -> f64 {
 
 /// The series a row expects, in the order [`Emulator::listed_series`] reports them.
 fn expected_series(row: &Row) -> Vec<(String, Vec<(String, String)>)> {
-    expected_of(row.expected)
+    expected_of(row.expected, row.account)
 }
 
-/// The same, for a set of series stated on its own.
-fn expected_of(expected: &[Series]) -> Vec<(String, Vec<(String, String)>)> {
+/// The same, for a set of series stated on its own: the destination's own series, and the
+/// ACCOUNT's dimensionless series of each metric `account` names.
+fn expected_of(
+    expected: &[Series],
+    account: &[&str],
+) -> Vec<(String, Vec<(String, String)>)> {
     let mut series: Vec<(String, Vec<(String, String)>)> = expected
         .iter()
         .map(|wanted| {
@@ -929,6 +975,11 @@ fn expected_of(expected: &[Series]) -> Vec<(String, Vec<(String, String)>)> {
             (wanted.metric.to_string(), dimensions)
         })
         .collect();
+    series.extend(
+        account
+            .iter()
+            .map(|metric| ((*metric).to_string(), Vec::new())),
+    );
     series.sort();
     series
 }
@@ -940,7 +991,12 @@ async fn settled_series(
     emulator: &Emulator,
     row: &Row,
 ) -> Vec<(String, Vec<(String, String)>)> {
-    settled_count(emulator, row.case, row.expected.len()).await
+    settled_count(
+        emulator,
+        row.case,
+        row.expected.len() + row.account.len(),
+    )
+    .await
 }
 
 /// The same, for a case that expects `wanted` series rather than a whole row.
@@ -994,7 +1050,8 @@ async fn a_send_counts_one_datapoint_per_event_under_exactly_the_declared_dimens
         assert_eq!(
             listed,
             expected_series(row),
-            "case {case:?}: expected exactly the declared series in AWS/SES, got {listed:?}"
+            "case {case:?}: expected exactly the declared series and the account's own in \
+             AWS/SES, got {listed:?}"
         );
 
         // Each of them counts the ONE event it is about.
@@ -1066,12 +1123,14 @@ async fn a_dimension_the_destination_did_not_declare_has_no_series_at_all() {
             metric: "Send",
             dimensions: &[("campaign", "probe-campaign")],
         }],
+        account: ACCOUNT_AFTER_DELIVERY,
     };
     let listed = settled_series(&emulator, &row).await;
     assert_eq!(
         listed,
         expected_series(&row),
-        "case {case:?}: expected exactly the declared series, got {listed:?}"
+        "case {case:?}: expected exactly the declared series and the account's own, got \
+         {listed:?}"
     );
 
     // The declared combination is there and counts the send.
@@ -1150,6 +1209,213 @@ async fn each_send_counts_once_more_under_the_same_dimensions() {
         read_again, counted,
         "case {case:?}: a second read counted {read_again}, not the first read's {counted}"
     );
+}
+
+/// The one dimension a destination of the account-wide rows declares, where the row gives
+/// its set a destination at all: the configuration set SES tags every send through it with,
+/// which is the series that must stay ABSENT for a send routed through no set.
+const ACCOUNT_ROW_DIMENSIONS: &[Dimension] = &[Dimension {
+    name: CONFIGURATION_SET_TAG,
+    source: "MESSAGE_TAG",
+    default: "none",
+}];
+
+/// One row of the account-wide table: what the account holds, what the send names, and the
+/// series the sends must leave behind.
+struct AccountRow {
+    case: &'static str,
+    /// The configuration set the account is given; the empty string gives it none.
+    set: &'static str,
+    /// The CloudWatch event destination that set carries: `Some(true)` for one that is on,
+    /// `Some(false)` for one switched off, `None` for a set carrying none at all.
+    destination: Option<bool>,
+    /// Whether the send NAMES that set.
+    through_set: bool,
+    /// The one recipient of each send, whose reaction decides which events it produces.
+    recipient: &'static str,
+    /// How many sends the row makes, which is what the account's series counts.
+    sends: u32,
+    /// The metrics the account's own series must hold, each counting once per send.
+    account: &'static [&'static str],
+    /// The series a DESTINATION published beside them, written out per row.
+    expected: &'static [Series],
+}
+
+/// The table of the account-wide rule, spanning what it generalises over: whether the send
+/// names a configuration set at all, whether the set it names carries a CloudWatch event
+/// destination and whether that destination is on, which events the recipient produces, and
+/// how many sends were made. The recorded case — a set carrying an enabled CloudWatch
+/// destination, and a send that names no configuration set — is the second row.
+const ACCOUNT_ROWS: &[AccountRow] = &[
+    AccountRow {
+        case: "a send made with no configuration set, in an account holding none",
+        set: "",
+        destination: None,
+        through_set: false,
+        recipient: ACCEPTING_RECIPIENT,
+        sends: 1,
+        account: ACCOUNT_AFTER_DELIVERY,
+        expected: &[],
+    },
+    AccountRow {
+        case: "a send that does not name the set whose CloudWatch destination is on",
+        set: "unnamed-cw-set",
+        destination: Some(true),
+        through_set: false,
+        recipient: ACCEPTING_RECIPIENT,
+        sends: 1,
+        account: ACCOUNT_AFTER_DELIVERY,
+        expected: &[],
+    },
+    AccountRow {
+        case: "a send through a set carrying no event destination at all",
+        set: "no-destination-set",
+        destination: None,
+        through_set: true,
+        recipient: ACCEPTING_RECIPIENT,
+        sends: 1,
+        account: ACCOUNT_AFTER_DELIVERY,
+        expected: &[],
+    },
+    AccountRow {
+        case: "a send through a set whose CloudWatch destination is switched off",
+        set: "off-destination-set",
+        destination: Some(false),
+        through_set: true,
+        recipient: ACCEPTING_RECIPIENT,
+        sends: 1,
+        account: ACCOUNT_AFTER_DELIVERY,
+        expected: &[],
+    },
+    AccountRow {
+        case: "a send through a set whose CloudWatch destination counts its events too",
+        set: "counting-set",
+        destination: Some(true),
+        through_set: true,
+        recipient: ACCEPTING_RECIPIENT,
+        sends: 1,
+        account: ACCOUNT_AFTER_DELIVERY,
+        expected: &[
+            Series {
+                metric: "Delivery",
+                dimensions: &[(CONFIGURATION_SET_TAG, "counting-set")],
+            },
+            Series {
+                metric: "Send",
+                dimensions: &[(CONFIGURATION_SET_TAG, "counting-set")],
+            },
+        ],
+    },
+    AccountRow {
+        case: "a send with no configuration set to a recipient that refuses the message",
+        set: "",
+        destination: None,
+        through_set: false,
+        recipient: "bounce@simulator.amazonses.com",
+        sends: 1,
+        account: ACCOUNT_AFTER_BOUNCE,
+        expected: &[],
+    },
+    AccountRow {
+        case: "three sends with no configuration set",
+        set: "",
+        destination: None,
+        through_set: false,
+        recipient: ACCEPTING_RECIPIENT,
+        sends: 3,
+        account: ACCOUNT_AFTER_DELIVERY,
+        expected: &[],
+    },
+];
+
+#[tokio::test]
+async fn the_account_series_counts_every_send_whatever_set_it_named() {
+    // RULE: the ACCOUNT has one `AWS/SES` series per metric of its own — the metric named
+    // after the event, carrying NO dimensions — and every email event of the account is
+    // counted once in it, whatever configuration set or event destination the send that
+    // produced it named. A series carrying a DIMENSION belongs to a destination that
+    // declared it, so the per-configuration-set series stays absent until a message is
+    // really routed through that set.
+    for row in ACCOUNT_ROWS {
+        let case = row.case;
+        let emulator = Emulator::new();
+        emulator.given_verified_sender(case).await;
+        match row.destination {
+            Some(enabled) => {
+                emulator
+                    .given_destination(
+                        case,
+                        row.set,
+                        enabled,
+                        &["SEND", "DELIVERY", "BOUNCE", "COMPLAINT"],
+                        ACCOUNT_ROW_DIMENSIONS,
+                    )
+                    .await;
+            }
+            // A set with no event destination at all, where the row names one.
+            None if !row.set.is_empty() => {
+                emulator
+                    .ses_ok(
+                        case,
+                        "POST",
+                        "/v2/email/configuration-sets",
+                        Some(json!({"ConfigurationSetName": row.set})),
+                    )
+                    .await;
+            }
+            None => {}
+        }
+
+        // Nothing is in the namespace before the send.
+        assert!(
+            emulator.listed_series(case).await.is_empty(),
+            "case {case:?}: nothing must be published before a send, got {:?}",
+            emulator.listed_series(case).await
+        );
+
+        let named = if row.through_set { row.set } else { "" };
+        for _ in 0..row.sends {
+            emulator.send(case, named, row.recipient, &[], &[]).await;
+        }
+
+        let listed = settled_count(
+            &emulator,
+            case,
+            row.expected.len() + row.account.len(),
+        )
+        .await;
+        assert_eq!(
+            listed,
+            expected_of(row.expected, row.account),
+            "case {case:?}: expected the account's own series beside exactly what the \
+             destination declared, got {listed:?}"
+        );
+
+        // The account's series counts ONE observation per event per send.
+        for metric in row.account {
+            let sum = emulator.sum(case, metric, &[]).await;
+            assert_eq!(
+                sum,
+                f64::from(row.sends),
+                "case {case:?}: expected the account-wide {metric:?} to count every send, \
+                 got {sum}"
+            );
+        }
+
+        // And the per-configuration-set series stays absent for a send no destination
+        // counted: a dimension nothing declared names no series.
+        if row.expected.is_empty() {
+            let probe: &str = if row.set.is_empty() { "none" } else { row.set };
+            let points = emulator
+                .datapoints(case, "Send", &[(CONFIGURATION_SET_TAG, probe)])
+                .await;
+            assert!(
+                points.is_empty(),
+                "case {case:?}: the series dimensioned by {CONFIGURATION_SET_TAG}={probe:?} \
+                 must stay absent, got {points:?}"
+            );
+        }
+    }
 }
 
 /// What every raw-content row's destination declares: the configuration set SES tags every
@@ -1320,11 +1586,17 @@ async fn a_raw_sends_header_dimension_resolves_from_the_documents_own_header_blo
             )
             .await;
 
-        let listed = settled_count(&emulator, case, raw.expected.len()).await;
+        let listed = settled_count(
+            &emulator,
+            case,
+            raw.expected.len() + ACCOUNT_AFTER_DELIVERY.len(),
+        )
+        .await;
         assert_eq!(
             listed,
-            expected_of(raw.expected),
-            "case {case:?}: expected exactly the declared series in AWS/SES, got {listed:?}"
+            expected_of(raw.expected, ACCOUNT_AFTER_DELIVERY),
+            "case {case:?}: expected exactly the declared series and the account's own in \
+             AWS/SES, got {listed:?}"
         );
         for wanted in raw.expected {
             let sum = emulator.sum(case, wanted.metric, wanted.dimensions).await;
@@ -1428,11 +1700,17 @@ async fn a_bulk_send_counts_one_event_per_entry_under_that_entrys_own_dimensions
         );
     }
 
-    let listed = settled_count(&emulator, case, BULK_SERIES.len()).await;
+    let listed = settled_count(
+        &emulator,
+        case,
+        BULK_SERIES.len() + ACCOUNT_AFTER_DELIVERY.len(),
+    )
+    .await;
     assert_eq!(
         listed,
-        expected_of(BULK_SERIES),
-        "case {case:?}: expected exactly one series per entry in AWS/SES, got {listed:?}"
+        expected_of(BULK_SERIES, ACCOUNT_AFTER_DELIVERY),
+        "case {case:?}: expected exactly one series per entry, plus the account's own, in \
+         AWS/SES, got {listed:?}"
     );
     for wanted in BULK_SERIES {
         let sum = emulator.sum(case, wanted.metric, wanted.dimensions).await;
@@ -1576,11 +1854,17 @@ async fn a_message_tags_header_applies_only_the_tags_it_really_writes() {
             )
             .await;
 
-        let listed = settled_count(&emulator, case, 1).await;
-        let expected = vec![(
+        let listed = settled_count(&emulator, case, 1 + ACCOUNT_AFTER_DELIVERY.len()).await;
+        let mut expected = vec![(
             "Send".to_string(),
             vec![("campaign".to_string(), resolved.clone())],
         )];
+        expected.extend(
+            ACCOUNT_AFTER_DELIVERY
+                .iter()
+                .map(|metric| ((*metric).to_string(), Vec::new())),
+        );
+        expected.sort();
         assert_eq!(
             listed, expected,
             "case {case:?}: the header {header:?} must leave exactly the series \

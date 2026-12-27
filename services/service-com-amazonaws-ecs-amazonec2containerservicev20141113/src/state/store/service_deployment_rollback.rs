@@ -81,14 +81,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// `ContinueServiceDeployment` asks: "Use this API to either continue the deployment to
     /// the next stage or roll back to the previous service revision."
     ///
-    /// The action is taken on the hook that rollout is WAITING at
+    /// The action is taken on a hook that rollout is WAITING at
     /// (`ContinueServiceDeployment$hookId`: "The ID of the PAUSED lifecycle hook to act
-    /// on"). A hookId naming a hook of that rollout that already took THIS action asks the
-    /// rollout to leave a stage it has already left: that call has had its effect, so it is
-    /// answered and changes nothing. Every other request is refused and changes nothing: a
-    /// rollout that stands at no hook, a hook id that rollout holds none of, a hook whose
-    /// wait was taken away or ran out, a hook that took the OTHER action — which this one
-    /// cannot undo — and a rollback the service has no earlier revision for.
+    /// on"), and a hook id is SPENT by the action taken on it: the hook is no longer paused,
+    /// so a later request naming it again — the same action or the other one — names none of
+    /// the hooks this call can act on and is refused with the sentence that states exactly
+    /// that ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`], which words a `hookId` "either completed,
+    /// unavailable, or not associated with the given Resource ARN"). Every refusal changes
+    /// nothing: a rollout that stands at no hook, a hook id that rollout holds none of, a hook
+    /// whose wait was taken away or ran out, a hook already acted on, and a rollback the
+    /// service has no earlier revision for.
+    ///
+    /// A CONTINUE resolves only the hook it names: a stage carrying more than one hook holds
+    /// the rollout until every one of them is resolved, so each of them takes an action of its
+    /// own ([`super::super::lifecycle_hooks::take_next_stage_hook_stops`]).
     pub fn act_on_lifecycle_hook(
         &mut self,
         arn: &str,
@@ -105,13 +111,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .iter()
             .any(|hook| hook.hook_id == hook_id && hook.status == LIFECYCLE_HOOK_AWAITING_ACTION);
         if !waiting {
-            return if record.lifecycle_hooks.iter().any(|hook| {
-                hook.hook_id == hook_id && hook.taken_action.as_deref() == Some(action)
-            }) {
-                Ok(())
-            } else {
-                Err(LifecycleHookRefusal::NotAwaitingAction)
-            };
+            return Err(LifecycleHookRefusal::NotAwaitingAction);
         }
         let rolling_back = action == LIFECYCLE_HOOK_ACTION_ROLLBACK;
         // A ROLLBACK is taken BEFORE the hook is marked, so a rollback that cannot be
@@ -119,17 +119,45 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         if rolling_back {
             self.resume_service_deployment(arn, action, now, &hook_rollback_reason())?;
         }
+        // What the hook ENDS as is the action taken on it: a CONTINUE is the hook completing
+        // ([`LIFECYCLE_HOOK_SUCCEEDED`]), and a ROLLBACK is the deployment being undone at it,
+        // which is the hook not passing ([`LIFECYCLE_HOOK_FAILED`]).
+        let status = if rolling_back {
+            LIFECYCLE_HOOK_FAILED
+        } else {
+            LIFECYCLE_HOOK_SUCCEEDED
+        };
+        let mut stage = String::new();
+        let mut hook_type = String::new();
         if let Some(record) = self.service_deployments.get_mut(arn) {
             if let Some(hook) = record
                 .lifecycle_hooks
                 .iter_mut()
                 .find(|hook| hook.hook_id == hook_id)
             {
-                hook.status = LIFECYCLE_HOOK_SUCCEEDED.to_string();
-                // The action this hook took, so a repeat of it is answered as the call that
-                // has already had its effect and a different one is refused.
+                hook.status = status.to_string();
+                // The action this hook took, so the id it was taken with is spent.
                 hook.taken_action = Some(action.to_string());
+                stage = hook.stage.clone();
+                hook_type = hook.target_type.clone();
             }
+        }
+        // The hook's move reaches the bus, exactly as every other move of the rollout does
+        // ([`super::super::deployment_events`]): the verdict a rollback states at a hook is
+        // the one thing a client gating a release on its validation hooks has to see.
+        self.record_lifecycle_hook_event(
+            arn,
+            LifecycleHookMove {
+                hook_id,
+                hook_type: &hook_type,
+                stage: &stage,
+                status,
+                reason: &hook_action_reason(action),
+            },
+            now,
+        );
+        if rolling_back {
+            return Ok(());
         }
         // A CONTINUE "proceeds the deployment to the next lifecycle stage", and the stage this
         // hook holds the rollout at may carry another hook — a function hook that is still
@@ -139,7 +167,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .service_deployments
             .get(arn)
             .is_some_and(|record| record.unresolved_hook().is_some());
-        if !rolling_back && !held {
+        if !held {
             self.resume_service_deployment(arn, action, now, &hook_rollback_reason())?;
         }
         Ok(())
@@ -231,6 +259,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let timestamp = reported_instant(at);
         let deployment_id = self.next_deployment_id();
         let redeployment_id = deployment_id.clone();
+        // Whether the rollout being undone was holding the revision the rollback goes back to
+        // in place: a traffic-shifting rollout runs the two revisions beside each other and
+        // keeps the one production is served out of running until its clean-up
+        // ([`Self::holds_unshifted_task_set`]), so the revision the rollback returns to is one
+        // that is still SERVING. Read before the shift is taken off below, since taking it off
+        // is what ends that hold.
+        let holds_rollback_target = self
+            .services
+            .get(&key)
+            .and_then(|service| service.traffic_shift.as_ref())
+            .is_some_and(|shift| {
+                shift.deployment_id == record.deployment_id && !shift.cleaned_up
+            });
         // The TRAFFIC SHIFT the rollout being undone started is over: a rollback puts the
         // previous service revision back, so the revision that was being deployed is the one
         // whose task set is now replaced and the production traffic stays where it stood —
@@ -265,9 +306,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // `Rollback$serviceRevisionArn` names: "The ARN of the service revision deployed as
         // part of the rollback."
         service.service_revision_arn = source.target_service_revision_arn.clone();
+        // The revision a rollback goes back to is still RUNNING when the rollout being undone
+        // was holding it in place: "rolls back the deployment to the previous service revision"
+        // is then a return to the task set that is already serving, so the redeployment ADOPTS
+        // it rather than releasing it again ([`Self::retain_rolled_back_task_set`]).
+        if holds_rollback_target {
+            self.retain_rolled_back_task_set(&key, &record.deployment_id, &definition.arn);
+        }
         // The scheduler brings the task set back in line with the revision the service runs
-        // again. A placement this emulator cannot hold leaves the task set alone; the
-        // rollback itself is recorded either way, as the deployment it undoes is over.
+        // again — placing only what the retained tasks leave short, and retiring the tasks the
+        // rollout being undone placed. A placement this emulator cannot hold leaves the task set
+        // alone; the rollback itself is recorded either way, as the deployment it undoes is over.
         let _ = self.scale_service(&key, &definition, &record.region, at);
         self.redeploy_rolled_back_revision(&key, timestamp, at);
         // Written AFTER that redeployment: this rollout did not merely stop, it was rolled
@@ -281,6 +330,26 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             record.finished_at = None;
             record.complete_due_at = None;
             record.hook_due_at = None;
+            // A rollout that is being UNDONE waits at no lifecycle hook any more: the rollback
+            // is the end it is heading for, so a hook of the stage it stood at that nobody
+            // acted on — a second pause beside the one acted on, a function hook still
+            // running — never gets its action or its answer, exactly as a stop leaves them
+            // ([`Self::request_service_deployment_stop`]).
+            //
+            // No hook event is published for these: what the bus carries is a hook's OWN move
+            // ([`super::super::deployment_events`], which states that boundary) — reached,
+            // acted on, answered by its function, or timed out — and a hook taken off by the
+            // END the ROLLOUT came to made no such move. That end is the rollout's own, and it
+            // is what the rollout's own event announces; announcing it per hook as well would
+            // report a verdict no hook reached.
+            for hook in record
+                .lifecycle_hooks
+                .iter_mut()
+                .filter(|hook| is_unresolved_hook_status(&hook.status))
+            {
+                hook.status = LIFECYCLE_HOOK_FAILED.to_string();
+                hook.invoke_due_at = None;
+            }
             record.pending_hook_stops.clear();
             record.pending_stages.clear();
             record.stage_due_at = None;
@@ -300,6 +369,64 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             });
         }
         Ok(())
+    }
+
+    /// Hand the tasks of the revision a rollback puts back to the redeployment that puts it
+    /// back: every task of `key`'s service that is still wanted running, runs the revision
+    /// `revision_arn`, and was not placed by the rollout `undone_deployment_id` being rolled
+    /// back.
+    ///
+    /// "ROLLBACK - Rolls back the deployment to the previous service revision": the rollback
+    /// target is the revision the service was running BEFORE the rollout being undone, and a
+    /// rollout that SHIFTS traffic keeps that revision running and serving production until its
+    /// clean-up stage ("CLEAN_UP - The stage when the blue service revision has completely
+    /// scaled down to 0 running tasks"). Going back to it before then is therefore a return to
+    /// tasks that are already serving, not a release of new ones: the redeployment takes them
+    /// over, so they keep running under their own addresses, with the load balancer
+    /// registrations and the health the groups have already returned for them, and the
+    /// scheduler places only what they leave the desired count short of. Replacing them instead
+    /// would recycle the very capacity the rollback is protecting.
+    ///
+    /// Ownership of a service's task is `Task$startedBy` — "if an Amazon ECS service started
+    /// the task, the `startedBy` parameter contains the deployment ID of that service" — so a
+    /// task taken over carries the id of the rollout that now holds it, which is what every
+    /// reader of a deployment's task set reads it by ([`Self::scale_service`]).
+    fn retain_rolled_back_task_set(
+        &mut self,
+        key: &(String, String),
+        undone_deployment_id: &str,
+        revision_arn: &str,
+    ) {
+        let (cluster_name, service_name) = key;
+        let Some(service) = self.services.get(key) else {
+            return;
+        };
+        // Only the ECS scheduler's own rollout places the tasks of a service revision: the
+        // other deployment controllers' tasks belong to a task set, which is what their
+        // `startedBy` names ([`ServiceRecord::places_tasks`]).
+        if !service.places_tasks() {
+            return;
+        }
+        let deployment_id = service.deployment_id.clone();
+        let retained: Vec<String> = self
+            .tasks
+            .values()
+            .filter(|task| {
+                task.cluster_name == *cluster_name
+                    && task.service_name.as_deref() == Some(service_name.as_str())
+                    && task.desired_status == STATUS_RUNNING
+                    && task.is_active()
+                    && task.task_definition_arn == revision_arn
+                    && task.started_by.as_deref() != Some(undone_deployment_id)
+                    && task.started_by.as_deref() != Some(deployment_id.as_str())
+            })
+            .map(|task| task.task_arn.clone())
+            .collect();
+        for arn in &retained {
+            if let Some(task) = self.tasks.get_mut(arn) {
+                task.started_by = Some(deployment_id.clone());
+            }
+        }
     }
 
     /// Run the revision a rollback puts back as a `Deployment` of `key`'s service, at `at`:

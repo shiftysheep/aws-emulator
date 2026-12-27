@@ -15,7 +15,8 @@
 //! about it, each read from the service that publishes it rather than restated here: every
 //! public Systems Manager parameter name of this endpoint, and the value it resolves to
 //! (`ComAmazonawsEc2Amazonec2State::public_ssm_parameter_values` for the images AWS
-//! publishes, `published_layer_parameters` for the layer versions AWS Lambda publishes) —
+//! publishes, `published_layer_parameters` for the layer versions AWS publishes as Lambda
+//! layers) —
 //! the ONE place this emulator records what such a parameter resolves to, so Parameter Store
 //! and the service that publishes it cannot disagree about it and the identifier a read
 //! reports names a resource that service really serves: an AMI the account can launch,
@@ -213,19 +214,16 @@ fn publisher_bears_a_namespace(level: &str, published: &[ParameterRecord]) -> bo
 /// reserved Secrets Manager reference namespace is one too, because a read of Parameter Store
 /// serves names from it ([`super::secretsmanager_reference`]) even though no parameter is
 /// published there; it is the namespace ITSELF, not the hierarchy of a name, because the
-/// names it serves are the secrets held under it. The service half of the Global
-/// Infrastructure catalogue ([`super::global_infrastructure::SERVICES_PATH`]) is one for the
-/// other reason a namespace exists without a name of its own: AWS publishes in it, and this
-/// endpoint holds none of that per-service data, so a read of it reports the nothing it holds
-/// rather than saying the namespace is closed.
+/// names it serves are the secrets held under it. Every other namespace is the hierarchy of a
+/// published name, the service half of the Global Infrastructure catalogue
+/// ([`super::global_infrastructure::SERVICES_PATH`]) included: the names published under it
+/// put it in this set the way the Region half's do.
 fn namespaces(published: &[ParameterRecord]) -> Vec<&str> {
     // A set, so the dedup of one name's hierarchy against the ones already seen does not walk
     // the namespaces found so far: a catalog of several hundred published names is read this
     // way on every reserved-hierarchy call.
-    let mut namespaces: std::collections::BTreeSet<&str> = std::collections::BTreeSet::from([
-        super::secretsmanager_reference::REFERENCE_PATH,
-        super::global_infrastructure::SERVICES_PATH,
-    ]);
+    let mut namespaces: std::collections::BTreeSet<&str> =
+        std::collections::BTreeSet::from([super::secretsmanager_reference::REFERENCE_PATH]);
     for record in published {
         let name = canonical_name(&record.name);
         let hierarchy = name.rsplit_once('/').map_or(name, |(above, _leaf)| above);
@@ -252,8 +250,8 @@ pub fn invalid_namespace_message(path: &str) -> String {
 /// Three catalogues, read as one: the Global Infrastructure reference data AWS publishes in
 /// every Region ([`super::global_infrastructure`]), which is the same at every endpoint and
 /// is held here, the names the services that publish an image publish about it, which are
-/// projected from that service's own image state, and the names AWS Lambda publishes the ARN
-/// of a layer version of its own under, projected from that service's own published-layer
+/// projected from that service's own image state, and the names AWS publishes the ARN of a
+/// layer version of its own under, projected from the Lambda service's own published-layer
 /// catalog.
 pub fn published_records<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -290,10 +288,10 @@ pub fn published_records<Eng: Send + Sync + 'static>(
                 }),
         );
     }
-    // The layer versions AWS Lambda publishes into every Region, each advertised under the
-    // public name a client resolves its ARN by: the value is read from that service's own
-    // catalog, so the ARN this read reports is the one that service's own reads answer for
-    // and a function's `Layers` accepts.
+    // The layer versions AWS publishes into every Region as Lambda layers, each advertised
+    // under the public name a client resolves its ARN by: the value is read from that
+    // service's own catalog, so the ARN this read reports is the one that service's own reads
+    // answer for and a function's `Layers` accepts.
     records.extend(lambda::published_layer_parameters(region).into_iter().map(
         |(name, value)| published_record(region, &name, &value, lambda::PUBLISHED_AT),
     ));
@@ -406,7 +404,8 @@ fn published_record(
 /// A data type is a fact of the published RECORD, declared by whoever wrote the version: the
 /// publishers whose records declare none — the operating-system AMI aliases AWS publishes its
 /// own families under, the recommended-image hierarchies its container and cluster services
-/// publish, the Global Infrastructure reference data and the layer versions AWS Lambda publishes
+/// publish, the Global Infrastructure reference data and the layer versions AWS publishes as
+/// Lambda layers
 /// — report [`DEFAULT_DATA_TYPE`], and a publisher whose records DO declare one reports that.
 /// The Ubuntu Server hierarchy Canonical publishes the id of each supported release's current
 /// build through ([`ec2::UBUNTU_ALIAS_NAMESPACE`]) is the one such publisher of this catalog: it

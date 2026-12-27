@@ -623,3 +623,82 @@ async fn a_code_update_may_only_name_its_package_type_s_form() {
         "the new reference is resolved too"
     );
 }
+
+/// Rule 4 for a CREATE, where the package type comes from the request itself: a create that
+/// states `PackageType` `Image` and brings a .zip package contradicts the type it stated, so
+/// the refusal names the member that contradicts it; the member the type REQUIRES is reported
+/// missing only where the request brought no package member the type does not use.
+///
+/// The rows differ along which member the create brings beside — or instead of — `ImageUri`:
+/// the inline bytes, each half of the Amazon S3 location, the inline bytes TOGETHER with an
+/// `ImageUri`, and nothing at all. None of them creates a function.
+#[tokio::test]
+async fn an_image_create_may_only_name_its_package_type_s_form() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator(&engine);
+    push_image(&router, "creatable", "v1", &manifest("creatable")).await;
+    let image_uri = format!("{}:v1", repository_uri("creatable"));
+
+    // (case, the `Code` the create carries, the sentence it is refused with)
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "inline bytes instead of an ImageUri",
+            json!({ "ZipFile": zip_file(&package_bytes(32)) }),
+            "Please don't provide ZipFile when creating a function with packageType Image.",
+        ),
+        (
+            "inline bytes beside an ImageUri",
+            json!({ "ImageUri": image_uri, "ZipFile": zip_file(&package_bytes(32)) }),
+            "Please don't provide ZipFile when creating a function with packageType Image.",
+        ),
+        (
+            "an Amazon S3 location instead of an ImageUri",
+            json!({ "S3Bucket": "packages", "S3Key": "fn.zip" }),
+            "Please don't provide S3Bucket when creating a function with packageType Image.",
+        ),
+        (
+            "no package member at all",
+            json!({}),
+            "Please provide ImageUri when creating a function with packageType Image.",
+        ),
+    ];
+
+    for (index, (case, code, expected)) in rows.into_iter().enumerate() {
+        let name = format!("image-create-{index}");
+        let answer = create_function(
+            &router,
+            &json!({
+                "FunctionName": name,
+                "Role": ROLE,
+                "PackageType": "Image",
+                "Code": code,
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected 400 from CreateFunction, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_PARAMETER,
+            "case {case:?}: expected {INVALID_PARAMETER}, got {}",
+            answer.error_code()
+        );
+        assert_eq!(
+            message(&answer).as_deref(),
+            Some(expected),
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&answer)
+        );
+        let read = get_function(&router, &name).await;
+        assert_eq!(
+            read.status, 404,
+            "case {case:?}: the refused create must have made no function, got {} {}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+    }
+}

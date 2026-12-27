@@ -12,19 +12,21 @@
 //! > Amazon EC2 instances") is derived from the FIELDS the registration submitted and from
 //! > nothing else: every entry is the container-agent capability a declared feature needs, or
 //! > the container-runtime API version a declared field is carried by, or one the network
-//! > stack the task's containers are created on asks for. No attribute is required of every
-//! > revision alike, so dropping the field an entry is derived from drops that entry and
-//! > leaves the rest of the list as it was, and a revision whose fields need nothing requires
-//! > the empty list.
+//! > stack the task's containers are created on asks for — beside the single attribute a
+//! > revision requires for being run on a container instance at all, the API version that
+//! > instance's agent makes the container-create call at. So dropping the field an entry is
+//! > derived from drops that entry and leaves the rest of the list as it was, and a revision
+//! > whose fields need nothing requires that create version alone.
 //!
 //! The first table reads the rule as a DIFFERENCE: each row registers the same revision with
-//! and without one field and names the attributes that field contributes, so a constant entry
-//! — one the emulator carries for a revision that declares nothing — fails every row it is
-//! not derived from. The rows span what the rule generalises over: which field is declared
+//! and without one field and names the attributes that field contributes, so an entry the
+//! emulator carries for a revision that declares nothing — anything beyond the create version
+//! above — fails every row it is not derived from. The rows span what the rule generalises
+//! over: which field is declared
 //! (a container's own members, a member of its log configuration, a task-level member, the
 //! network mode), the KIND of field (a number, a string, a list, a map, a structure, a
 //! boolean), how many containers declare it, and the capability kinds it contributes (an
-//! agent capability, a runtime API version, several at once).
+//! agent capability, a runtime API version, several at once, none at all).
 //!
 //! The second table reads the same rule as the WHOLE list a class of revisions requires, in
 //! order, so the POSITION each attribute is reported at is read too.
@@ -232,19 +234,25 @@ fn without_depends_on() -> Value {
     })
 }
 
-/// Three containers, two of which reserve a soft memory limit.
-fn two_of_three_reserve_memory() -> Value {
+/// Three containers, two of which set a namespaced kernel parameter of their own.
+fn two_of_three_set_kernel_parameters() -> Value {
     json!({
         "networkMode": "bridge",
         "containerDefinitions": [
-            container("app", json!({ "memoryReservation": 64 })),
+            container(
+                "app",
+                json!({ "systemControls": [{ "namespace": "kernel.shmmax", "value": "1024" }] }),
+            ),
             container("sidecar", json!({})),
-            container("logger", json!({ "memoryReservation": 32 })),
+            container(
+                "logger",
+                json!({ "systemControls": [{ "namespace": "net.core.somaxconn", "value": "64" }] }),
+            ),
         ],
     })
 }
 
-/// The same three containers, none of them reserving one.
+/// The same three containers, none of them setting one.
 fn three_plain_containers() -> Value {
     json!({
         "networkMode": "bridge",
@@ -298,22 +306,22 @@ fn with_ecr_image() -> Value {
 
 const DIFFERENCE_ROWS: &[DifferenceRow] = &[
     DifferenceRow {
-        case: "the soft memory limit one container is reserved",
+        case: "the soft memory limit one container is reserved, which needs no capability",
         declared: with_memory_reservation,
         dropped: plain_bridge,
-        contributes: &[DOCKER_1_21],
+        contributes: &[],
     },
     DifferenceRow {
-        case: "two of three containers reserving a soft memory limit report it once",
-        declared: two_of_three_reserve_memory,
+        case: "two of three containers setting a kernel parameter report it once",
+        declared: two_of_three_set_kernel_parameters,
         dropped: three_plain_containers,
-        contributes: &[DOCKER_1_21],
+        contributes: &[DOCKER_1_24],
     },
     DifferenceRow {
-        case: "hosts-file entries appended to one container",
+        case: "hosts-file entries appended to one container, which need no capability",
         declared: with_extra_hosts,
         dropped: plain_bridge,
-        contributes: &[DOCKER_1_21],
+        contributes: &[],
     },
     DifferenceRow {
         case: "a namespaced kernel parameter",
@@ -396,9 +404,9 @@ const DIFFERENCE_ROWS: &[DifferenceRow] = &[
 ];
 
 /// RULE: an attribute is there because a FIELD needs it — dropping that field drops exactly
-/// the attributes it contributes and leaves the rest of the list as it was, so no attribute
-/// is required of every revision alike and a revision whose fields need nothing requires
-/// none.
+/// the attributes it contributes and leaves the rest of the list as it was, so the only entry
+/// a revision carries without declaring anything is the API version its containers are created
+/// at.
 #[tokio::test]
 async fn every_attribute_is_derived_from_a_field_the_registration_declared() {
     let router = service();
@@ -519,6 +527,16 @@ fn awsvpc_probe_and_wait() -> Value {
     })
 }
 
+/// An `awsvpc` revision the registration pinned to the caller's OWN capacity, where a
+/// container instance runs the task.
+fn awsvpc_pinned_to_ec2() -> Value {
+    json!({
+        "networkMode": "awsvpc",
+        "requiresCompatibilities": ["EC2"],
+        "containerDefinitions": [container("app", json!({}))],
+    })
+}
+
 const LIST_ROWS: &[ListRow] = &[
     ListRow {
         case: "a task-sized awsvpc revision declaring nothing further",
@@ -553,19 +571,25 @@ const LIST_ROWS: &[ListRow] = &[
         ],
     },
     ListRow {
+        case: "an awsvpc revision pinned to the caller's own capacity",
+        request: awsvpc_pinned_to_ec2,
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+    },
+    ListRow {
         case: "a bridge revision whose only feature is a probe",
         request: with_health_check,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
     },
     ListRow {
         case: "a bridge revision declaring nothing at all",
         request: plain_bridge,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
 ];
 
 /// RULE, read as the WHOLE list: each attribute is reported at the position the derivation
 /// puts it — the capabilities each container's own fields need first, container by container,
+/// then the API version the containers are created at where an instance can run the revision,
 /// then the revision's own, the network stack its containers are created on, and last the
 /// runtime API version a probe and the startup-ordering feature are carried by.
 #[tokio::test]

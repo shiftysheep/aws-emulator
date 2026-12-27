@@ -138,6 +138,64 @@ pub fn node_id_of(node_arn: &str) -> &str {
 /// (`appliance-node`), as the word a message about one uses.
 pub const NODE_RESOURCE_LABEL: &str = "Node";
 
+/// The `ResourceNotFoundException` every operation addressed by a `ResourceProviderArn`
+/// answers when this emulator holds no such resource provider in the Region the request was
+/// signed for.
+///
+/// Worded by [`resource_not_found`], and the identifier it names is the provider's own — the
+/// id the `ResourceProviderArn` ends with (`:resource-provider:<type>/<id>`), not the whole
+/// ARN — exactly as [`appliance_not_found`] names an appliance by its.
+#[must_use]
+pub fn resource_provider_not_found(provider_arn: &str) -> ResourceNotFoundException {
+    resource_not_found(
+        RESOURCE_PROVIDER_RESOURCE_LABEL,
+        resource_provider_id_of(provider_arn),
+    )
+}
+
+/// The resource provider's OWN identifier: the segment its `ResourceProviderArn` ends with
+/// (`:resource-provider:[a-z0-9-]{1,30}/[a-z0-9]{1,36}`, so the type and the id it names). A
+/// value that is not a provider ARN at all — one the request boundary's own pattern check
+/// would have refused first — is named as it arrived.
+///
+/// Stated once so every message that names a resource provider names it identically.
+#[must_use]
+pub fn resource_provider_id_of(provider_arn: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(
+        provider_arn,
+        crate::state::RESOURCE_PROVIDER_RESOURCE_TYPE,
+    )
+    .unwrap_or(provider_arn)
+}
+
+/// How this service's refusals NAME the resource-provider resource: the resource type a
+/// `ResourceProviderArn` carries (`resource-provider`), as the words a message about one
+/// opens with.
+pub const RESOURCE_PROVIDER_RESOURCE_LABEL: &str = "Resource provider";
+
+/// The `ConflictException` an operation answers when the RESOURCE PROVIDER it names cannot
+/// serve the request in the status it stands in.
+///
+/// The same sentence [`appliance_state_conflict`] words, about the provider instead: the
+/// operation that could not be performed, the provider's own identifier
+/// ([`resource_provider_id_of`]), the status it stands in, and the statuses the operation
+/// admits.
+#[must_use]
+pub fn resource_provider_state_conflict(
+    action: &str,
+    provider_arn: &str,
+    status: &str,
+    required: &[&str],
+) -> ConflictException {
+    resource_state_conflict(
+        action,
+        &RESOURCE_PROVIDER_RESOURCE_LABEL.to_lowercase(),
+        resource_provider_id_of(provider_arn),
+        status,
+        required,
+    )
+}
+
 /// The `ResourceNotFoundException` an operation addressed by a `TaggableResourceArn` answers
 /// when this emulator holds no such resource in the Region the request was signed for.
 ///
@@ -314,6 +372,26 @@ pub fn appliance_quota_exceeded(limit: usize) -> ServiceQuotaExceededException {
         service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
     }
 }
+/// The `ServiceQuotaExceededException` a resource-provider create answers when this emulator
+/// already holds as many providers as it may.
+///
+/// Worded as [`appliance_quota_exceeded`] words the appliance's: the model's own sentence for
+/// the shape followed by the ceiling that was reached, with `ResourceType` the one value
+/// `ServiceQuotaResourceType` carries and `ResourceId` the account the quota is counted
+/// within.
+#[must_use]
+pub fn resource_provider_quota_exceeded(limit: usize) -> ServiceQuotaExceededException {
+    ServiceQuotaExceededException {
+        message: format!(
+            "The request would exceed a service quota: this account already holds the \
+             maximum of {limit} resource providers."
+        ),
+        resource_type: Some(SERVICE_QUOTA_RESOURCE_TYPE_ACCOUNT.to_string()),
+        resource_id: Some(::engine::emulator_account_id().to_string()),
+        service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+    }
+}
+
 /// The one value `ServiceQuotaResourceType` carries, as
 /// [`SERVICE_QUOTA_RESOURCE_TYPE_VALUES`] publishes it.
 pub const SERVICE_QUOTA_RESOURCE_TYPE_ACCOUNT: &str = "ACCOUNT";

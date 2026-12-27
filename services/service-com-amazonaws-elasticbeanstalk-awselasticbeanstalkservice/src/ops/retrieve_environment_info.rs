@@ -156,6 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // found, returns an InvalidParameterValue error."
             let environment_id = store
                 .environment_id_for(
+                    &region,
                     input.environment_id.as_deref(),
                     input.environment_name.as_deref(),
                 )

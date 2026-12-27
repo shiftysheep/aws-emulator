@@ -96,13 +96,16 @@ pub fn unable_to_assume_provided_role_message(role_arn: &str) -> String {
 /// rather than the task's, because the role was configured on the resource rather than passed
 /// for one placement ([`unable_to_assume_provided_role_message`] is the latter).
 ///
-/// The sentence carries exactly what is ESTABLISHED about this refusal class: the fixed text
-/// Amazon ECS opens it with and the role the request named, quoted as that text quotes it. It
-/// states no remedy clause, because no remedy clause is established for this class — the one
-/// the task-role refusal states belongs to that refusal, and writing it here would be this
-/// emulator's wording presented as Amazon ECS's.
+/// The sentence is two sentences, and only the role is variable: the fixed text Amazon ECS
+/// opens it with, the role the request named quoted as that text quotes it, and the remedy
+/// clause Amazon ECS closes it with — the trust relationship of the role that was configured,
+/// which is the caller's one remedy and the only part that states the cause. Dropping that
+/// clause is dropping fixed text of the refusal, not withholding an unestablished one.
 pub fn unable_to_assume_infrastructure_role_message(role_arn: &str) -> String {
-    format!("ECS was unable to assume the configured ECS Infrastructure Role '{role_arn}'.")
+    format!(
+        "ECS was unable to assume the configured ECS Infrastructure Role '{role_arn}'. Please \
+         verify that the role being passed has the proper trust relationship with Amazon ECS."
+    )
 }
 
 /// Whether a trust document is a policy that does not let [`ECS_TASKS_SERVICE_PRINCIPAL`]

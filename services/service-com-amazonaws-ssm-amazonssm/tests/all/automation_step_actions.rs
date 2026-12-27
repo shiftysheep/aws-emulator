@@ -308,6 +308,42 @@ pub(crate) fn pick_up(engine: &Arc<engine::InMemoryEngine>) {
     }
 }
 
+/// How long a case that asserts what an execution reports BEFORE its pickup holds that pickup
+/// off for.
+///
+/// Generous on purpose: the hold is taken in the statement after the start, before anything has
+/// read the execution, so no case ever waits this out — it only has to outlast the case that
+/// took it.
+pub(crate) const PICKUP_HELD_FOR: Duration = Duration::from_secs(3_600);
+
+/// Hold off the pickup `execution_id` of `region` is waiting for, so the span before it cannot
+/// close while a case asserts what the execution reports there.
+///
+/// The twin of [`pick_up`]: the service performs the pickup it owes on its own clock whether or
+/// not anybody reads (`crate::state::automation_bus_events`), so a case that asserts the state
+/// BEFORE that transition pins the stored instant exactly as one that looks past it moves the
+/// clock to it — neither of them turning on how fast the host runs. Only the one execution the
+/// case means is held, so a sibling the same Region holds goes on as it was.
+pub(crate) fn hold_pickup(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    execution_id: &str,
+) {
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    let execution = store
+        .automation_executions
+        .get_mut(&(region.to_string(), execution_id.to_string()))
+        .unwrap_or_else(|| {
+            panic!("the store must hold the execution {execution_id:?} of {region:?} to hold")
+        });
+    // A child its parent has not released yet is already waiting on the parent rather than on
+    // an instant, so there is no pickup of its own to hold off.
+    if execution.runnable_at.is_some() {
+        execution.runnable_at = Some(SystemTime::now() + PICKUP_HELD_FOR);
+    }
+}
+
 /// One step of an execution, by name.
 pub(crate) fn step(execution: &Value, name: &str) -> Value {
     execution["StepExecutions"]

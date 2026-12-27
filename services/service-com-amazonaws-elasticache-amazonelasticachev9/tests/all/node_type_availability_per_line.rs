@@ -5,19 +5,21 @@
 //!
 //! The rule under test: a parameter whose value the cache node type fixes
 //! publishes one `CacheNodeType`/`Value` pair per cache node type a new cluster
-//! can be created on that the family's own engine LINE can run, so a node type
-//! family the service publishes only from a later engine release onward is
-//! reported by the lines that reach that release and by no line below it —
-//! which is why an older line's list is narrower than a newer line's and the two
-//! can never be the same list.
+//! can be created on, and the value it carries is that node type's own published
+//! capacity or the share of it the parameter is. The value is the NODE's figure,
+//! which no engine release changes, so every published family reports the same
+//! node types — the families whose line predates the release a node type family
+//! became available on included, and whatever the engine catalog the family
+//! draws on. The families the node-type catalogue holds apart as the previous
+//! generation, for which "creation of new clusters is not supported", are
+//! reported by no family at all: the value is what a caller sizes a cluster it is
+//! creating or scaling from.
 //!
-//! The releases are the node-type catalogue's own: the families it gates on an
-//! engine version carry the floor `CacheNodeType`'s documentation states for
-//! them — see [`GATED_NODE_TYPE_FAMILIES`] — and the families it gates on
-//! nothing are reported by every line. The families the same catalogue holds
-//! apart as the previous generation, for which "creation of new clusters is not
-//! supported", are reported by no line at all: the value is what a caller sizes
-//! a cluster it is creating or scaling from.
+//! Which node types a cluster of a given engine VERSION may be created on is the
+//! separate question the catalogue's engine-version gate answers — see
+//! [`GATED_NODE_TYPE_FAMILIES`], asserted here to be published by every family
+//! whatever its line, because a per-node-type default is a catalog fact about the
+//! node and not a statement about what that family's releases may launch.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`], the parameter
@@ -25,13 +27,13 @@
 //! driver in [`crate::custom_group_parameter_catalog`]; only the HTTP status and
 //! the XML body are inspected, so a list that was not projected from the
 //! persisted catalog cannot pass. The tables below range over what the rule
-//! generalises over — the ENGINE catalog, the family's version line (lines below
-//! a floor, the line that reaches it and lines above it), the node type FAMILY
-//! (each family the model gives a floor and families it gives none), the node
-//! SIZE, the node-type-scoped parameter and the read that reports it (a family
-//! default group, a group of one's own and the engine defaults of a family) — so
-//! the one family and the one node type a recorded call happens to name are each
-//! one row of many.
+//! generalises over — the ENGINE catalog, the family's version line (the oldest
+//! line of each engine, the lines around every published release and the newest
+//! line), the node type FAMILY (each family the model gates on a release and
+//! families it gates on none), the node SIZE, the node-type-scoped parameter and
+//! the read that reports it (a family default group, a group of one's own and the
+//! engine defaults of a family) — so the one family and the one node type a
+//! recorded call happens to name are each one row of many.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,6 +55,11 @@ use crate::node_type_scoped_parameter_inventory::{published_node_types, scoped_p
 /// reading `ops::list_allowed_node_type_modifications::NODE_TYPE_FAMILIES`
 /// carries as `version_gated`. Written out here rather than read off that table
 /// so a table that drifts fails this suite instead of agreeing with itself.
+///
+/// That gate is on what a cluster of an engine version may be CREATED on. A
+/// per-node-type parameter default is the node's own capacity, so these families
+/// are published by every family's catalog, the lines below their release
+/// included — which is what [`LINES_BELOW_THE_GATED_FLOOR`] is asserted on.
 const GATED_NODE_TYPE_FAMILIES: [&str; 3] = ["cache.m6g.", "cache.r6g.", "cache.t4g."];
 
 /// The published parameter group families whose engine line ends BELOW the
@@ -116,18 +123,20 @@ fn previous_generation(cache_node_type: &str) -> bool {
 
 /// The cache node types `family` must report a node-type-scoped value for: the
 /// node types the published node-type catalogue names, less the previous
-/// generation no new cluster is created on and less the ones whose family needs
-/// a release this family's line does not reach.
+/// generation no new cluster is created on — the same list for every published
+/// family, because a per-node-type value is the node's own capacity.
 ///
 /// `pub(crate)` because the suites that assert the WHOLE list of one family read
 /// the same expectation, and a second copy of it would be a second thing to keep
 /// correct.
 pub(crate) fn expected_node_types(family: &str) -> BTreeSet<String> {
-    let below = LINES_BELOW_THE_GATED_FLOOR.contains(&family);
+    assert!(
+        state::PARAMETER_GROUP_FAMILIES.contains(&family),
+        "case {family}: a published parameter group family"
+    );
     published_node_types()
         .into_iter()
         .filter(|node_type| !previous_generation(node_type))
-        .filter(|node_type| !(below && gated(node_type)))
         .collect()
 }
 
@@ -135,38 +144,41 @@ pub(crate) fn expected_node_types(family: &str) -> BTreeSet<String> {
 /// reports a node-type-scoped value for it.
 ///
 /// The rows cover each node type family the catalogue gates, at several sizes,
-/// on lines below the floor, on the line that reaches it and on lines above it,
-/// in both engine catalogs — node type families the catalogue gates on nothing,
-/// including the later Arm generations it does not gate, which every line
-/// reports — and the previous generation, which no line reports.
+/// on lines below the release it names, on the line that reaches it and on lines
+/// above it, in both engine catalogs — node type families the catalogue gates on
+/// nothing, including the later Arm generations it does not gate — and the
+/// previous generation, which no family reports.
 const COVERAGE: [(&str, &str, bool); 24] = [
-    // The Memcached floor: the 1.4 line is below it, the 1.5 line reaches it.
-    ("memcached1.4", "cache.m6g.large", false),
-    ("memcached1.4", "cache.r6g.16xlarge", false),
-    ("memcached1.4", "cache.t4g.micro", false),
+    // The Memcached engine floor of the gated families: the 1.4 line is below
+    // it, the 1.5 line reaches it, and the per-node-type default is published
+    // either way.
+    ("memcached1.4", "cache.m6g.large", true),
+    ("memcached1.4", "cache.r6g.16xlarge", true),
+    ("memcached1.4", "cache.t4g.micro", true),
     ("memcached1.4", "cache.m7g.2xlarge", true),
     ("memcached1.4", "cache.m5.large", true),
     ("memcached1.4", "cache.c1.xlarge", false),
     ("memcached1.5", "cache.m6g.large", true),
     ("memcached1.5", "cache.t4g.micro", true),
     ("memcached1.6", "cache.r7g.16xlarge", true),
-    // The Redis OSS floor: the lines up to 4 are below it, the 5 line reaches
-    // it, and the lines above it keep the node types.
-    ("redis2.6", "cache.m6g.large", false),
-    ("redis2.6", "cache.r6g.large", false),
-    ("redis2.6", "cache.t4g.small", false),
+    // The Redis OSS engine floor of the gated families, with the lines below it,
+    // the line that reaches it and the lines above it.
+    ("redis2.6", "cache.m6g.large", true),
+    ("redis2.6", "cache.r6g.large", true),
+    ("redis2.6", "cache.t4g.small", true),
     ("redis2.6", "cache.m7g.16xlarge", true),
     ("redis2.6", "cache.r7g.xlarge", true),
     ("redis2.6", "cache.m4.large", true),
     ("redis2.6", "cache.r4.16xlarge", true),
-    ("redis2.8", "cache.t4g.medium", false),
-    ("redis3.2", "cache.m6g.8xlarge", false),
-    ("redis4.0", "cache.r6g.2xlarge", false),
+    ("redis2.8", "cache.t4g.medium", true),
+    ("redis3.2", "cache.m6g.8xlarge", true),
+    ("redis4.0", "cache.r6g.2xlarge", true),
     ("redis4.0", "cache.t3.medium", true),
     ("redis5.0", "cache.m6g.large", true),
     ("redis5.0", "cache.r7g.16xlarge", true),
     ("redis6.x", "cache.t4g.micro", true),
-    ("valkey9", "cache.m7g.large", true),
+    // The previous generation, which no family publishes a default for.
+    ("valkey9", "cache.m3.2xlarge", false),
 ];
 
 /// The node types every node-type-scoped row of `reply` reports a value for,
@@ -203,7 +215,7 @@ fn reported_node_types(case: &str, reply: &Reply) -> BTreeSet<String> {
 }
 
 #[tokio::test]
-async fn a_line_reports_the_node_types_it_can_run_and_no_others() {
+async fn every_family_reports_the_node_types_a_new_cluster_runs_and_no_others() {
     let emulator = Emulator::new();
 
     // The axes: the family's line, the node type family and size, the
@@ -248,7 +260,7 @@ async fn a_line_reports_the_node_types_it_can_run_and_no_others() {
                     let number: i64 = value.as_deref().unwrap_or_default().parse().unwrap_or(0);
                     assert!(
                         number > 0,
-                        "case {case}: a node type this line runs fixes a positive value, got \
+                        "case {case}: a node type a new cluster runs fixes a positive value, got \
                          {value:?}"
                     );
                 }
@@ -258,7 +270,7 @@ async fn a_line_reports_the_node_types_it_can_run_and_no_others() {
 }
 
 #[tokio::test]
-async fn every_family_reports_exactly_the_node_types_its_line_runs() {
+async fn every_family_reports_exactly_the_node_types_a_new_cluster_runs() {
     let emulator = Emulator::new();
 
     // The whole list, on every published family rather than a sample of them,
@@ -267,7 +279,16 @@ async fn every_family_reports_exactly_the_node_types_its_line_runs() {
         let expected = expected_node_types(family);
         assert!(
             !expected.is_empty(),
-            "case {family}: every published line runs node types"
+            "case {family}: every published family runs node types"
+        );
+        // The gated families are in that list whatever the family's line: the
+        // engine-version gate is on what a cluster may be created on, not on
+        // which node types a catalog publishes a default for.
+        let below = LINES_BELOW_THE_GATED_FLOOR.contains(&family);
+        assert!(
+            expected.iter().any(|node_type| gated(node_type)),
+            "case {family} (its line ends below the release the gated families name: {below}): \
+             the gated node type families are published too, got {expected:?}"
         );
         for (read, reply) in [
             (
@@ -285,22 +306,24 @@ async fn every_family_reports_exactly_the_node_types_its_line_runs() {
             let reported_types = reported_node_types(&case, &reply);
             assert_eq!(
                 reported_types, expected,
-                "case {case}: expected the node types this line runs"
+                "case {case}: expected the node types a new cluster runs"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn a_newer_line_runs_every_node_type_an_older_line_of_its_engine_runs() {
+async fn every_line_of_an_engine_reports_the_same_node_types_and_the_same_values() {
     let emulator = Emulator::new();
 
-    // The invariant behind the rule: a node type family is published from a
-    // release ONWARD, so inside one engine catalog the lists only grow with the
-    // line — a node type an older line reports is reported by every newer one,
-    // and the value it fixes is the node type's own either way.
+    // The invariant behind the rule: a per-node-type value is the node type's
+    // own capacity, or a published share of it, so inside one engine catalog
+    // every line reports the same node types and the same value for each —
+    // a line below the release a node type family needs included, because what
+    // that release gates is which clusters may be created on it.
     //
-    // One line's reading: the family and the value each node type it runs fixes.
+    // One line's reading: the family and the value each node type it reports
+    // fixes.
     type Line = (String, BTreeMap<String, String>);
     let mut per_engine: BTreeMap<String, Vec<Line>> = BTreeMap::new();
     for family in state::PARAMETER_GROUP_FAMILIES {
@@ -340,8 +363,13 @@ async fn a_newer_line_runs_every_node_type_an_older_line_of_its_engine_runs() {
                 .collect();
             assert!(
                 missing.is_empty(),
-                "case {case}: a newer line runs every node type an older one runs, got \
+                "case {case}: every line of one engine reports the same node types, got \
                  {missing:?} missing"
+            );
+            assert_eq!(
+                older.len(),
+                newer.len(),
+                "case {case}: every line of one engine reports the same node types"
             );
             for (node_type, value) in older {
                 assert_eq!(

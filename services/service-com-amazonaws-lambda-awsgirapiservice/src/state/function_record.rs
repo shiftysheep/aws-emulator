@@ -252,6 +252,21 @@ pub struct FunctionRecord {
     /// execution however it is addressed, and the map's order is stable. Bounded by
     /// [`MAX_DURABLE_EXECUTIONS`].
     pub durable_executions: BTreeMap<String, DurableExecutionRecord>,
+    /// The chained invocations of ANOTHER durable execution that are about to start an
+    /// execution OF THIS FUNCTION, keyed by the `DurableExecutionName` the start will register
+    /// it under.
+    ///
+    /// A chained invocation is one operation of the execution that took it, and the model
+    /// reports the handle of the execution it started on that operation's own start event
+    /// (`ChainedInvokeStartedDetails$DurableExecutionArn`) — so a client reading the invoking
+    /// execution's history while the child still runs can address that child. The child's
+    /// handle exists only once the invocation REGISTERS it, which is after the event was
+    /// appended, so the invocation reserves the name it will be registered under here and the
+    /// registration names the child on the invoking execution's event
+    /// ([`crate::state::durable_steps::name_chained_child`]). An entry is removed by the start
+    /// that consumes it, and bounded by
+    /// [`crate::state::durable_steps::MAX_CHAINED_INVOKE_ORIGINS`].
+    pub chained_invoke_origins: BTreeMap<String, crate::state::ChainedInvokeOrigin>,
     /// The durable execution JOBS of this function, keyed by the id this emulator minted for
     /// each — the id every operation on a job addresses it by — so the map's order is stable.
     /// A job is a resource OF the function (`ListDurableExecutionJobs` "returns the jobs for a

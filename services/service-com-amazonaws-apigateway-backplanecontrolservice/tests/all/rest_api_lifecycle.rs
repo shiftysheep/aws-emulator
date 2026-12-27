@@ -1636,6 +1636,39 @@ pub(crate) async fn resource_paths(gateway: &Gateway, api: &str) -> Vec<String> 
         .collect()
 }
 
+/// Write `authorization_type` onto the STORED method `verb` of `resource`, in the shared
+/// store the handlers wrote.
+///
+/// For the one method class no control-plane call can configure: an `authorizationType`
+/// outside the set the member publishes, which `PutMethod` and `UpdateMethod` both refuse
+/// (`crate::method_authorization_type_catalog` pins that refusal). A stage serving such a
+/// method cannot authorize the call at all, which is the api-configuration-error class the
+/// data plane answers through — so a suite that drives THAT class writes the record the only
+/// way it can exist, rather than through a call the service refuses.
+///
+/// Written BEFORE the api is deployed, because a stage decides a call from the method as the
+/// DEPLOYMENT snapshotted it.
+pub(crate) fn store_authorization_type(
+    gateway: &Gateway,
+    api: &str,
+    resource: &str,
+    verb: &str,
+    authorization_type: &str,
+) {
+    let state = service_com_amazonaws_apigateway_backplanecontrolservice::state::service_state(
+        gateway.engine(),
+    )
+    .expect("the service is mounted on the shared in-memory engine");
+    let mut store = state.lock();
+    let method = store
+        .rest_apis
+        .get_mut(api)
+        .and_then(|api| api.resources.get_mut(resource))
+        .and_then(|resource| resource.methods.get_mut(verb))
+        .expect("the method the case put is in the store");
+    method.authorization_type = authorization_type.to_string();
+}
+
 /// Assert one bounded-member case: at the bound the request is served, one past it the
 /// request is refused with the modelled `BadRequestException`.
 async fn expect_bounded(

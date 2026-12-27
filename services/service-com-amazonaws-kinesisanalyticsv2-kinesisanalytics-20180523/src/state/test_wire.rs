@@ -211,6 +211,37 @@ pub(crate) async fn describe_application(
     answered["ApplicationDetail"].clone()
 }
 
+/// How long a suite waits for a status the clock OWES an application, and how often it looks
+/// again. Generous: a loaded host takes longer to make a transition due and still passes.
+pub(crate) const SETTLE_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(60);
+
+/// How often [`await_application_status`] looks again.
+const POLL_INTERVAL: ::std::time::Duration = ::std::time::Duration::from_millis(20);
+
+/// Look again until `name` reports `settled`, or [`SETTLE_DEADLINE`] passes.
+///
+/// A status the clock owes becomes due without any further call, so what a suite waits for is
+/// the CONDITION: a slow host waits longer rather than failing.
+pub(crate) async fn await_application_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    settled: &str,
+) {
+    let give_up_at = tokio::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let detail = describe_application(router, case, name).await;
+        if detail["ApplicationStatus"].as_str() == Some(settled) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < give_up_at,
+            "case {case:?}: expected {name} to settle at {settled}, got {detail}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The Amazon S3 bucket a suite stages its objects in, as a `BucketARN`.
 pub(crate) fn bucket_arn(bucket: &str) -> String {
     format!("arn:aws:s3:::{bucket}")
@@ -297,6 +328,39 @@ pub(crate) async fn object_encryption(
             .map(|algorithm| algorithm.as_str().to_string()),
         headed.ssekms_key_id().map(str::to_string),
     )
+}
+
+/// The `SnapshotInfoDetails` `DescribeSnapshot` reports for one snapshot, read ONCE: what a
+/// client that re-reads a snapshot sees at this instant, with no waiting of its own.
+pub(crate) async fn snapshot_details(
+    router: &MultiServiceRouter,
+    case: &str,
+    snapshot: &str,
+) -> Value {
+    let (status, answered) = call(router, "DescribeSnapshot", &json!({"SnapshotName": snapshot})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeSnapshot got {status} {answered}"
+    );
+    answered["SnapshotInfoDetails"].clone()
+}
+
+/// The `ContentLength` the object store reports for one object — what a client that consumes
+/// an export reads off a `HeadObject` before it fetches the bytes.
+pub(crate) async fn object_content_length(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) -> i64 {
+    s3_client(router)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the object {key} must be held, got {error:?}"))
+        .content_length()
+        .unwrap_or_default()
 }
 
 /// The BYTES one object holds, read back through the object store that holds them.

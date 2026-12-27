@@ -114,8 +114,9 @@ pub(crate) async fn fixture(repository: &str) -> Fixture {
 struct PostCase {
     label: &'static str,
     content: String,
-    /// Whether the request names the before commit (a comment on the initial
-    /// commit has no before side).
+    /// Whether the request names the before commit. A comparison that names none
+    /// is only admissible on the repository's INITIAL commit, so a row that omits
+    /// it comments on the fixture's first commit instead of its tip.
     with_before: bool,
     /// The `location` as sent, and the one the service must report back.
     sent_location: Option<Value>,
@@ -215,9 +216,18 @@ async fn a_posted_comment_is_read_back_from_state() {
 
     for case in post_cases() {
         let label = case.label;
+        // The side of the comparison the comment is filed under: a row that names
+        // no before commit comments on the repository's initial commit (the
+        // fixture's first write), the one comparison that needs no before side, so
+        // the file's blob in that side is that commit's version of it.
+        let (after_commit, after_blob) = if case.with_before {
+            (&fixture.after_commit, &fixture.after_blob)
+        } else {
+            (&fixture.before_commit, &fixture.before_blob)
+        };
         let mut input = json!({
             "repositoryName": fixture.repository,
-            "afterCommitId": fixture.after_commit,
+            "afterCommitId": after_commit,
             "content": case.content,
             "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
@@ -237,7 +247,7 @@ async fn a_posted_comment_is_read_back_from_state() {
         );
         assert_eq!(
             posted.pointer("/afterCommitId"),
-            Some(&json!(fixture.after_commit)),
+            Some(&json!(after_commit)),
             "case {label:?}: expected the after commit, got {posted}"
         );
         assert_eq!(
@@ -256,7 +266,7 @@ async fn a_posted_comment_is_read_back_from_state() {
         let expects_blobs = case.sent_location.is_some();
         assert_eq!(
             posted.pointer("/afterBlobId").cloned(),
-            expects_blobs.then(|| json!(fixture.after_blob)),
+            expects_blobs.then(|| json!(after_blob)),
             "case {label:?}: expected the after blob of {PATH}, got {posted}"
         );
         assert_eq!(
@@ -540,13 +550,15 @@ async fn a_post_that_names_what_the_service_does_not_hold_is_refused() {
     }
 
     // BEFORE needs a before side to be read in, so it is not valid on a
-    // comparison that has none.
+    // comparison that has none — the comparison a request may name with no before
+    // commit at all, which is the one whose after side is the repository's initial
+    // commit.
     let code = error(
         &fixture.router,
         "PostCommentForComparedCommit",
         &json!({
             "repositoryName": fixture.repository,
-            "afterCommitId": fixture.after_commit,
+            "afterCommitId": fixture.before_commit,
             "content": "a comment",
             "clientRequestToken": crate::wire::fresh_client_request_token(),
             "location": {
@@ -790,6 +802,7 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
         &json!({
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
+            "beforeCommitId": fixture.before_commit,
             "content": "react to me",
             "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
@@ -936,6 +949,7 @@ async fn a_reaction_value_outside_the_catalog_is_refused_and_changes_nothing() {
         &json!({
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
+            "beforeCommitId": fixture.before_commit,
             "content": "react to me with something the catalog does not hold",
             "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
@@ -1022,6 +1036,7 @@ async fn a_comment_holds_a_bounded_number_of_principals_reactions() {
         &json!({
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
+            "beforeCommitId": fixture.before_commit,
             "content": "reacted to by a crowd",
             "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),

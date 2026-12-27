@@ -835,6 +835,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|options| options.enabled)
             == Some(true);
         let input_dry_run_mode = input.dry_run_mode.clone();
+        // The ADDRESS FAMILIES the domain is reached over as the call arrived at it, read
+        // here with the switches above: whether a change may move them is decided from the
+        // value the domain already holds.
+        let stored_ip_address_type = merged.ip_address_type.clone();
         // The cluster and the storage the domain RUNS, and the ones the request asks
         // for, all read before the merge below moves the copy and consumes the request:
         // which properties a change moves is what decides the kind of deployment
@@ -914,6 +918,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored_node_to_node_encryption,
             input.node_to_node_encryption_options.as_ref(),
         ) {
+            return Err(UpdateDomainConfigErrorModeled::ValidationException(refusal).into());
+        }
+
+        // ... and the ADDRESS FAMILIES a domain is reached over are fixed once it is
+        // provisioned in dual-stack mode: the dual-stack setting is what provisions the
+        // version 2 endpoint beside the IPv4 one (`DomainStatus$EndpointV2`), so a change
+        // away from it would withdraw an endpoint clients are already configured with. It is
+        // decided from the STORED record and the request alone, for the reason the switches
+        // above are, and the domain keeps the value it had
+        // ([`crate::service::domain_configuration::ip_address_type_change_refusal`]).
+        if let Some(refusal) =
+            crate::service::domain_configuration::ip_address_type_change_refusal(
+                stored_ip_address_type.as_deref(),
+                input.ip_address_type.as_deref(),
+            )
+        {
             return Err(UpdateDomainConfigErrorModeled::ValidationException(refusal).into());
         }
 

@@ -14,7 +14,9 @@
 //! naming a topic nobody created, or one whose policy admits nobody, satisfies the model.
 //!
 //! The validation is the PUBLISH itself: Image Builder publishes a notification of its own
-//! validation event to the topic, and what Amazon SNS answers is what decides the request. So
+//! validation event to the topic — a body naming the event and the one message attribute that
+//! event class carries ([`VALIDATION_ATTRIBUTE_NAME`]) — and what Amazon SNS answers is what
+//! decides the request. So
 //! one call establishes both halves — a topic that does not exist and a topic the caller may
 //! not publish to each answer for themselves — and anything subscribed to the topic observes
 //! the validation event, which is the recorded behaviour of the real service: a queue
@@ -125,6 +127,36 @@ fn validation_notification(operation: &str) -> String {
     ::serde_json::json!({ "name": validation_event_name(operation) }).to_string()
 }
 
+/// The one message attribute the validation notification carries, as the event class names it.
+///
+/// Recorded behaviour of the real service: the notification published while a topic's publish
+/// permission is exercised carries a single attribute under this name. Nothing in the key, the
+/// type or the value is per-request — no ARN, no id, no timestamp and nothing the caller
+/// supplied — so a subscription filter policy keyed on it matches every validation notification
+/// of every configuration.
+const VALIDATION_ATTRIBUTE_NAME: &str = "EC2ImageBuilder";
+
+/// The type that attribute's value is published as: text
+/// (`smithy_query(query="doc",shape="MessageAttributeValue",member="DataType")` names `String`
+/// for a value that is not bytes or a number).
+const VALIDATION_ATTRIBUTE_TYPE: &str = "String";
+
+/// The fixed text that attribute carries, which states what the publish is for.
+const VALIDATION_ATTRIBUTE_VALUE: &str = "Validating SNS Topic publish permissions";
+
+/// That attribute as one published `MessageAttributeValue`.
+///
+/// `None` only where the SDK will not build the attribute at all, in which case the publish is
+/// still made — the validation is the publish, and an attribute that could not be built is not a
+/// fact about the topic.
+fn validation_attribute() -> Option<::aws_sdk_sns::types::MessageAttributeValue> {
+    ::aws_sdk_sns::types::MessageAttributeValue::builder()
+        .data_type(VALIDATION_ATTRIBUTE_TYPE)
+        .string_value(VALIDATION_ATTRIBUTE_VALUE)
+        .build()
+        .ok()
+}
+
 /// What validating the topic a request named established.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SnsTopicValidation {
@@ -158,12 +190,17 @@ pub async fn validate_sns_topic<Eng: Send + Sync + 'static>(
     let session = forward_access_session(engine, ctx, region);
     // The ARN itself rides the in-process request as its `TopicArn` PARAMETER, where Amazon SNS
     // resolves it against its own store: it is not, and cannot become, an address.
-    let answer = sns_client(ctx, region, session.as_ref())
+    let mut publish = sns_client(ctx, region, session.as_ref())
         .publish()
         .topic_arn(topic_arn)
-        .message(validation_notification(operation))
-        .send()
-        .await;
+        .message(validation_notification(operation));
+    // The notification is published with the event class's own message attribute beside its
+    // body, so a subscriber filtering or routing on that attribute observes this notification
+    // as the validation event it is.
+    if let Some(attribute) = validation_attribute() {
+        publish = publish.message_attributes(VALIDATION_ATTRIBUTE_NAME, attribute);
+    }
+    let answer = publish.send().await;
     match answer {
         Ok(_) => SnsTopicValidation::Published,
         // Amazon SNS itself decided the publish: that no topic exists under that ARN, or that
@@ -457,5 +494,57 @@ mod tests {
             seen.last(),
             "each operation's validation event must name itself, got {seen:?}"
         );
+    }
+
+    /// RULE: the validation notification carries ONE message attribute, whose name, type and
+    /// value are fixed text for this event class — the same for every operation that validates a
+    /// topic and for every request, so nothing of the request or of the state reaches it.
+    #[test]
+    fn the_notification_carries_one_fixed_message_attribute() {
+        let attribute =
+            validation_attribute().expect("the validation attribute must be publishable");
+        assert_eq!(
+            attribute.data_type(),
+            VALIDATION_ATTRIBUTE_TYPE,
+            "expected the attribute's type {VALIDATION_ATTRIBUTE_TYPE:?}, got {:?}",
+            attribute.data_type()
+        );
+        assert_eq!(
+            attribute.string_value(),
+            Some(VALIDATION_ATTRIBUTE_VALUE),
+            "expected the attribute's value {VALIDATION_ATTRIBUTE_VALUE:?}, got {:?}",
+            attribute.string_value()
+        );
+        assert_eq!(
+            attribute.binary_value(),
+            None,
+            "a textual attribute carries no bytes, got {:?}",
+            attribute.binary_value()
+        );
+        // The attribute does not vary with the operation the notification is named for, nor with
+        // anything else: it is the same value every time it is built.
+        for case in [
+            "built for the create",
+            "built for the update",
+            "built again",
+        ] {
+            let again = validation_attribute().expect("the validation attribute must be built");
+            assert_eq!(
+                again.string_value(),
+                attribute.string_value(),
+                "case {case:?}: expected {:?}, got {:?}",
+                attribute.string_value(),
+                again.string_value()
+            );
+        }
+        // Nothing of a request or of this service's own naming leaks into the attribute's text.
+        for forbidden in ["arn:", "000000000000", "us-west-2"] {
+            assert!(
+                !VALIDATION_ATTRIBUTE_VALUE.contains(forbidden)
+                    && !VALIDATION_ATTRIBUTE_NAME.contains(forbidden),
+                "case {forbidden:?}: the attribute must carry nothing per-request, got \
+                 {VALIDATION_ATTRIBUTE_NAME:?} = {VALIDATION_ATTRIBUTE_VALUE:?}"
+            );
+        }
     }
 }

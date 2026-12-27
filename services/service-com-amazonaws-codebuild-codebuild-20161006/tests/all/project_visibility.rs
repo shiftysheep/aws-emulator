@@ -4,9 +4,10 @@
 //!
 //! RULE: `UpdateProjectVisibility` writes the requested `projectVisibility` onto the
 //! build project its `projectArn` identifies, so that call and every later read of the
-//! project report it; a project whose builds are public carries the
-//! `publicProjectAlias` the public build APIs address it by and a private one carries
-//! none; a named `resourceAccessRole` replaces the stored one and an omitted one leaves
+//! project report it; the project is given the `publicProjectAlias` the public build APIs
+//! address it by and keeps it from then on, while a project no such call has addressed
+//! carries none (`crate::public_project_alias_lifecycle` owns that rule);
+//! a named `resourceAccessRole` replaces the stored one and an omitted one leaves
 //! it; and a `resourceAccessRole` that is not an IAM role ARN, a visibility outside
 //! `ProjectVisibilityType` or a `projectArn` no project could be named by is refused as
 //! invalid input while a `projectArn` that identifies no project of this account, region
@@ -140,8 +141,8 @@ async fn the_requested_visibility_is_what_every_later_read_reports() {
             Some("PRIVATE"),
             "case {case:?}: a new project starts PRIVATE, got {created}"
         );
-        // The alias this project reports the first time it is published; every later
-        // public step must report the same one. It is READ from the service, never
+        // The alias this project reports from its first visibility update onwards; every
+        // later step must report the same one. It is READ from the service, never
         // recomputed here, so the assertion can fail.
         let mut first_alias: Option<String> = None;
         let mut expected_role: Option<&str> = None;
@@ -168,27 +169,23 @@ async fn the_requested_visibility_is_what_every_later_read_reports() {
                 Some(*visibility),
                 "case {case:?} step {step}: expected {visibility}, got {body}"
             );
-            if *visibility == "PUBLIC_READ" {
+            if first_alias.is_none() {
                 let alias = reported_alias.clone().unwrap_or_default();
                 assert!(
                     !alias.is_empty(),
-                    "case {case:?} step {step}: a public project must report an alias, got {body}"
+                    "case {case:?} step {step}: the first visibility update must report an \
+                     alias, got {body}"
                 );
-                match &first_alias {
-                    Some(first) => assert_eq!(
-                        &alias, first,
-                        "case {case:?} step {step}: the same project must keep one alias \
-                         (first {first:?}), got {body}"
-                    ),
-                    None => first_alias = Some(alias),
-                }
-            } else {
-                assert_eq!(
-                    reported_alias, None,
-                    "case {case:?} step {step}: a private project must report no alias, \
-                     got {body}"
-                );
+                first_alias = Some(alias);
             }
+            // That one alias is what every later call reports, whichever visibility it asks
+            // for. The alias's own lifecycle is `crate::public_project_alias_lifecycle`'s
+            // rule.
+            assert_eq!(
+                reported_alias, first_alias,
+                "case {case:?} step {step} ({visibility}): expected the project's alias \
+                 {first_alias:?}, got {body}"
+            );
 
             let project = stored_project(&router, &name).await;
             assert_eq!(
@@ -213,7 +210,7 @@ async fn the_requested_visibility_is_what_every_later_read_reports() {
 }
 
 /// RULE: the alias is a function of the project alone — the same project yields the
-/// same alias whenever it is public, and two projects never share one.
+/// same alias on every call that reports one, and two projects never share one.
 #[tokio::test]
 async fn the_public_alias_identifies_the_project_and_nothing_else() {
     let router = emulator();
@@ -240,12 +237,14 @@ async fn the_public_alias_identifies_the_project_and_nothing_else() {
             "{name}: the alias must be an identifier of its own, not the ARN echoed back"
         );
 
-        // Taking the project private and public again yields the same alias: it is not
-        // re-drawn per call.
+        // Taking the project private does not take its identifier away, and asking for a
+        // public visibility again reports the same one: the alias is not re-drawn per call.
         let (_, back_to_private) = update_visibility(&router, &arn, "PRIVATE", None).await;
-        assert!(
-            back_to_private["publicProjectAlias"].is_null(),
-            "{name}: a private project carries no alias, got {back_to_private}"
+        assert_eq!(
+            back_to_private["publicProjectAlias"].as_str(),
+            Some(alias.as_str()),
+            "{name}: the project keeps its alias when it is taken private, \
+             got {back_to_private}"
         );
         let (_, public_again) = update_visibility(&router, &arn, "PUBLIC_READ", Some(ROLE_A)).await;
         assert_eq!(

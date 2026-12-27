@@ -34,6 +34,12 @@
 //! only as a list ELEMENT), and the list itself, which no violation carries and only the
 //! request can answer ([`::service_common::validation::refusing_violations_with_lists`]).
 //!
+//! The walk this module makes is also the ONE walk the other choice about a clause's value half
+//! is read out of — how much of a single value a clause quotes, which this model needs stated
+//! for the member it declares longer than the shared default
+//! ([`super::quoted_submitted_values`]) — so a request is not read twice to answer two questions
+//! about the same violations.
+//!
 //! ## Where they are applied
 //!
 //! In the operation wrapper every request of this service passes through
@@ -83,9 +89,11 @@ macro_rules! collected_per_operation {
     };
 }
 
-// Every operation of this service whose input declares such a list. The operation TYPE is
-// named with a placeholder engine, because nothing here constructs one: only the operation's
-// name and its input schema are read, and both are associated constants of the type.
+// Every operation of this service whose input declares such a list, or the `TemplateURL` whose
+// refusal is quoted under this service's own ceiling ([`super::quoted_submitted_values`]). The
+// operation TYPE is named with a placeholder engine, because nothing here constructs one: only
+// the operation's name and its input schema are read, and both are associated constants of the
+// type.
 collected_per_operation!(
     continue_update_rollback::ContinueUpdateRollback,
     create_change_set::CreateChangeSet,
@@ -98,6 +106,8 @@ collected_per_operation!(
     describe_stack_resource_drifts::DescribeStackResourceDrifts,
     detect_stack_drift::DetectStackDrift,
     detect_stack_set_drift::DetectStackSetDrift,
+    estimate_template_cost::EstimateTemplateCost,
+    get_template_summary::GetTemplateSummary,
     import_stacks_to_stack_set::ImportStacksToStackSet,
     list_stack_instance_resource_drifts::ListStackInstanceResourceDrifts,
     list_stack_instances::ListStackInstances,
@@ -108,6 +118,7 @@ collected_per_operation!(
     update_stack::UpdateStack,
     update_stack_instances::UpdateStackInstances,
     update_stack_set::UpdateStackSet,
+    validate_template::ValidateTemplate,
 );
 
 /// The refusal this service states for `req` under the operation `O`, or `None` when the
@@ -119,7 +130,11 @@ fn stated_from_request<O: Operation>(
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (violations, lists) =
-        ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+        ::service_common::validation::refusing_violations_with_lists_quoting_up_to::<O>(
+            protocol,
+            req,
+            super::quoted_submitted_values::LARGEST_QUOTED_VALUE_BYTES,
+        );
     // The TAG CAP first: it is the one CloudFormation states before it validates anything
     // else about the request, so a request past it reads that sentence whatever else its
     // lists carry.
@@ -133,7 +148,12 @@ fn stated_from_request<O: Operation>(
         .iter()
         .any(|violation| list_of_element(&violation.path).is_some())
     {
-        return None;
+        // ...except for the one member this model declares longer than the shared per-clause
+        // ceiling, whose own clause quotes the value whole
+        // ([`super::quoted_submitted_values`]) — the same sentence the framework words, over
+        // the echo this walk collected.
+        return super::quoted_submitted_values::stated(&violations)
+            .map(|refused| (violations, refused));
     }
     let stated = aws_validation_refusal_over_elements_stating(
         &Refusal::Invalid(violations.clone()),
@@ -284,12 +304,19 @@ pub fn stated(
 mod tests {
     use super::*;
 
-    /// RULE: an operation whose input declares a list of scalars is collected, and one that
-    /// declares none is not — so no request is read twice for a clause that cannot arise in
-    /// it.
+    /// RULE: an operation whose input declares a list of scalars or a template by REFERENCE is
+    /// collected, and one that declares neither is not — so no request is read twice for a
+    /// clause that cannot arise in it.
     #[test]
     fn the_operations_collected_are_the_ones_with_a_list_input() {
-        for key in ["ListStacks", "CreateStack", "UpdateStack", "DeleteStack"] {
+        for key in [
+            "ListStacks",
+            "CreateStack",
+            "UpdateStack",
+            "DeleteStack",
+            "ValidateTemplate",
+            "GetTemplateSummary",
+        ] {
             assert!(
                 collector(key).is_some(),
                 "case {key:?}: expected the operation to be collected"

@@ -570,6 +570,29 @@ pub const CLUSTER_STATE_MAINTENANCE: &str = "MAINTENANCE";
 /// The `ClusterState` of a cluster whose brokers are being rebooted.
 pub const CLUSTER_STATE_REBOOTING_BROKER: &str = "REBOOTING_BROKER";
 
+/// The `ClusterState` a cluster an accepted delete is taking out is reported in.
+///
+/// The delete is ASYNCHRONOUS — `DeleteCluster` answers `{ClusterArn, State}` and
+/// the service carries the teardown out afterwards — so this state is STORED on
+/// the record ([`Cluster::begin_deletion`]) and reported by every reader of the
+/// cluster until the clock owes its removal: a cluster on its way out is still a
+/// resource of this endpoint, which a caller polling the deletion has to be able
+/// to resolve, and only once the removal is due do the readers report it absent.
+/// The same reading a configuration's own asynchronous delete follows
+/// ([`CONFIGURATION_STATE_DELETING`]).
+pub const CLUSTER_STATE_DELETING: &str = "DELETING";
+
+/// How long after `DeleteCluster` a cluster marked [`CLUSTER_STATE_DELETING`] is
+/// actually gone from the registry.
+///
+/// CHOSEN, not documented: Amazon MSK answers the delete with the non-terminal
+/// `DELETING` state and completes the teardown on its own, which takes as long as
+/// it takes. [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this
+/// service takes: never zero, so a caller reading the cluster straight after the
+/// delete still meets it in `DELETING` with the state errors that go with it, and
+/// short enough that a caller polling the deletion sees it leave the registry.
+pub const CLUSTER_DELETION_DELAY: Duration = CLOCK_OWED_SPAN;
+
 /// The `ClusterState` values a cluster delete is accepted from.
 ///
 /// These are the two values of the model's `ClusterState` enum
@@ -1714,6 +1737,13 @@ pub struct Cluster {
     /// ([`ComAmazonawsKafkaKafkaState::take_broker_logs`]), which is what names the
     /// object each delivery writes apart from the next's.
     pub broker_log_deliveries: u64,
+    /// Set by `DeleteCluster`: the instant the clock owes this cluster's removal
+    /// from the registry ([`Cluster::begin_deletion`]). `None` for a cluster
+    /// nobody has deleted. Stored, never slept on — a cluster whose removal is
+    /// still ahead stays resolvable in [`CLUSTER_STATE_DELETING`], and one whose
+    /// removal the clock already owes leaves the registry on the next lookup that
+    /// settles it ([`ComAmazonawsKafkaKafkaState::settled_cluster_in_mut`]).
+    pub removal_due: Option<SystemTime>,
 }
 
 /// The resource-based policy a cluster carries: the document a caller attached

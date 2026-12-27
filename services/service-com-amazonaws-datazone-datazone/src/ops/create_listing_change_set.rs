@@ -192,6 +192,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_LISTING_REVISIONS,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateListingChangeSetErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                CreateListingChangeSetErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Both enums are modelled, so the boundary validator has already refused
         // anything outside them; a value that reached here nonetheless describes a
         // change set this service does not define, which is a bad request and not a
@@ -217,29 +242,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateListingChangeSetErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(
-                CreateListingChangeSetErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: crate::state::not_permitted_message(Self::NAME),
-                    },
-                )
-                .into(),
-            );
         }
 
         // The check above read this same store under this same lock, so the domain is

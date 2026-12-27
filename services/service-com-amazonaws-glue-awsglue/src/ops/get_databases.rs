@@ -10,9 +10,17 @@
 //! is never less informed than one that re-reads each database: a member a create left
 //! unset stays absent on the listed element too, and one it set round-trips.
 //!
-//! `MaxResults` truncates the page and the returned `NextToken` is the last name on it,
-//! so the next call resumes at the first stored name strictly after it — which stays
-//! correct across databases created or deleted between two calls. A catalog this account
+//! `MaxResults` truncates the page and the returned `NextToken` is an OPAQUE token this
+//! store minted for THIS listing ([`crate::state::pagination`]) — never the name of a
+//! database, which would put catalog contents into a cursor and let a client assemble a
+//! position the catalog never offered — so the next call resumes at the first stored name
+//! strictly after the one the token carries, which stays correct across databases created
+//! or deleted between two calls, and a `NextToken` this store did not mint for this catalog
+//! and Region (a forged one, one minted for another catalog, one from another process)
+//! names no position and is refused with `InvalidInputException`, exactly as the table
+//! listing refuses one ([`crate::ops::get_tables`]). A continuation that names no
+//! `MaxResults` of its own is served pages of the size the listing was started with, which
+//! belongs to the position the token names. A catalog this account
 //! holds but nothing has written a database into yet lists none, which is an empty page
 //! and not a miss; a `CatalogId` of another account is refused before any database is
 //! looked up, exactly as every other catalog read refuses one
@@ -124,6 +132,13 @@ use super::types::*;
 /// names no `MaxResults`. Source: the model's `MaxResults` target `CatalogGetterPageSize`,
 /// whose range is 1..100.
 const MAX_PAGE_SIZE: i32 = 100;
+
+/// The scope this listing's continuation tokens are bound to: the set being paged is the
+/// databases of ONE Data Catalog in ONE Region, so a token minted while listing it resolves
+/// against nothing else ([`crate::state::listing_scope`]).
+fn page_token_scope(operation: &str, catalog_id: &str, region: &str) -> String {
+    crate::state::listing_scope(operation, &[catalog_id, region])
+}
 
 /// Which members of each `Database` the request asked for.
 ///
@@ -435,13 +450,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Absent `MaxResults`, page at the largest value the model accepts for it
-        // (`CatalogGetterPageSize`, range 1..100). The clamp re-states that range in the
-        // handler so the page size is never 0 even if the boundary validator ever stops
-        // enforcing it.
-        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
-            .unwrap_or(MAX_PAGE_SIZE as usize)
-            .clamp(1, MAX_PAGE_SIZE as usize);
+        // The scope every continuation token of THIS listing is bound to, built once from
+        // the catalog and the Region the request addressed.
+        let token_scope = page_token_scope(Self::NAME, &catalog_id, &region);
+
+        // The page size in force for this listing: what THIS request named, and otherwise —
+        // once the continuation token is read below — the size the listing was started with.
+        //
+        // "The maximum number of databases to return in one response": the size the listing
+        // was STARTED with goes on being served while the caller just hands the token back, so
+        // the sequence of pages a client walks is the one it asked for. A continuation that
+        // names a size of its own asks for that one instead.
+        let mut listing_page_size = input.max_results;
 
         // What the caller holds in this Data Catalog, asked BEFORE the store is locked:
         // Lake Formation reads this same Data Catalog to resolve the resources its grants
@@ -479,15 +499,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .collect();
 
-            // The token is the last name of the previous page, so the page resumes at the
-            // first stored name strictly after it — which stays correct across databases
-            // created or deleted between two calls.
+            // The token names the last database the previous page served, so this page resumes
+            // at the first stored name strictly after it — which stays correct across databases
+            // created or deleted between two calls. It is opaque and bound to THIS catalog and
+            // Region ([`crate::state::pagination`]), so a value this store did not mint for
+            // this listing — a forged cursor, one minted for another catalog, one from another
+            // process — names no position and is refused rather than resolved against a name
+            // that happens to sort somewhere.
             let start = match input.next_token.as_deref() {
-                Some(cursor) => {
-                    matching.partition_point(|database| database.name.as_str() <= cursor)
+                Some(token) => {
+                    let Some(position) = crate::state::decode_page_position(
+                        &store.page_tokens,
+                        &token_scope,
+                        token,
+                    ) else {
+                        return Err(GetDatabasesErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    crate::state::messages::INVALID_TOKEN_VALUE.to_string(),
+                                ),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into());
+                    };
+                    listing_page_size = listing_page_size.or(position.page_size);
+                    matching.partition_point(|database| {
+                        database.name.as_str() <= position.cursor.as_str()
+                    })
                 }
                 None => 0,
             };
+            // Absent `MaxResults` on this request and on the position it continues, page at
+            // the largest value the model accepts for it (`CatalogGetterPageSize`, range
+            // 1..100). The clamp re-states that range in the handler so the page size is never
+            // 0 even if the boundary validator ever stops enforcing it.
+            let page_size = usize::try_from(listing_page_size.unwrap_or(MAX_PAGE_SIZE))
+                .unwrap_or(MAX_PAGE_SIZE as usize)
+                .clamp(1, MAX_PAGE_SIZE as usize);
             let end = start.saturating_add(page_size).min(matching.len());
 
             let page = &matching[start..end];
@@ -507,10 +556,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter_map(|database| database.encryption.clone())
                 .collect();
             // The token names the last entry of the page, taken from the page itself so
-            // there is no index arithmetic to underflow on an empty page, and is absent
-            // once the page reaches the end of the listing.
+            // there is no index arithmetic to underflow on an empty page, minted for this
+            // listing so only this store can resolve it, and absent once the page reaches the
+            // end of the listing.
             let next_token = if end < matching.len() {
-                page.last().map(|database| database.name.clone())
+                page.last().map(|database| {
+                    crate::state::encode_page_token_for_page(
+                        &store.page_tokens,
+                        &token_scope,
+                        &database.name,
+                        listing_page_size,
+                    )
+                })
             } else {
                 None
             };

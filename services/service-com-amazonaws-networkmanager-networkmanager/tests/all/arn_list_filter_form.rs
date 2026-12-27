@@ -15,7 +15,11 @@
 //!
 //! So one malformed ARN is answered the same whichever operation of its slice it arrives on:
 //! the listing below and the operation that WRITES the tie it reports answer the same prose,
-//! the same reason and the same field message, each naming its own member.
+//! the same reason and the same field message, each naming its own member — except where that
+//! write addresses the named resource ITSELF rather than referencing it, which is the
+//! registration of a transit gateway: there the value is resolved as the name of the resource
+//! the action is taken on, so the write answers the authorization refusal
+//! `crate::transit_gateway_registration_lifecycle` pins instead.
 //! `crate::core_network_prefix_list_associations` pins the rule for the one ARN filter that
 //! is a single value (`ListCoreNetworkPrefixListAssociations$PrefixListArn`); this suite
 //! spans the LIST-valued ones, and `crate::malformed_resource_arn_refusal` the ARN members
@@ -45,6 +49,7 @@ use crate::transit_gateway_connect_peer_association_lifecycle::{
     connect_peer_arn, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
+use crate::transit_gateway_registration_lifecycle::assert_access_denied;
 
 /// The partition every well-formed ARN below carries unless a row says otherwise.
 const PARTITION: &str = "aws";
@@ -72,6 +77,12 @@ struct Listing {
     well_formed_naming_nothing: Vec<(&'static str, String)>,
     /// Values that read as no such ARN at all: each is refused on `member`.
     malformed: Vec<(&'static str, String)>,
+    /// How the operation that WRITES such a tie answers one of those values: the same field
+    /// refusal the listing answers, or — for the registration operations alone — the
+    /// AUTHORIZATION refusal, because there the member names the resource the action is
+    /// taken on rather than one the tie references
+    /// (`crate::transit_gateway_registration_lifecycle`).
+    write_denies: bool,
     /// The operation that WRITES one of these ties, as the request a client sends: the URI,
     /// the body built around the ARN under test, and the member its refusal names.
     write_uri: String,
@@ -218,6 +229,7 @@ async fn customer_gateway_associations(emulator: &Emulator) -> Listing {
                 "arn:aws:ec2:us-west-2:123456789012:customer-gateway/".to_string(),
             ),
         ],
+        write_denies: false,
         write_uri: format!("/global-networks/{network}/customer-gateway-associations"),
         write_member: "customerGatewayArn",
         write_body: customer_gateway_body,
@@ -300,6 +312,7 @@ async fn transit_gateway_registrations(emulator: &Emulator) -> Listing {
                 "arn:aws:ec2:us-west-2:123456789012:transit-gateway/".to_string(),
             ),
         ],
+        write_denies: true,
         write_uri: format!("/global-networks/{network}/transit-gateway-registrations"),
         write_member: "transitGatewayArn",
         write_body: transit_gateway_body,
@@ -401,6 +414,7 @@ async fn connect_peer_associations(emulator: &Emulator) -> Listing {
                 "arn:aws:ec2:us-west-2:123456789012:transit-gateway-connect-peer/".to_string(),
             ),
         ],
+        write_denies: false,
         write_uri: format!(
             "/global-networks/{network}/transit-gateway-connect-peer-associations"
         ),
@@ -527,18 +541,30 @@ async fn a_filter_value_that_is_no_arn_of_the_documented_type_is_refused_on_its_
 
             let case_write = format!("the write of a tie naming a value that is {form}");
             let (status, body) = listing.write(&emulator, arn).await;
-            let written_message = assert_field_refusal(
-                &case_write,
-                status,
-                &body,
-                listing.write_member,
-                listing.list,
-            );
-            assert_eq!(
-                listed_message, written_message,
-                "case {case}: the listing and the write of such a tie must explain the form \
-                 identically, got {listed_message:?} and {written_message:?}"
-            );
+            if listing.write_denies {
+                // The register addresses the GATEWAY itself, so an unresolvable value is a
+                // resource the caller holds nothing over rather than an ill-formed field.
+                assert_access_denied(
+                    &case_write,
+                    status,
+                    &body,
+                    "RegisterTransitGateway",
+                    arn,
+                );
+            } else {
+                let written_message = assert_field_refusal(
+                    &case_write,
+                    status,
+                    &body,
+                    listing.write_member,
+                    listing.list,
+                );
+                assert_eq!(
+                    listed_message, written_message,
+                    "case {case}: the listing and the write of such a tie must explain the \
+                     form identically, got {listed_message:?} and {written_message:?}"
+                );
+            }
         }
 
         // None of the reads or the refused writes above changed what a later caller sees.

@@ -1331,18 +1331,31 @@ struct TaskReport {
 /// How a task is reported, whichever tool reports it: its status always, and
 /// the two streams, the exit status and the duration once its work is over \u2014 not before,
 /// because a task that is still working has produced no status to report.
+///
+/// A task a stop CANCELLED has a run of its own to report and no status anything exited with:
+/// nothing was ever performed for it, so both streams are empty and neither the exit code nor
+/// the execution time a command that RAN leaves behind is projected at all.
 fn task_report(task: &crate::state::CommandTaskRecord, now: SystemTime) -> TaskReport {
     let status = task.status_as_of(now);
     let finished = matches!(
         status,
         crate::state::TASK_STATUS_COMPLETED | crate::state::TASK_STATUS_FAILED
     );
-    let run = task.outcome.as_ref().filter(|_| finished).map(|outcome| TaskRun {
-        stdout: outcome.stdout.clone(),
-        stderr: outcome.stderr.clone(),
-        exit_code: Some(outcome.exit_code),
-        elapsed: Some(task.reported_duration().unwrap_or(outcome.elapsed)),
-    });
+    let run = if status == crate::state::TASK_STATUS_CANCELED {
+        Some(TaskRun {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: None,
+            elapsed: None,
+        })
+    } else {
+        task.outcome.as_ref().filter(|_| finished).map(|outcome| TaskRun {
+            stdout: outcome.stdout.clone(),
+            stderr: outcome.stderr.clone(),
+            exit_code: Some(outcome.exit_code),
+            elapsed: Some(task.reported_duration().unwrap_or(outcome.elapsed)),
+        })
+    };
     let text = match &run {
         Some(run) if !run.stdout.is_empty() => run.stdout.clone(),
         Some(run) if !run.stderr.is_empty() => run.stderr.clone(),

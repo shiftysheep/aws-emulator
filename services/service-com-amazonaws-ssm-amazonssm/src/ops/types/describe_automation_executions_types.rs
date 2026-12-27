@@ -77,7 +77,11 @@ pub struct AutomationExecutionMetadata {
     pub warning_message: Option<String>,
     pub target_parameter_name: Option<String>,
     pub targets: Option<Vec<Target>>,
-    pub target_maps: Option<Vec<std::collections::HashMap<String, Vec<String>>>>,
+    /// "The specified key-value mapping of document parameters to target resources", echoed
+    /// back entry by entry in the order the start wrote them, in an order-preserving map — the
+    /// same map the execution read reports them through (`AutomationExecution$TargetMaps`), so
+    /// one execution reads alike through either.
+    pub target_maps: Option<Vec<::indexmap::IndexMap<String, Vec<String>>>>,
     pub resolved_targets: Option<ResolvedTargets>,
     pub max_concurrency: Option<String>,
     pub max_errors: Option<String>,

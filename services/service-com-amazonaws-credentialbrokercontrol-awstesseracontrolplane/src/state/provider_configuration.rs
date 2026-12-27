@@ -115,10 +115,6 @@ pub struct PoolContext<'a> {
     pub pool_arn: String,
     pub encryption_configuration: EncryptionConfiguration,
     pub idc_instance_arn: Option<String>,
-    /// The discriminator the secrets this service manages for THIS provider are named
-    /// with: minted by the create that mints the provider, read off the record by a
-    /// later update, so both write the same secret.
-    pub secret_discriminator: String,
 }
 
 /// The provider type the configuration member a create set fixes: "The provider
@@ -506,12 +502,7 @@ async fn resolve_api_key_secret(
                 API_KEY_LENGTH.1,
             )
             .map_err(ConfigurationRefusal::Validation)?;
-            let name = managed_secret_name(
-                &pool.pool_id,
-                provider_name,
-                MANAGED_SECRET_API_KEY,
-                &pool.secret_discriminator,
-            );
+            let name = managed_secret_name(&pool.pool_id, provider_name, MANAGED_SECRET_API_KEY);
             let arn = store_managed_secret(
                 pool.engine,
                 ctx,
@@ -793,12 +784,7 @@ async fn resolve_client_authentication(
                 CLIENT_SECRET_LENGTH.1,
             )
             .map_err(ConfigurationRefusal::Validation)?;
-            let name = managed_secret_name(
-                &pool.pool_id,
-                provider_name,
-                purpose,
-                &pool.secret_discriminator,
-            );
+            let name = managed_secret_name(&pool.pool_id, provider_name, purpose);
             let arn = store_managed_secret(
                 pool.engine,
                 ctx,

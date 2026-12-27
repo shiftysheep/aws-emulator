@@ -248,23 +248,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // certificates, because that certificate is what this tenant's viewers terminate TLS
         // under: it has to be one CloudFront can present — in the one Region CloudFront
         // presents a Certificate Manager certificate from, reported ISSUED by the service
-        // that holds it, and covering every domain this call binds. A certificate that is
-        // none of those is refused HERE, before the account's control of the domains is
-        // judged: no proof of a domain makes it servable under a certificate CloudFront
-        // cannot present, which is why the certificate is the earlier of the two answers.
-        // Read before this service's store is locked, because it locks the holding services'
-        // stores.
+        // that holds it, and covering every domain this call binds. That one question is asked
+        // here, before this service's store is locked, because the answer comes from the
+        // holding service's own store, and it answers BOTH things the rules below read: whether
+        // CloudFront can present the certificate at all, and whether the HOLDER issued it over
+        // these very names, which is what proves the account controls them
+        // ([`crate::state::PresentedCertificate`]).
         let now = SystemTime::now();
-        if let Some(message) = crate::state::unusable_customization_certificate(
+        let presented_certificate = crate::state::presented_customization_certificate(
             &*self.engine,
             input.customizations.as_ref(),
             &domain_names,
             now,
-        ) {
-            return Err(CreateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
-                message: Some(message.to_string()),
-            })
-            .into());
+        );
+        let unusable_certificate = (presented_certificate
+            == crate::state::PresentedCertificate::Unpresentable)
+            .then_some(crate::state::UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
+
+        // A call that asks CloudFront to OBTAIN a certificate for its domains
+        // (`ManagedCertificateRequest`) asserts one thing about TLS of its own: the certificate
+        // it NAMED, which its tenant's viewers would terminate TLS under until the requested one
+        // is issued. That assertion is judged FIRST on such a call — a certificate CloudFront
+        // cannot present is refused before anything is read of the domains, because the
+        // validation this call asks for says nothing about it.
+        if input.managed_certificate_request.is_some() {
+            if let Some(message) = unusable_certificate {
+                return Err(CreateDistributionTenantErrorModeled::InvalidArgument(
+                    InvalidArgument {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
         }
 
         // WHICH web ACL a customization names is RESOLVED against WAF — the service that
@@ -346,14 +361,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // Whether anything this call has to hand carries a certificate for the domains the
-        // tenant claims, which is what decides WHICH refusal an unproven domain is answered
-        // with below. Read while the distribution record is in hand.
-        let names_a_certificate = crate::state::names_a_certificate(
-            input.customizations.as_ref(),
-            distribution.config.viewer_certificate.as_ref(),
-        );
-
         // "A valid parameter value must exist for any parameter that is marked as required
         // in the multi-tenant distribution" — checked against the definitions the
         // distribution really carries, so the rule follows the stored record rather than
@@ -440,34 +447,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A tenant's domains are where its viewers reach it, so CloudFront binds one only to
-        // a domain the account's control of which it can see PROVEN: either this call asks
-        // CloudFront to validate the domain — which is what a `ManagedCertificateRequest`
-        // does, whichever host serves the validation token — or the domain already resolves
-        // to a CloudFront resource in this account, the one proof this service's DNS view
-        // holds. A certificate named in `Customizations` is no proof: an ARN says nothing
-        // about whether the certificate's domains were ever validated. Unproven, the domain
-        // is no domain this tenant can be reached at, which is what `InvalidArgument` ("An
-        // argument is invalid") answers.
+        // A tenant's domains are where its viewers reach it, so CloudFront binds one only to a
+        // domain the account's control of which it can see PROVEN. Three things prove it, and a
+        // call brings one of them:
         //
-        // WHICH sentence it answers with is decided by what the call has to hand: with no
-        // certificate anywhere — none on the tenant, none on its distribution and none
-        // requested — the caller is told the REQUIREMENT it has not met
-        // ([`crate::state::MISSING_CERTIFICATE_FOR_DOMAIN_MESSAGE`], which enumerates those
-        // three sources); with a certificate attached, that certificate validates nothing for
-        // this domain, so the refusal is about the DOMAIN and states the requirement the
-        // domain has not met ([`crate::state::UNVALIDATED_DOMAIN_MESSAGE`]).
+        // * a certificate the HOLDER issued over that very name
+        //   ([`crate::state::PresentedCertificate::validates_the_domain`]): Certificate Manager
+        //   issues one only once the domain validation it ran succeeded, so such a certificate
+        //   IS the proof. Material the account imported is not: "ACM does not provide managed
+        //   renewal for certificates that you import" and an import validates no domain at all,
+        //   so an imported certificate says nothing about who controls the names it carries;
+        // * a `ManagedCertificateRequest`, which asks CloudFront to validate the domain itself;
+        // * a name that already resolves to a CloudFront resource of this account — the one
+        //   proof this service's own DNS view holds.
+        //
+        // A call that brings none of them claims a domain this API cannot take, which is what
+        // `InvalidArgument` ("An argument is invalid") answers. WHICH sentence it carries is
+        // decided by what the call did bring for the name: a certificate CloudFront can PRESENT
+        // for it leaves the certificate usable and the DOMAIN unproven, which is the sentence
+        // about a domain "that was previously validated"
+        // ([`crate::state::UNVALIDATED_DOMAIN_MESSAGE`]); with nothing that can serve the name
+        // at all — a certificate CloudFront cannot present is no certificate for it — the
+        // refusal states that the request's domain name is not one
+        // ([`crate::state::INVALID_DOMAIN_NAME_MESSAGE`]).
+        //
+        // This is the DOMAIN's refusal, and on this path it comes FIRST: with no certificate
+        // asked of CloudFront, nothing about the certificate the call named is the caller's
+        // first problem while the name itself cannot be taken. A call that DOES ask CloudFront
+        // to obtain a certificate was judged on the certificate it named BEFORE the store was
+        // locked, because that is the one thing such a call asserts about TLS.
         if input.managed_certificate_request.is_none()
+            && !presented_certificate.validates_the_domain()
             && store
                 .unproven_domain(domain_names.iter().map(String::as_str))
                 .is_some()
         {
-            let refusal = if names_a_certificate {
+            let refusal = if presented_certificate.is_presentable() {
                 crate::state::unvalidated_domain()
             } else {
-                crate::state::missing_certificate_for_domain()
+                crate::state::invalid_domain_name()
             };
             return Err(CreateDistributionTenantErrorModeled::InvalidArgument(refusal).into());
+        }
+
+        // The certificate the call NAMED, judged on its own where the call asked CloudFront to
+        // obtain none (the other path judged it before the store was locked): one held outside
+        // the Region CloudFront presents from, one the holding service reports in any status but
+        // issued, and one that does not cover a domain this call binds are each a certificate
+        // CloudFront cannot present, which is what the certificate sentence states — so a tenant
+        // whose domain IS proven is never stored naming a certificate its viewers could never be
+        // served under.
+        if let Some(message) = unusable_certificate {
+            return Err(CreateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message.to_string()),
+            })
+            .into());
         }
 
         // "The configuration for the CloudFront managed ACM certificate request": a request

@@ -46,8 +46,7 @@
 //!
 //! - `override_refusal`: a boundary refusal of a
 //!   `@pattern`-constrained member quotes the expression the service publishes rather than
-//!   the anchored spelling the model wraps it in, and a refusal of a NUMBER outside its
-//!   member's declared `@range` states the member and the bound without the number. Routing,
+//!   the anchored spelling the model wraps it in. Routing,
 //!   status, codes, the envelope, the member paths and every other requirement stay with the
 //!   framework. That choice lives in [`validation`].
 //!
@@ -221,7 +220,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service state it its own way. What this service states, and all it states, is
         // in [`validation`]: the `ValidationException` envelope the framework already
         // renders, with a `@pattern` requirement quoted as the expression a value has to
-        // satisfy and a declared `@range` stated without the number it refused. The code,
+        // satisfy. The code,
         // the envelope, the member paths and every other requirement stay the framework's,
         // and the sentences stay in `service-common`.
         validation::refused(refusal)

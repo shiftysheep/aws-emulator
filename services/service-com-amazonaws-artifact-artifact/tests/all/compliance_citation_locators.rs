@@ -149,6 +149,69 @@ async fn a_cited_source_is_published_at_a_locator_of_its_own() {
     }
 }
 
+/// The most words two passages of DIFFERENT published documents may open with in common.
+///
+/// A passage is one statement a document makes, and a citation names the document its passage
+/// was READ OUT OF — so two rows whose passages open with the same dozen words in the same
+/// order carry one statement twice, and a quote of it could be attributed to either document.
+/// A shorter shared run is the register the material is written in (a statement about one AWS
+/// service's posture opens the same way whichever service it is about), which is not one
+/// document carrying another's text.
+const SHARED_OPENING_LIMIT: usize = 12;
+
+/// How many words `left` and `right` OPEN with in common — compared word by word, so spacing,
+/// line wrapping and case cannot hide a statement carried twice, and a differing tail cannot
+/// either.
+fn shared_opening_words(left: &str, right: &str) -> usize {
+    left.split_whitespace()
+        .zip(right.split_whitespace())
+        .take_while(|(left, right)| left.eq_ignore_ascii_case(right))
+        .count()
+}
+
+#[test]
+fn no_two_published_documents_carry_one_statement() {
+    let sources = published_compliance_sources();
+
+    // The measure is SENSITIVE to what this rule is about — a statement carried on into a
+    // different tail, which is the form one document restating another's takes. The input is
+    // built from the corpus itself rather than written out here, so this asserts the measure
+    // and not a literal.
+    let template = sources
+        .iter()
+        .flat_map(|source| source.passages.iter())
+        .find(|passage| passage.split_whitespace().count() > SHARED_OPENING_LIMIT)
+        .expect("the corpus publishes a passage longer than the shared-opening limit");
+    let restated = format!("{template} It is stated by another document too.");
+    let shared = shared_opening_words(template, &restated);
+    assert!(
+        shared > SHARED_OPENING_LIMIT,
+        "the measure must catch a published statement carried on into another tail, got \
+         {shared} shared words for {restated:?}"
+    );
+
+    // And no two rows of the corpus carry one statement, so the document a quote is
+    // attributed to is the one that publishes it. Asserted over every PAIR of rows, so a row
+    // that gains another document's statement fails here rather than silently in one answer.
+    for (position, source) in sources.iter().enumerate() {
+        for passage in &source.passages {
+            for other in sources.iter().skip(position + 1) {
+                for carried in &other.passages {
+                    let shared = shared_opening_words(passage, carried);
+                    assert!(
+                        shared <= SHARED_OPENING_LIMIT,
+                        "case {:?}: a statement belongs to the document that publishes it, but \
+                         {:?} opens one of its own with the same {shared} words — got \
+                         {passage:?} against {carried:?}",
+                        source.title,
+                        other.title
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_citation_triple_describes_one_published_source() {
     let router = emulator();

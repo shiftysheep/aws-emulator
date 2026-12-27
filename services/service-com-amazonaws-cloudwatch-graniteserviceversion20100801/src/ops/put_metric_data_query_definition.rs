@@ -3,8 +3,9 @@
 //! @op PutMetricDataQueryDefinition
 //!
 //! The WRITE half of the metric data query definition store: it saves a metric query under a
-//! path, minting the definition's id when the request asks for one to be created and replacing
-//! the path, expression and type of the one it names when the request asks for an update.
+//! path, under the id the request addresses the definition by and under a minted one when the
+//! request carries none, replacing the path, expression and type of a definition the Region
+//! already holds under that id.
 //!
 //!
 //! ## Shape of an operation
@@ -236,13 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 now,
             )
-            .map_err(|refusal| {
-                refused(
-                    refusal,
-                    input.id.as_deref().unwrap_or_default(),
-                    &input.path,
-                )
-            })?;
+            .map_err(|refusal| refused(refusal, &input.path))?;
 
         // The definition as the store now holds it, reported through this operation's own output
         // shape: the two shapes declare the same members, and what a create or an update answers
@@ -283,14 +278,13 @@ fn validation(message: String) -> PutMetricDataQueryDefinitionError {
 /// * a Region already holding every definition it can hold is the quota the operation documents
 ///   ("You can have up to 1,000 metric data query definitions in each Region of your account. A
 ///   request that would create more fails with a LimitExceededException."), stated with the
-///   limit it is measured against;
-/// * an `Id` this Region holds no definition under is the not-found, naming the kind and the id
-///   the request carried on the two members that carry them, and stating in its message the
-///   sentence every operation that names a definition by its id states for an id none of them is
-///   held under ([`crate::state::no_metric_data_query_definition_message`]).
+///   limit it is measured against.
+///
+/// The operation's third modelled error, the not-found, is answered by no write: a write
+/// addresses a definition by the `Id` it carries and saves it under that id whether or not the
+/// Region already holds one, so no write of a definition names an absent resource.
 fn refused(
     refusal: crate::state::MetricDataQueryDefinitionRefusal,
-    id: &str,
     path: &str,
 ) -> PutMetricDataQueryDefinitionError {
     match refusal {
@@ -322,17 +316,6 @@ fn refused(
                         "this emulator holds at most {} metric data query definitions",
                         crate::state::MAX_METRIC_DATA_QUERY_DEFINITIONS_HELD
                     )),
-                },
-            )
-        }
-        crate::state::MetricDataQueryDefinitionRefusal::NoSuchDefinition => {
-            PutMetricDataQueryDefinitionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    resource_type: Some(
-                        crate::state::METRIC_DATA_QUERY_DEFINITION_RESOURCE_TYPE.to_string(),
-                    ),
-                    resource_id: Some(id.to_string()),
-                    message: Some(crate::state::no_metric_data_query_definition_message(id)),
                 },
             )
         }

@@ -16,13 +16,13 @@
 //!    that minted shape can name a cluster at all, so only it can be the ABSENCE
 //!    this endpoint reports with its 404 (`crate::vpc_connection_target_resolution`
 //!    pins that side over every way such a reference resolves to nothing).
-//! 2. `BatchAssociateScramSecret` resolves the cluster the batch ADDRESSES before
-//!    it judges any `SecretArnList` entry's own shape: a batch against a cluster
-//!    this endpoint holds no record of is answered as that absence whatever its
-//!    entries are, and only once that cluster resolves is an entry that is no
+//! 2. `BatchAssociateScramSecret` judges every `SecretArnList` entry's own shape
+//!    before it resolves the cluster the batch ADDRESSES: an entry that is no
 //!    Secrets Manager secret reference — one that is no ARN at all among them —
-//!    refused with HTTP 400 `BadRequestException` and the service's fixed
-//!    secret-ARN sentence
+//!    is refused with HTTP 400 `BadRequestException` and the service's fixed
+//!    secret-ARN sentence whichever cluster the batch names, while a batch that
+//!    IS readable end to end and names a cluster this endpoint holds no record of
+//!    is answered as that absence
 //!    (`crate::scram_secret_reference_order` carries the table for both kinds of
 //!    entry).
 //!
@@ -224,11 +224,12 @@ async fn a_cluster_identifier_carrying_no_uuid_is_a_parameter_refusal_not_an_abs
 }
 
 /// RULE 2: an entry `BatchAssociateScramSecret` cannot read as a Secrets Manager
-/// secret reference is refused about the LIST — once the addressed cluster has
-/// resolved, since a batch against a cluster this endpoint holds no record of
-/// acts on nothing whatever its entries are.
+/// secret reference is refused about the LIST before the addressed cluster is
+/// resolved, since such a value names no secret whichever cluster the batch is
+/// addressed to — while a batch that IS readable end to end is answered about
+/// that cluster.
 #[tokio::test]
-async fn a_secret_entry_that_is_no_arn_is_refused_once_the_addressed_cluster_resolves() {
+async fn a_secret_entry_that_is_no_arn_is_refused_before_the_addressed_cluster_resolves() {
     let emulator = Emulator::new();
     let live = emulator
         .create_ok(&ClusterRequest {
@@ -241,39 +242,37 @@ async fn a_secret_entry_that_is_no_arn_is_refused_once_the_addressed_cluster_res
 
     // The rows differ along what makes the entry unreadable and along the cluster
     // it is submitted against: a value that is no ARN at all answers about the
-    // LIST once the cluster resolves, and about the absent CLUSTER while it does
-    // not.
+    // LIST either way, because reading it needs no cluster.
     let unreadable = [
         ("free text", "not-a-secrets-manager-arn"),
         ("a secret name", "AmazonMSK_orders-1a2b3c"),
         ("a truncated ARN", "arn:aws:secretsmanager"),
     ];
     for (entry_case, entry) in unreadable {
-        let case = format!("{entry_case} against the absent cluster");
-        assert_absent_cluster(&associate(&emulator, &absent, &[entry.to_string()]).await, &case);
-
-        let case = format!("{entry_case} against the live cluster");
-        let reply = associate(&emulator, &live, &[entry.to_string()]).await;
-        assert_eq!(
-            (reply.status, reply.error_code(), reply.error_message()),
-            (400, "BadRequestException", SECRET_ARN_INVALID_MESSAGE),
-            "case {case}: expected the fixed secret-ARN refusal, got {} {}",
-            reply.status,
-            reply.body
-        );
-        assert_eq!(
-            reply.at("/invalidParameter").as_str(),
-            Some(SECRET_ARN_LIST),
-            "case {case}: expected the refusal to name {SECRET_ARN_LIST}, got {}",
-            reply.body
-        );
+        for (cluster_case, cluster) in [("absent", &absent), ("live", &live)] {
+            let case = format!("{entry_case} against the {cluster_case} cluster");
+            let reply = associate(&emulator, cluster, &[entry.to_string()]).await;
+            assert_eq!(
+                (reply.status, reply.error_code(), reply.error_message()),
+                (400, "BadRequestException", SECRET_ARN_INVALID_MESSAGE),
+                "case {case}: expected the fixed secret-ARN refusal, got {} {}",
+                reply.status,
+                reply.body
+            );
+            assert_eq!(
+                reply.at("/invalidParameter").as_str(),
+                Some(SECRET_ARN_LIST),
+                "case {case}: expected the refusal to name {SECRET_ARN_LIST}, got {}",
+                reply.body
+            );
+        }
     }
 
-    // A batch whose entries are all ARNs of a secret is answered about the
-    // cluster too: the absent one answers it in the same sentence, and the live
-    // cluster serves it. An entry that IS an ARN but of some other resource is
-    // still a reference this call cannot read, so against the LIVE cluster it is
-    // refused about the list.
+    // A batch whose entries are all ARNs of a secret reaches the cluster: the
+    // absent one answers it as the absence, and the live cluster serves it — which
+    // is what makes the rows above the ORDER rather than a blanket 400. An entry
+    // that IS an ARN but of some other resource is still a reference this call
+    // cannot read, so it is refused about the list.
     let readable = [format!(
         "arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:AmazonMSK_orders-1a2b3c"
     )];

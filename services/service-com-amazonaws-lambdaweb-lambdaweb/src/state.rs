@@ -48,7 +48,7 @@ pub mod function_logs;
 mod endpoints;
 pub use endpoints::*;
 
-/// The DNS name an endpoint is PUBLISHED under, which is what every endpoint reader
+/// The ADDRESS an endpoint is PUBLISHED at, which is what every endpoint reader
 /// reports as its `domainName`.
 mod endpoint_domain;
 pub use endpoint_domain::*;

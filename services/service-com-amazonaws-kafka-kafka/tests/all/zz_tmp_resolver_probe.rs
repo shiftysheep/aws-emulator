@@ -88,7 +88,7 @@ fn the_client_vpc_answers_every_broker_name_the_cluster_publishes() {
         .collect();
     store
         .lock()
-        .register_cluster(cluster)
+        .register_cluster(cluster, created)
         .expect("the registry takes the cluster");
 
     // (case, the VPC the query is asked in, the name, what the VPC answers for it)

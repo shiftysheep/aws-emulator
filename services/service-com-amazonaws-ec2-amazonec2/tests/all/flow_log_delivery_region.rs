@@ -162,8 +162,10 @@ async fn listed_keys(router: &MultiServiceRouter, region: &str, bucket: &str) ->
     keys
 }
 
-/// The LINES of the log file object `key` holds: the object fetched through `GetObject` and
-/// decompressed, which is what a reader of a bucket of flow logs does with one.
+/// The RECORD lines of the log file object `key` holds: the object fetched through `GetObject`
+/// and decompressed, which is what a reader of a bucket of flow logs does with one — without the
+/// HEADER line it opens with, which names the columns of the records under it rather than being
+/// one of them (`flow_log_s3_log_file_delivery` asserts that header).
 async fn object_lines(
     case: &str,
     router: &MultiServiceRouter,
@@ -184,7 +186,7 @@ async fn object_lines(
         .unwrap_or_else(|error| {
             panic!("case {case:?}: the object {key} must be a gzip stream: {error}")
         });
-    decoded.lines().map(str::to_string).collect()
+    decoded.lines().skip(1).map(str::to_string).collect()
 }
 
 /// One row: a Region of the account, with the network and the destination its flow log lives in.

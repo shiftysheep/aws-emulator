@@ -424,49 +424,76 @@ where
 {
     // 1. Authorize the target, ahead of every constraint the model declares — and so
     // ahead of whether the input's own reader can complete at all, which it cannot when
-    // a member the shape requires is absent. A request that leaves such a member out
-    // still names the target it names, so the identifier is read off the request itself
-    // rather than off a bound input. An identifier the request carries no value for
-    // names nothing to authorize, and is left to the judgements below.
-    if let Some(target) = target {
-        let identifier = bound_member(protocol, req, schema, target.member);
-        if identifier
-            .as_deref()
-            .is_some_and(|identifier| !target.kind.names_a_resource(identifier))
-        {
-            return Some(PreDispatchRefusal::FrontDoor(FrontDoorVerdict::Unauthorized));
-        }
+    // a member the shape requires is absent.
+    if let Some(refusal) = unauthorized_target(protocol, req, schema, target) {
+        return Some(refusal);
     }
 
     let mut deserializer = protocol.deserialize_input(req, schema).ok()?;
     let input = match I::deserialize(&mut *deserializer) {
         Ok(input) => input,
-        // A member the shape requires, absent from the body, is a body the gateway
-        // cannot bind. A URI-bound one is this service's own refusal, stated against the
-        // member the request did not carry — absence is a constraint violation like any
-        // other, found while reading the request rather than while walking it, and so
-        // judged after the target above exactly as a present-but-refused value is.
+        Err(aws_smithy_schema::serde::SerdeError::MissingMember { member_name }) => {
+            return Some(absent_member_refusal(schema, member_name))
+        }
         // Anything else the codec could not read (a body that is not the protocol's
         // format at all) is left to the framework's own refusal: the gateway's answer to
         // it is not recorded.
-        Err(aws_smithy_schema::serde::SerdeError::MissingMember { member_name }) => {
-            return Some(if body_bound(schema, &member_name) {
-                PreDispatchRefusal::FrontDoor(FrontDoorVerdict::InvalidRequestBody)
-            } else {
-                PreDispatchRefusal::InvalidInput(vec![Violation {
-                    path: member_name,
-                    kind: ViolationKind::MissingRequiredMember,
-                    value: None,
-                    sensitive: false,
-                }])
-            })
-        }
         Err(_) => return None,
     };
 
-    // 2. Validate the body. A violation on a URI-bound member is NOT the gateway's:
-    // the service refuses that one itself, as its modelled `ValidationException`.
-    let violations = validate(&input, schema);
+    // 2. Validate the body, and 3. state the refusal the violations call for. Both of
+    // those steps are the same whatever operation is being judged, so they are decided
+    // once rather than once per operation: only the two steps above read the operation's
+    // own input type, and the ONE copy of this function's body is what the rest of it
+    // compiles to.
+    refusal_for(schema, validate(&input, schema))
+}
+
+/// Step 1 of [`judge`], for every operation at once: the refusal a request naming a target
+/// this account cannot reach is answered with, or `None` when it names one it can.
+///
+/// A request that leaves out a member the shape requires still names the target it names, so
+/// the identifier is read off the REQUEST rather than off a bound input. An identifier the
+/// request carries no value for names nothing to authorize, and is left to the judgements
+/// after it.
+fn unauthorized_target(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &'static Schema,
+    target: Option<TargetMember>,
+) -> Option<PreDispatchRefusal> {
+    let target = target?;
+    let identifier = bound_member(protocol, req, schema, target.member);
+    identifier
+        .as_deref()
+        .is_some_and(|identifier| !target.kind.names_a_resource(identifier))
+        .then_some(PreDispatchRefusal::FrontDoor(FrontDoorVerdict::Unauthorized))
+}
+
+/// The refusal a request that left out a member the shape requires is answered with.
+///
+/// A member the shape requires, absent from the BODY, is a body the gateway cannot bind. A
+/// URI-bound one is this service's own refusal, stated against the member the request did not
+/// carry — absence is a constraint violation like any other, found while reading the request
+/// rather than while walking it, and so judged after the target exactly as a
+/// present-but-refused value is.
+fn absent_member_refusal(schema: &'static Schema, member_name: String) -> PreDispatchRefusal {
+    if body_bound(schema, &member_name) {
+        PreDispatchRefusal::FrontDoor(FrontDoorVerdict::InvalidRequestBody)
+    } else {
+        PreDispatchRefusal::InvalidInput(vec![Violation {
+            path: member_name,
+            kind: ViolationKind::MissingRequiredMember,
+            value: None,
+            sensitive: false,
+        }])
+    }
+}
+
+/// The refusal `violations` call for: a violation on a URI-bound member is NOT the gateway's
+/// — the service refuses that one itself, as its modelled `ValidationException` — and a
+/// request with no violation at all is refused by neither.
+fn refusal_for(schema: &'static Schema, violations: Vec<Violation>) -> Option<PreDispatchRefusal> {
     if violations
         .iter()
         .any(|violation| body_bound(schema, &violation.path))
@@ -475,8 +502,6 @@ where
             FrontDoorVerdict::InvalidRequestBody,
         ));
     }
-
-    // 3. And the service's own refusal of what the URI carried.
     (!violations.is_empty()).then_some(PreDispatchRefusal::InvalidInput(violations))
 }
 

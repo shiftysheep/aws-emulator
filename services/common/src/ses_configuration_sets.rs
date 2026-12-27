@@ -82,6 +82,20 @@ impl SesTlsPolicy {
     }
 }
 
+/// The delivery options one configuration set carries, as the registry records them.
+///
+/// A set either HAS delivery options or has none at all, which is why the registry holds the
+/// whole block rather than only the policy inside it: a block that exists and pins no TLS
+/// policy is a set whose delivery options the account holds, and no block at all is a set
+/// whose delivery options nobody wrote or a write removed. Each surface reports the member
+/// exactly while the account holds the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SesDeliveryOptions {
+    /// The TLS policy the set's delivery options pin ([`SesTlsPolicy`], which both surfaces
+    /// model under their own value set), and `None` where they pin none.
+    pub tls_policy: Option<SesTlsPolicy>,
+}
+
 /// One configuration set the account holds, as the registry records it: the facts both SES
 /// APIs publish about a set.
 ///
@@ -97,9 +111,10 @@ pub struct SesConfigurationSetRecord {
     /// (`TrackingOptions$CustomRedirectDomain` on both surfaces), and `None` when the set
     /// has no tracking options.
     pub custom_redirect_domain: Option<String>,
-    /// The TLS policy of the set's delivery options ([`SesTlsPolicy`], which both surfaces
-    /// model under their own value set), and `None` when the set has no delivery options.
-    pub tls_policy: Option<SesTlsPolicy>,
+    /// The set's delivery options ([`SesDeliveryOptions`]), and `None` when the set has no
+    /// delivery options at all — one no write has given them, or one a write that stated no
+    /// delivery options removed them from.
+    pub delivery_options: Option<SesDeliveryOptions>,
     /// Whether SES collects reputation metrics for the set
     /// (`ReputationOptions$ReputationMetricsEnabled`).
     pub reputation_metrics_enabled: bool,
@@ -392,7 +407,7 @@ mod tests {
             SesConfigurationSetRecord {
                 name: self.name.clone(),
                 custom_redirect_domain: self.custom_redirect_domain.clone(),
-                tls_policy: None,
+                delivery_options: None,
                 reputation_metrics_enabled: false,
                 sending_enabled: self.sending_enabled,
                 last_fresh_start: None,
@@ -415,7 +430,9 @@ mod tests {
         SesConfigurationSetRecord {
             name: name.to_string(),
             custom_redirect_domain: None,
-            tls_policy: Some(SesTlsPolicy::Require),
+            delivery_options: Some(SesDeliveryOptions {
+                tls_policy: Some(SesTlsPolicy::Require),
+            }),
             reputation_metrics_enabled: false,
             sending_enabled: true,
             last_fresh_start: None,

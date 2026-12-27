@@ -502,16 +502,14 @@ fn arity_rows() -> Vec<ArityRow> {
             expected: "Template error: every Fn::FindInMap object requires three parameters, \
                        the map name, map key and the attribute for return value",
         },
-        // The sibling function whose own sentence names its own parameters, so neither
-        // borrows the other's wording.
+        // The sibling function whose own sentence names its own argument, so neither borrows
+        // the other's wording.
         ArityRow {
             case: "an Fn::If given two parameters",
             template: r#"{"Conditions":{"IsProd":{"Fn::Equals":["a","a"]}},
                           "Resources":{"Topic":{"Type":"AWS::SNS::Topic"}},
                           "Outputs":{"V":{"Value":{"Fn::If":["IsProd","yes"]}}}}"#,
-            expected: "Template error: every Fn::If object requires three parameters, the \
-                       condition name and the values to return when it holds and when it does \
-                       not",
+            expected: "Template error: Fn::If requires a list argument with three elements",
         },
     ]
 }

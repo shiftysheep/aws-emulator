@@ -336,8 +336,9 @@ fn assert_refused(case: &str, answer: &Answer) {
     );
 }
 
-/// RULE: the announced default domain is the address this emulator serves the portal's site
-/// at, and a consumer that dials it reaches the portal's own site — refused while nothing is
+/// RULE: the announced default domain is the NAME this emulator answers the portal's site for,
+/// and a consumer that writes it as the host of a request to the address it stands for reaches
+/// the portal's own site — refused while nothing is
 /// live, served once the publish has settled, and
 /// refused again, on every later probe, once `DisablePortal` has driven the portal to
 /// `DISABLED`.

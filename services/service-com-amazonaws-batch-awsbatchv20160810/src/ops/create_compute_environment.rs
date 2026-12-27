@@ -433,6 +433,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`state::service_linked_role`).
             let service_role = batch::created_service_role(&input.r#type, input.service_role);
             let uuid = store.new_uuid();
+            // The Kubernetes version the cluster this environment is bound to runs, for the AMI
+            // selection an EKS environment that states none is created with below.
+            let cluster_version = cluster.as_ref().map(|facts| facts.version.clone());
             let mut environment = batch::ComputeEnvironment {
                 name: name.clone(),
                 arn: arn.clone(),
@@ -477,8 +480,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 refused_instance_launches: 0,
             };
             if environment.orchestrated_with_ecs() {
+                // The cluster carries the Container Insights mode this environment was created
+                // with, because that setting is the CLUSTER's (`state::ecs_cluster`).
+                let container_insights =
+                    batch::cluster_container_insights(environment.ecs_settings.as_ref());
                 environment.ecs_cluster_name =
-                    Some(store.queue_backing_cluster(&name, &uuid, &region));
+                    Some(store.queue_backing_cluster(&name, &uuid, &region, container_insights));
+            } else if let Some(resources) = environment.compute_resources.as_mut() {
+                // An environment Batch orchestrates with Amazon EKS that states no AMI selection
+                // is created with the EKS default one, at the Kubernetes version the cluster it
+                // is bound to runs ([`batch::default_eks_ec2_configuration`]), so a reader is told
+                // which AMI its nodes boot rather than nothing at all.
+                if resources
+                    .ec2_configuration
+                    .as_ref()
+                    .is_none_or(Vec::is_empty)
+                {
+                    resources.ec2_configuration = Some(batch::default_eks_ec2_configuration(
+                        cluster_version.as_deref(),
+                    ));
+                }
             }
             store
                 .compute_environments_by_arn

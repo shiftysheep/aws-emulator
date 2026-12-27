@@ -1210,6 +1210,14 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     match store.transaction_locks.acquire(region, &addressed, now) {
         Ok(taken) => *lease = Some(taken),
         Err(conflicted) => {
+            // Each statement the hold turned down is COUNTED against the table it addressed:
+            // one item-level request rejected for transaction contention, in that table's own
+            // series for them ([`crate::state::record_transaction_conflict`]).
+            for at in &conflicted {
+                if let Some((table, _)) = addressed.get(*at) {
+                    crate::state::record_transaction_conflict(store, region, table, now);
+                }
+            }
             let codes: Vec<&str> = (0..planned.len())
                 .map(|at| {
                     if conflicted.contains(&at) {

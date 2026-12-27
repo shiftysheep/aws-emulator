@@ -576,15 +576,14 @@ pub fn query_encoded(text: &str) -> String {
 
 /// The authority of a request target that states one, which is the host a request signs when it
 /// carries no `Host` header of its own.
+///
+/// WHICH `://` delimits an authority is asked of the one statement of that in this crate
+/// (`crate::data_plane_addressing::absolute_form_authority`, which [`crate::uri_path`] reads the
+/// path with), so the host this request signed and the path it signed are read off the same
+/// understanding of the target: an origin-form target states no authority, whatever `://` its
+/// query string carries.
 fn uri_authority(uri: &str) -> &str {
-    let after_scheme = match uri.split_once("://") {
-        Some((_scheme, rest)) => rest,
-        None => return "",
-    };
-    after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default()
+    crate::data_plane_addressing::absolute_form_authority(uri).unwrap_or_default()
 }
 
 /// The SECRET of `access_key_id`, or `None` for a key id whose secret this process cannot read.

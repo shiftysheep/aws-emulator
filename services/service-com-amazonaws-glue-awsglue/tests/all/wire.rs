@@ -314,6 +314,18 @@ pub fn error_message(body: &Value) -> String {
         .to_string()
 }
 
+/// The refusal BODY the business-metadata catalog behind this API's front end writes for
+/// `sentence`: the JSON document `{"Message":"<sentence>"}`, which is what the modelled
+/// `Message` of a refusal of a glossary, a glossary term, a metadata form type, an asset or an
+/// asset type carries ([`error_message`] reads that member). The sentence itself is reported
+/// beside it, in the lowercase member an SDK reads an error's text from
+/// ([`constraint_message`]).
+///
+/// One copy, shared: every suite that reads one of those refusals expects the same form.
+pub fn catalog_refusal_document(sentence: &str) -> String {
+    serde_json::json!({ "Message": sentence }).to_string()
+}
+
 /// The wording of a CONSTRAINT refusal, which the awsJson protocols carry in the error
 /// shape's lowercase `message` member — the member the boundary validator's own refusals
 /// and every refusal stated in AWS's validation wording come back in, where a MODELLED Glue

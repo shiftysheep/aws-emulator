@@ -82,9 +82,9 @@ pub const HARNESS_STOP_HOOK_STOPPED: &str = "hook_stopped";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HarnessUnavailable {
     /// Neither the harness nor the alias the request named resolved: the modelled
-    /// `ResourceNotFoundException`, worded by [`harness_not_found`] after the resource the
-    /// caller addressed — the harness — so a client is told which kind of resource was
-    /// missing.
+    /// `ResourceNotFoundException`, worded by [`HARNESS_NOT_FOUND_MESSAGE`] after the
+    /// resource the caller addressed — the harness — so a client is told which kind of
+    /// resource was missing.
     NotFound(String),
     /// The component that owns harnesses could not be reached: a modelled
     /// `InternalServerException`.
@@ -237,31 +237,33 @@ pub struct InvokedHarness {
     pub hooks: Vec<super::ConfiguredHook>,
 }
 
-/// How a call addressed to a harness that did not resolve is worded: the HARNESS the
-/// caller named was not found.
+/// How a call addressed to a harness that did not resolve is worded: FIXED text naming the
+/// resource kind and nothing else.
 ///
 /// The resource a harness invocation addresses is the harness its ARN names, so that is the
 /// resource the refusal is about — neither an endpoint nor an agent, which are other
 /// resources of this plane and not what the caller asked for. A qualifier naming no endpoint
 /// on an existing harness is the same sentence, because AWS tells a caller neither which
-/// half was missing nor whether the harness belongs to somebody else.
-pub fn harness_not_found(harness_arn: &str) -> String {
-    format!("Harness {harness_arn} not found.")
-}
+/// half was missing nor whether the harness belongs to somebody else — and the sentence
+/// carries no part of the request for the same reason: an identifier echoed back says which
+/// of them resolved to nothing. The control plane that OWNS harnesses words its own
+/// not-found refusal around the identifier the request named, which is that surface's
+/// sentence and not this one.
+pub const HARNESS_NOT_FOUND_MESSAGE: &str = "Harness not found.";
 
 /// Resolve the harness an invocation addresses, read off the component that OWNS
 /// harnesses.
 ///
 /// `Ok` only for a harness this account still holds, and — when the request named a
 /// `qualifier` — for an endpoint of that name on it. Everything else is the one answer
-/// [`harness_not_found`] words.
+/// [`HARNESS_NOT_FOUND_MESSAGE`] states.
 pub fn resolve_harness<Eng: Send + Sync + 'static>(
     engine: &Eng,
     harness_arn: &str,
     qualifier: Option<&str>,
 ) -> Result<InvokedHarness, HarnessUnavailable> {
     let endpoint_name = qualifier.filter(|named| !named.is_empty());
-    let missing = || HarnessUnavailable::NotFound(harness_not_found(harness_arn));
+    let missing = || HarnessUnavailable::NotFound(HARNESS_NOT_FOUND_MESSAGE.to_string());
     let Some(harness_id) =
         ::service_common::arn::resource_id_of_type(harness_arn, HARNESS_ARN_RESOURCE)
             .filter(|id| !id.is_empty())

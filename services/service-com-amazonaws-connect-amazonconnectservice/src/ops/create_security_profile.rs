@@ -260,7 +260,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             hierarchy_restricted_resources: input.hierarchy_restricted_resources.unwrap_or_default(),
             allowed_access_control_hierarchy_group_id: input
                 .allowed_access_control_hierarchy_group_id,
-            granular_access_control_configuration: input.granular_access_control_configuration,
+            // The granular access control the service puts in force: what the request named,
+            // with the sub-structures it left out filled in by the service's own defaults, so
+            // the profile is stored under the configuration a read reports
+            // (`crate::state::applied_granular_access_control`).
+            granular_access_control_configuration: crate::state::applied_granular_access_control(
+                input.granular_access_control_configuration,
+            ),
             applications: input.applications.unwrap_or_default(),
             allowed_flow_modules: input.allowed_flow_modules.unwrap_or_default(),
             allowed_ai_agents: input.allowed_ai_agents.unwrap_or_default(),

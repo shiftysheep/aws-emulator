@@ -433,6 +433,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised by the NEXT request, so the cluster this call answers with is still
         // the UPDATING one it stored.
 
+        // WHICH daemons the cluster runs is what this update may have changed, and each of
+        // them answers on a socket of this emulator's own at the address its endpoint reports
+        // (`crate::state::scheduler_plane`): a daemon this update turned ON is given the
+        // socket the endpoint it will publish names, and one it turned OFF has its socket
+        // closed with the endpoint that published it.
+        crate::state::scheduler_plane::ensure_cluster_planes(&*self.engine, &store, &cluster_id)
+            .await;
+
         // The secret a key the cluster gave up lived in is released the way the delete path
         // releases the ones a cluster held: a secret nothing reports is not left behind. No
         // hop is made when the change gave up nothing (`cluster_secrets::release`).

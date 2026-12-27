@@ -24,9 +24,10 @@
 //!   publishes its usage in.
 //!
 //! Each rule is driven over a TABLE: ten `ServiceCode`s whose catalogs differ in how
-//! many rows they publish (none, one, two) and in how many withdrawn codes they
-//! carry (one, two, three), and the published rows span both a one-second and a
-//! 24-hour window, a metered and an unmetered row, and both usage-metric namespaces.
+//! many rows they publish (from none through seventeen) and in how many withdrawn
+//! codes they carry (one, two, three), and the published rows span both a one-second
+//! and a 24-hour window, a metered and an unmetered row, and both usage-metric
+//! namespaces.
 //! The harness (`client`, `walk_pages`) is the one `quota_workflow.rs` owns.
 
 use std::collections::BTreeMap;
@@ -63,13 +64,19 @@ fn services() -> Vec<Service> {
             code: "memorydb",
             name: "Amazon MemoryDB",
             withdrawn: &["NodesPerRegion"],
-            published: &[],
+            published: &["L-7BC2A09E", "L-9DDCFD10", "L-8B9CD3D0", "L-4BFB02AA"],
         },
         Service {
             code: "mgn",
             name: "Application Migration",
             withdrawn: &["SourceServersPerAccount"],
-            published: &[],
+            published: &[
+                "L-D5507441",
+                "L-D617A7E7",
+                "L-866BF8B4",
+                "L-BB9C7114",
+                "L-967C958D",
+            ],
         },
         Service {
             code: "monitoring",
@@ -103,7 +110,7 @@ fn services() -> Vec<Service> {
             code: "mq",
             name: "Amazon MQ",
             withdrawn: &["BrokersPerRegion"],
-            published: &[],
+            published: &["L-5EF2BBC7", "L-5775772E", "L-B0F7ED94", "L-8113B3FA"],
         },
         Service {
             code: "neptune",

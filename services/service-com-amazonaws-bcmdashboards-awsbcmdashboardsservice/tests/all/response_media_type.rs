@@ -33,6 +33,7 @@
 //! and every one of them is understood. `tests/all/shared_media_type_rule.rs` varies that
 //! header instead, and shows it changes no response.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -537,6 +538,101 @@ async fn the_dashboard_reads_announce_the_protocol_value_on_success_alone() {
     for case in &cases {
         let response = send(&router, case.operation, &case.body).await;
         assert_media_type(case.label, &response, case.status, case.media_type);
+    }
+}
+
+/// RULE: the value a response of the operations that report stored dashboards announces is a
+/// fact of WHICH ANNOUNCER answered — the protocol-implied one on a success — and of nothing
+/// about the request: not which dashboard is reported, and not which page of the listing is
+/// served.
+///
+/// The table above drives those two operations over an account whose dashboards it created.
+/// The rows here span the other dimension the stored set has: the AWS-managed catalog entries
+/// every account already holds without creating anything (`super::managed_dashboard_catalog`),
+/// each read back by the single read, beside a dashboard this account did create; and the
+/// listing walked to its last page at three page sizes — one reference per page, two per page,
+/// and the `@range` ceiling `maxResults` declares (min 1 max 100, source:
+/// `smithy_query(query="operation", operation="ListDashboards")`) — so a value that held only
+/// on a first page, on one page size, or on a dashboard a caller minted fails here.
+#[tokio::test]
+async fn the_dashboard_reads_announce_the_protocol_value_on_every_entry_and_every_page() {
+    let router = router();
+    // One dashboard of the account's own, so the stored set holds both kinds at once.
+    let created = ok_call(
+        &router,
+        "CreateDashboard",
+        &json!({"name": "Catalog Media Type", "widgets": []}),
+    )
+    .await;
+    let custom_arn = created["arn"].as_str().expect("an arn").to_string();
+
+    // Walk the listing to its last page at each page size, asserting what EVERY page
+    // announces — the first one and every continuation page the cursor reaches — and
+    // collecting what those pages reported.
+    let mut reported: BTreeSet<String> = BTreeSet::new();
+    for page_size in [1_u64, 2, 100] {
+        let mut token: Option<String> = None;
+        let mut pages = 0_u32;
+        loop {
+            let mut body = json!({ "maxResults": page_size });
+            if let Some(token) = &token {
+                body["nextToken"] = json!(token);
+            }
+            let case = format!("the listing: page {pages} of a walk {page_size} reference(s) wide");
+            let response = send(&router, "ListDashboards", &body).await;
+            assert_media_type(&case, &response, 200, PROTOCOL_MEDIA_TYPE);
+            let page: Value = serde_json::from_slice(response.body())
+                .expect("a page of the listing is a JSON document");
+            let references = page["dashboards"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no dashboards in {page}"))
+                .clone();
+            for reference in &references {
+                reported.insert(
+                    reference["arn"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("case {case:?}: a reference without an arn"))
+                        .to_string(),
+                );
+            }
+            pages += 1;
+            assert!(
+                pages < 64,
+                "case {case:?}: the walk did not reach a last page after {pages} pages"
+            );
+            match page["nextToken"].as_str() {
+                Some(next) => token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert!(
+            pages > 1 || page_size == 100,
+            "case page size {page_size}: the walk was one page, so no continuation page was \
+             exercised ({} reference(s) reported)",
+            reported.len()
+        );
+    }
+    assert!(
+        reported.contains(&custom_arn),
+        "case \"the walked listing\": expected it to report the dashboard this account \
+         created, got {reported:?}"
+    );
+    assert!(
+        reported.len() > 1,
+        "case \"the walked listing\": expected the AWS-managed catalog beside the created \
+         dashboard, got {reported:?}"
+    );
+
+    // Read every dashboard the listing reported: each AWS-managed catalog entry an account
+    // holds without creating anything, and the one it created.
+    for arn in &reported {
+        let response = send(&router, "GetDashboard", &json!({ "arn": arn })).await;
+        assert_media_type(
+            &format!("the single read of {arn}"),
+            &response,
+            200,
+            PROTOCOL_MEDIA_TYPE,
+        );
     }
 }
 

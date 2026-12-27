@@ -76,6 +76,13 @@ pub struct StoredChangeSet {
     /// The template the change set would put on the stack, as the request submitted it:
     /// the `Original` stage `GetTemplate` serves for this change set.
     pub template_body: String,
+    /// That body with the snippets its `AWS::Include` transforms name spliced into it — the
+    /// document this change set's plan was computed from and the one its execution deploys,
+    /// which is [`StoredStack::processed_template_body`]'s counterpart for a plan.
+    ///
+    /// `None` for a template that names no such transform, and then the submitted body IS
+    /// that document ([`Self::included_body`]).
+    pub included_template_body: Option<String>,
     /// The PROCESSED stage of that body — the document this change set would actually
     /// deploy — computed ONCE when the change set was created, like
     /// [`StoredStack::processed_template`]. It is what the change list was planned from,
@@ -427,10 +434,19 @@ impl StoredChangeSet {
         })
     }
 
+    /// The body this change set's DECLARED transforms are applied to: the submitted body with
+    /// the `AWS::Include` snippets the creation read spliced into it, and the submitted body
+    /// itself for a template that names no such transform.
+    pub fn included_body(&self) -> &str {
+        self.included_template_body
+            .as_deref()
+            .unwrap_or(&self.template_body)
+    }
+
     /// The body `GetTemplate(TemplateStage=Processed)` serves for this change set, or `None`
     /// when this service could not compute that stage from the submitted body.
     pub fn processed_template_body(&self) -> Option<&str> {
-        self.processed_template.body(&self.template_body)
+        self.processed_template.body(self.included_body())
     }
 
     /// Whether the change set's own creation has settled.
@@ -542,6 +558,7 @@ mod tests {
             change_set_type: change_set_type::UPDATE.to_string(),
             description: None,
             template_body: String::new(),
+            included_template_body: None,
             processed_template: template::Processed::Same,
             parameters: Vec::new(),
             capabilities: Vec::new(),

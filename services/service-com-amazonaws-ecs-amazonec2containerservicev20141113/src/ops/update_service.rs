@@ -680,6 +680,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.volume_configurations.as_deref().unwrap_or_default(),
         );
 
+        // "The discoveryName ... must be unique within the Cloud Map namespace": whether the
+        // names a configuration this update NAMES asks to publish are free is the Cloud Map
+        // namespace's own membership, read from that store here — before this service's store
+        // is locked, under the same lock order as the reads above
+        // ([`crate::state::taken_discovery_name_refusal`]). What it says is acted on once the
+        // cluster and the service have resolved, so this update is still refused for either of
+        // them not being there first.
+        let taken_discovery_name = crate::state::taken_discovery_name_refusal(
+            &*self.engine,
+            &region,
+            &cluster_name,
+            &name,
+            input.service_connect_configuration.as_ref(),
+        );
+
         // The capacity the account's Amazon EC2 instances owe their clusters, in place
         // before the scheduler looks for it ([`crate::state::settle_ec2_capacity`]) and with
         // NO guard of this store held, since it reads the Amazon EC2 store under that
@@ -764,6 +779,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(UpdateServiceErrorModeled::ClientException(ClientException {
                 message: Some(message.to_string()),
+            })
+            .into());
+        }
+
+        // And the Cloud Map read taken before the lock, acted on now that both have: a
+        // configuration asking to publish a discovery name the namespace already holds a Cloud
+        // Map service under names a service Amazon ECS cannot create, so nothing of the update
+        // is written for it ([`crate::state::taken_discovery_name_refusal`]).
+        if let Some(message) = taken_discovery_name {
+            return Err(UpdateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
             })
             .into());
         }
@@ -1556,14 +1582,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "For update service requests, when no value is specified for
         // AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
-        // AvailabilityZoneRebalancing value" — so an update that names none leaves the value
-        // the service carries exactly where it is
+        // AvailabilityZoneRebalancing value. If the service never had an
+        // AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED" — so an
+        // update that names none keeps a value a REQUEST set and settles a service that never
+        // had one set at the off position
         // ([`crate::state::az_rebalancing_after_update`]).
         let carried_az_rebalancing = service.availability_zone_rebalancing.clone();
         service.availability_zone_rebalancing = crate::state::az_rebalancing_after_update(
             input.availability_zone_rebalancing.as_deref(),
             &carried_az_rebalancing,
+            service.availability_zone_rebalancing_set,
         );
+        // From here on the member is this service's own value, whichever half resolved it: a
+        // later update that names none keeps what this one left.
+        service.availability_zone_rebalancing_set = true;
         if input.network_configuration.is_some() {
             service.network_configuration =
                 crate::state::defaulted_network_configuration(input.network_configuration.as_ref());

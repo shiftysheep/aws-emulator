@@ -266,6 +266,11 @@ pub struct Performed {
     /// serving path's own: only the data plane's funnel reads it, and a simulated invocation
     /// reads the payloads off it through [`Self::exchanged_payloads`].
     pub(super) exchanged: Option<super::stage_logs::Exchanged>,
+    /// What the integration REQUEST's own template stated about this call — the parameters of
+    /// the integration request and of the METHOD RESPONSE it is answered with — which travels
+    /// with the call to everything that reads an override back
+    /// ([`integration_response::mapped`]).
+    pub stated: mapping_template::StatedOverrides,
 }
 
 impl Performed {
@@ -306,7 +311,7 @@ impl Performed {
     /// the call states both points, as it does for a call that crossed to a backend. No header
     /// is recorded for the request, because no request was put on a wire for the serving to set
     /// one on.
-    fn of(answer: IntegrationAnswer) -> Self {
+    fn of(answer: IntegrationAnswer, stated: mapping_template::StatedOverrides) -> Self {
         let crossed = answer.payload.clone().unwrap_or_default();
         Self {
             answer,
@@ -319,6 +324,7 @@ impl Performed {
                 sent_headers: Vec::new(),
                 received: crossed,
             }),
+            stated,
         }
     }
 }
@@ -351,6 +357,9 @@ pub async fn performed_integration(
                 configuration_error: answered.configuration_error,
                 authored_through: answered.authored_through,
                 exchanged: answered.exchanged,
+                // A proxy integration carries no request template, so no override is stated
+                // for it to carry.
+                stated: mapping_template::StatedOverrides::default(),
             });
         }
         if let Some(served) = aws_integration::performed(ctx, region, method, call).await {
@@ -361,10 +370,18 @@ pub async fn performed_integration(
                 // backend's and no gateway response of the api authored it.
                 authored_through: None,
                 exchanged: Some(served.exchanged),
+                // The integration request such an integration carries is the CALL this
+                // emulator makes to the named service, built from that api's own parameters
+                // rather than sent as a request of this plane ([`aws_integration`]): the
+                // request template's rendering reaches that call through the form the action
+                // takes, and the hand-off of an override it stated about the method response
+                // belongs with that reading rather than here.
+                stated: mapping_template::StatedOverrides::default(),
             });
         }
     }
-    perform_integration(method, call).map(Performed::of)
+    let mut stated = mapping_template::StatedOverrides::default();
+    perform_integration(method, call, &mut stated).map(|answer| Performed::of(answer, stated))
 }
 
 /// Perform the call through the method's integration, answering the INTEGRATION RESPONSE
@@ -392,6 +409,7 @@ pub async fn performed_integration(
 pub fn perform_integration(
     method: Option<&MethodEntry>,
     call: &MethodRequest,
+    stated: &mut mapping_template::StatedOverrides,
 ) -> Result<IntegrationAnswer, UnservedIntegration> {
     let Some(integration) = method.and_then(|method| method.integration.as_ref()) else {
         return Err(UnservedIntegration {
@@ -447,7 +465,16 @@ pub fn perform_integration(
                     reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
                 }
             })?;
-            (mock_status_code(&body.text), Some(body.text.into_bytes()))
+            (mock_status_code(&body.text), {
+                // What the template stated about this call travels with it: a `MOCK` answers
+                // the rendering itself, and what the same template said about the method
+                // response is carried to the mapping of that answer.
+                *stated = mapping_template::StatedOverrides {
+                    request: body.request,
+                    response: body.response,
+                };
+                Some(body.text.into_bytes())
+            })
         }
         // Nothing is mapped, so the integration answers the method request's own payload:
         // that is what "passes the method request body through the integration request

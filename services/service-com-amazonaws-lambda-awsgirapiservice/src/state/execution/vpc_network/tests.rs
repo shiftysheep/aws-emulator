@@ -667,3 +667,178 @@ fn a_function_with_no_interfaces_has_no_attachment() {
         );
     }
 }
+
+/// One service's published RESOURCE names, as the service that owns a resource answers them: the
+/// names it really publishes, with the addresses of the nodes each one names, and every other
+/// name under the same zone, which it states does not exist.
+///
+/// The stand-in for a control plane that hands a client a name to resolve and then send traffic
+/// to — a load balancer's own DNS name, the per-Availability-Zone name beside it — which is what
+/// the register this resolver reads carries ([`::service_common::published_resource_names`]).
+struct PublishedResourceZone {
+    /// The zone's own suffix, which every name it covers ends with.
+    zone: &'static str,
+    /// The names it publishes, each with the addresses of the nodes that name stands for.
+    published: Vec<(&'static str, Vec<&'static str>)>,
+}
+
+impl ::service_common::published_resource_names::PublishedResourceNames for PublishedResourceZone {
+    fn published_name_answer(
+        &self,
+        name: &str,
+    ) -> Option<::service_common::published_resource_names::PublishedNameAnswer> {
+        use ::service_common::published_resource_names::{PublishedNameAnswer, ZoneAuthority};
+
+        let asked = name.trim().trim_end_matches('.').to_ascii_lowercase();
+        // A name of no zone of this service's own is one it says nothing about.
+        asked
+            .strip_suffix(self.zone)
+            .filter(|label| !label.is_empty())?;
+        if let Some((_name, addresses)) = self
+            .published
+            .iter()
+            .find(|(published, _addresses)| *published == asked)
+        {
+            return Some(PublishedNameAnswer::Addresses(
+                addresses
+                    .iter()
+                    .map(|address| address.parse().expect("a test address"))
+                    .collect(),
+            ));
+        }
+        Some(PublishedNameAnswer::Nonexistent(ZoneAuthority {
+            zone: self.zone.trim_start_matches('.').to_string(),
+            start_of_authority: format!(
+                "localhost. {}",
+                ::service_common::dns_record_wire::ZONE_SOA_RDATA_TAIL
+            ),
+            ttl: ::service_common::dns_record_wire::ZONE_SOA_TTL,
+        }))
+    }
+}
+
+/// RULE: a name a SERVICE of this emulator published for one of its own resources is answered, by
+/// the VPC's own resolver too, with the addresses that service's own records hold for it — not
+/// with whatever the zone the name sits in would otherwise stand for — and a name under a zone of
+/// that service which it publishes NOTHING under is the name that does not exist its publisher
+/// says it is.
+///
+/// The rows differ along what is asked: a published name standing for the nodes of several zones,
+/// one standing for a single zone's node, the spellings a resolver may be handed a name in (the
+/// root dot, another case), a name the publisher states does not exist, a type a published name
+/// holds no record of, and the names outside the class — one under no zone of that service, in
+/// the same zone AWS publishes its own endpoints in and in the zone this emulator announces its
+/// own names in, each of which keeps the answer it had before anything was published.
+#[test]
+fn the_vpc_resolver_answers_a_name_a_service_published_for_its_own_resource() {
+    let engine = ::engine::InMemoryEngine::new();
+    let attachment = two_subnet_attachment(&engine);
+    ::service_common::published_resource_names::PublishedResourceNameRegister::of(&engine)
+        .expect("the engine vends the register")
+        .registering(
+            "elasticloadbalancing",
+            ::std::sync::Arc::new(PublishedResourceZone {
+                zone: ".elb.us-west-2.localhost",
+                published: vec![
+                    // The load balancer's own name: the nodes of every zone it is in.
+                    (
+                        "probe-nlb-0123456789abcdef.elb.us-west-2.localhost",
+                        vec!["10.7.1.90", "10.7.2.90"],
+                    ),
+                    // One zone's own name: the node in that zone alone.
+                    (
+                        "usw2-az1.probe-nlb-0123456789abcdef.elb.us-west-2.localhost",
+                        vec!["10.7.1.90"],
+                    ),
+                ],
+            }),
+        );
+    // What a name in the zone this emulator announces its own names in stands for when no service
+    // published anything under it: the address this emulator's own interface is reached at from
+    // inside a VPC.
+    let reached = ::service_common::data_plane_addressing::IN_VPC_SERVED_ADDRESS.to_string();
+    let rows: [(&str, &str, TYPE, RCODE, &[&str]); 8] = [
+        (
+            "the load balancer's own published name",
+            "probe-nlb-0123456789abcdef.elb.us-west-2.localhost",
+            TYPE::A,
+            RCODE::NoError,
+            &["10.7.1.90", "10.7.2.90"],
+        ),
+        (
+            "the same name spelled with the root and in capitals",
+            "PROBE-NLB-0123456789ABCDEF.ELB.US-WEST-2.LOCALHOST.",
+            TYPE::A,
+            RCODE::NoError,
+            &["10.7.1.90", "10.7.2.90"],
+        ),
+        (
+            "the name of one zone of that load balancer",
+            "usw2-az1.probe-nlb-0123456789abcdef.elb.us-west-2.localhost",
+            TYPE::A,
+            RCODE::NoError,
+            &["10.7.1.90"],
+        ),
+        (
+            "a name under the same zone the publisher publishes nothing under",
+            "usw2-az3.probe-nlb-0123456789abcdef.elb.us-west-2.localhost",
+            TYPE::A,
+            RCODE::NameError,
+            &[],
+        ),
+        (
+            "another load balancer's name the publisher does not hold",
+            "probe-nlb-fedcba9876543210.elb.us-west-2.localhost",
+            TYPE::A,
+            RCODE::NameError,
+            &[],
+        ),
+        (
+            "a type the published name holds no record of",
+            "probe-nlb-0123456789abcdef.elb.us-west-2.localhost",
+            TYPE::AAAA,
+            RCODE::NoError,
+            &[],
+        ),
+        (
+            "a name in the zone this emulator announces its own names in",
+            "endpoint.localhost",
+            TYPE::A,
+            RCODE::NoError,
+            &[reached.as_str()],
+        ),
+        (
+            "a name of a zone no service of this emulator covers",
+            "broker.example.net",
+            TYPE::A,
+            RCODE::ServerFailure,
+            &[],
+        ),
+    ];
+    for (case, name, kind, code, answered) in rows {
+        let reply = attachment
+            .resolved(&query(name, kind))
+            .unwrap_or_else(|| panic!("case {case:?}: the resolver must reply"));
+        let reply = Packet::parse(&reply)
+            .unwrap_or_else(|error| panic!("case {case:?}: the reply must parse: {error}"));
+        assert_eq!(
+            reply.rcode(),
+            code,
+            "case {case:?}: expected {code:?}, got {:?}",
+            reply.rcode()
+        );
+        let rendered: Vec<String> = reply
+            .answers
+            .iter()
+            .map(|record| match &record.rdata {
+                RData::A(address) => ::std::net::Ipv4Addr::from(address.address).to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        let expected: Vec<String> = answered.iter().map(|value| value.to_string()).collect();
+        assert_eq!(
+            rendered, expected,
+            "case {case:?}: expected the answers {expected:?}, got {rendered:?}"
+        );
+    }
+}

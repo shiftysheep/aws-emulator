@@ -178,19 +178,13 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // schema does not declare, an extra attribute beside the key, a declared key attribute
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
-    // the invalid-token refusal — with the key schema's own mismatch behind it on the read
-    // that details one, for the rows that ARE a mismatch against that schema (the token
-    // carries every declared element and types one against it). Each is
+    // the invalid-token refusal — the sentence alone, whichever read carries it. Each is
     // refused the same way whichever key schema the table declares.
     let invalid = start_key_invalid();
     let start_key_invalid = invalid.as_str();
-    // A token that STATES a key element the schema does not match — an attribute it declares no
-    // key for, a spare attribute beside the key, a declared element left out, or a declared
-    // element in another TYPE — is the mismatch the table walk states behind that sentence; a
-    // token carrying no attribute at all states no element for the schema to match, so it keeps
-    // the sentence alone.
-    let detailed = format!("{start_key_invalid}: {KEY_SCHEMA_MISMATCH}");
-    let start_key_mismatch = detailed.as_str();
+    // The key schema's own mismatch clause belongs to a `Key` MEMBER rather than behind this
+    // sentence, which the `GetItem` at the end of this test reads back.
+    let start_key_mismatch = start_key_invalid;
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
         (
             "an attribute the schema does not declare",
@@ -241,14 +235,10 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         ("TokensSimple", simple_tokens),
         ("TokensComposite", composite_tokens),
     ] {
-        for (case, token, by_scan) in tokens {
+        for (case, token, stated_for_it) in tokens {
             for operation in ["Query", "Scan"] {
-                // The read that states the token invalid for every token it cannot place
-                // keeps that sentence whatever the token was.
-                let stated = match operation {
-                    "Query" => start_key_invalid,
-                    _ => by_scan,
-                };
+                // Either read states that sentence for every token it cannot place.
+                let stated = stated_for_it;
                 let mut request = json!({"TableName": table, "ExclusiveStartKey": token.clone()});
                 if operation == "Query" {
                     request["KeyConditionExpression"] = json!("Part = :p");

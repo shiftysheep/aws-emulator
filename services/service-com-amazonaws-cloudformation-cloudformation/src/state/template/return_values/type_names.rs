@@ -952,6 +952,53 @@ pub const CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE: &str = "CustomActionArn";
 pub(super) const CHATBOT_CUSTOM_ACTION_ATTRIBUTES: &[&str] =
     &[CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE];
 
+/// The `AWS::<service>::<Resource>` type of an AWS SUPPORT AUTHORIZATION SUPPORT PERMIT: the
+/// authorization that service's own `CreateSupportPermit` records for a support operator over a
+/// named set of actions and resources. The spelling is the one that model itself publishes, in
+/// the `aws.api#arnReference` its `Arn` shape carries (`type: AWS::SupportAuthZ::SupportPermit`).
+///
+/// "Ref returns the support permit ARN", and `Fn::GetAtt` reads that same
+/// [`SUPPORTAUTHZ_SUPPORT_PERMIT_ARN_ATTRIBUTE`] — the handle every later call of that service on
+/// a permit takes (`GetSupportPermit` and `DeleteSupportPermit` address one by its
+/// `supportPermitIdentifier`, "its ARN or name") — beside the
+/// [`SUPPORTAUTHZ_SUPPORT_PERMIT_ID_ATTRIBUTE`] carried inside it, the
+/// [`SUPPORTAUTHZ_SUPPORT_PERMIT_STATUS_ATTRIBUTE`] that service reports the permit in and the
+/// [`SUPPORTAUTHZ_SUPPORT_PERMIT_CREATED_AT_ATTRIBUTE`] of its clock.
+///
+/// That ARN is built from the `Name` the declaration states: `CreateSupportPermit` takes that
+/// name as a required member and no identifier of its own, so the whole identity is a function
+/// of the declaration and [`identity_is_service_assigned`] does NOT name this type. The status
+/// and the instant are that service's to report, so neither is computed from a declaration.
+pub const SUPPORTAUTHZ_SUPPORT_PERMIT: &str = "AWS::SupportAuthZ::SupportPermit";
+
+/// AWS Support Authorization's ARN namespace, which that model carries as
+/// `awsService.arnNamespace` (`supportauthz`) and a support permit's ARN is named under.
+pub const SUPPORTAUTHZ_ARN_NAMESPACE: &str = "supportauthz";
+
+/// The resource path a support permit's ARN carries before the permit's name, which is the form
+/// AWS Support Authorization stores a permit under
+/// (`arn:aws:supportauthz:<region>:<account>:support-permit/<name>`, inside the modelled `Arn`
+/// pattern `^arn:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9]{12}:.+$`).
+pub const SUPPORTAUTHZ_SUPPORT_PERMIT_PATH: &str = "support-permit";
+
+/// The read-only values an `AWS::SupportAuthZ::SupportPermit` publishes: the permit's ARN —
+/// which is also the type's primary identifier and what its `Ref` returns — the identifier that
+/// ARN carries, the status the permit is in and the instant it was created at.
+pub const SUPPORTAUTHZ_SUPPORT_PERMIT_ARN_ATTRIBUTE: &str = "Arn";
+pub const SUPPORTAUTHZ_SUPPORT_PERMIT_ID_ATTRIBUTE: &str = "PermitId";
+pub const SUPPORTAUTHZ_SUPPORT_PERMIT_STATUS_ATTRIBUTE: &str = "Status";
+pub const SUPPORTAUTHZ_SUPPORT_PERMIT_CREATED_AT_ATTRIBUTE: &str = "CreatedAt";
+
+/// The `Fn::GetAtt` attributes these naming rules COMPUTE for the type: the ARN built around the
+/// declared name and the identifier inside it. The status and the instant are not among them —
+/// each reaches the resource off that service's own report of the permit
+/// ([`crate::state::provisioner::supportauthz_support_permits`]), as an
+/// `AWS::AIOps::InvestigationGroup`'s instants do.
+pub(super) const SUPPORTAUTHZ_SUPPORT_PERMIT_ATTRIBUTES: &[&str] = &[
+    SUPPORTAUTHZ_SUPPORT_PERMIT_ARN_ATTRIBUTE,
+    SUPPORTAUTHZ_SUPPORT_PERMIT_ID_ATTRIBUTE,
+];
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two AWS HealthLake resources a
 /// template declares. The middle segment is that model's own `awsService.cloudFormationName`
 /// (`HealthLake`).

@@ -123,3 +123,14 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// model types it as a plain `StringList`, so the request validator admits any length
 /// and the handler applies the bound.
 pub const MAX_DESCRIBE_JOBS: usize = 100;
+
+/// How many Amazon ECS task definition revisions this service remembers having registered
+/// for its jobs' containers at once
+/// ([`super::ComAmazonawsBatchAwsbatchv20160810State::registered_task_definition`]).
+///
+/// An EMULATOR bound: the index is filled by the submits a caller repeats — one entry per
+/// distinct container a job runs — so the oldest entry is dropped past this point rather than
+/// letting the index grow without bound. Sized at the job definition revisions this store
+/// holds ([`MAX_JOBS`] is far larger), so an estate whose jobs all run containers of its own
+/// still reuses each one.
+pub const MAX_REGISTERED_TASK_DEFINITIONS: usize = 500;

@@ -294,6 +294,9 @@ pub struct BuildTools {
     /// The principal a refusal names: the session CodeBuild assumes the service role in for
     /// this build.
     principal: String,
+    /// The ARN of the project this build belongs to, which every call these tools make carries
+    /// as its condition context ([`BuildPrincipal`]).
+    project_arn: String,
     /// The instant this build's commands have spent [`TOOL_CALL_BUDGET`].
     deadline: Instant,
     /// The lines these tools wrote on standard error, which the build's log carries.
@@ -328,6 +331,7 @@ impl BuildTools {
             role_arn: role_arn.map(str::to_string),
             privileged,
             principal,
+            project_arn: build_project_arn(region, build_id),
             deadline: Instant::now() + TOOL_CALL_BUDGET,
             diagnostics: diagnostics.clone(),
             state: Mutex::new(ToolState::default()),
@@ -432,8 +436,11 @@ impl BuildTools {
                 Ok(withholds(
                     &self.callback,
                     &self.region,
-                    &role_arn,
-                    &principal,
+                    &BuildPrincipal {
+                        role_arn: &role_arn,
+                        principal: &principal,
+                        project_arn: &self.project_arn,
+                    },
                     action,
                     resource,
                     shared,
@@ -547,9 +554,23 @@ impl Withheld {
     }
 }
 
-/// Whether the documents in force do NOT allow the role `role_arn` — acting as the session
-/// `principal` — to perform `action` on `resource`, deciding the role's identity-based
-/// policies TOGETHER with the resource's own resource-based policy `shared`.
+/// As WHOM — and FOR which build — one call made for a build is authorized: the service role
+/// the build runs as, the session CodeBuild assumes that role in for it, and the project the
+/// build belongs to, which travels with the call as its condition context
+/// ([`build_request_context`]).
+#[derive(Debug, Clone, Copy)]
+pub struct BuildPrincipal<'a> {
+    /// `Build$serviceRole`, whose permissions the call is authorized against.
+    pub role_arn: &'a str,
+    /// The assumed-role session the call is made in, which a refusal names.
+    pub principal: &'a str,
+    /// The ARN of the project whose build is making the call.
+    pub project_arn: &'a str,
+}
+
+/// Whether the documents in force do NOT allow `as_whom`'s role — acting as its session — to
+/// perform `action` on `resource`, deciding the role's identity-based policies TOGETHER with
+/// the resource's own resource-based policy `shared`.
 ///
 /// Two documents can allow a call within one account, so both are read: an explicit `Deny` on
 /// either side withholds it, and otherwise an `Allow` from either is enough — the rule
@@ -570,8 +591,7 @@ impl Withheld {
 pub async fn withholds(
     callback: &EmbeddedEmulator,
     region: &str,
-    role_arn: &str,
-    principal: &str,
+    as_whom: &BuildPrincipal<'_>,
     action: &str,
     resource: &str,
     shared: Option<&::service_common::iam_authorization::PreparedDocument>,
@@ -579,13 +599,27 @@ pub async fn withholds(
     use ::service_common::iam_authorization::Decision;
 
     let stated = shared.map_or(Decision::NotStated, |document| {
-        shared_decision(document, action, resource, principal, role_arn)
+        shared_decision(
+            document,
+            action,
+            resource,
+            as_whom.principal,
+            as_whom.role_arn,
+        )
     });
     // The resource's own document says no, which no identity-based grant can lift.
     if stated == Decision::Denied {
         return Some(Withheld::SharedDenied);
     }
-    let identity = identity_answer(callback, region, role_arn, action, resource).await;
+    let identity = identity_answer(
+        callback,
+        region,
+        as_whom.role_arn,
+        action,
+        resource,
+        &build_request_context(as_whom.project_arn),
+    )
+    .await;
     // Nothing denies, and the resource shares itself with this role: the call is allowed
     // however little the role's own documents say about it. An explicit deny in those
     // documents says no just as finally, so a grant the resource states cannot lift it.
@@ -645,12 +679,58 @@ pub async fn role_withholds(
     callback: &EmbeddedEmulator,
     region: &str,
     role_arn: &str,
+    project_arn: &str,
     action: &str,
     resource: &str,
 ) -> Option<Withheld> {
-    identity_answer(callback, region, role_arn, action, resource)
-        .await
-        .withheld
+    identity_answer(
+        callback,
+        region,
+        role_arn,
+        action,
+        resource,
+        &build_request_context(project_arn),
+    )
+    .await
+    .withheld
+}
+
+/// The condition key CodeBuild states the project a build belongs to under: a service role's
+/// grant scoped with `${codebuild:projectArn}`, or a statement whose `Condition` compares that
+/// key, is read against the ARN of the project whose build is making the call.
+const PROJECT_ARN_CONTEXT_KEY: &str = "codebuild:projectArn";
+
+/// The condition context ONE call made FOR a build carries: what CodeBuild states about that
+/// build in the request it makes on the build's behalf, as the `(key, value)` pairs the
+/// simulation of the role's policies is asked with
+/// (`::service_common::iam_role::role_action_decision_through`).
+///
+/// A build runs as its project's service role, and a grant on such a role is routinely scoped
+/// to the project it is granted FOR — written as the policy variable `${codebuild:projectArn}`
+/// inside a `Resource`, or compared in a `Condition` — so the project's ARN travels with every
+/// call the build makes, and a statement naming the key is decided against the project the
+/// build really belongs to rather than against a key nothing supplies. A grant that names no
+/// key at all is unaffected: a context nothing reads decides nothing.
+fn build_request_context(project_arn: &str) -> Vec<(String, String)> {
+    vec![(
+        PROJECT_ARN_CONTEXT_KEY.to_string(),
+        project_arn.to_string(),
+    )]
+}
+
+/// The ARN of the project the build `build_id` belongs to, which is what
+/// [`build_request_context`] states for it.
+///
+/// A build is keyed by `<projectName>:<uuid>`, so the project is known from the id alone
+/// (`super::project_name_from_resource_id`); an id carrying no project half names no project
+/// of this account, and the ARN then carries no project name — which matches no grant, exactly
+/// as a build nothing can place in a project is owed.
+#[must_use]
+pub fn build_project_arn(region: &str, build_id: &str) -> String {
+    super::project_arn(
+        region,
+        super::project_name_from_resource_id(build_id).unwrap_or_default(),
+    )
 }
 
 /// What the ROLE's own identity-based documents say about one call: whether they withhold it,
@@ -683,11 +763,12 @@ async fn identity_answer(
     role_arn: &str,
     action: &str,
     resource: &str,
+    context: &[(String, String)],
 ) -> IdentityAnswer {
     use ::service_common::iam_authorization::Decision;
 
     let decision = ::service_common::iam_role::role_action_decision_through(
-        callback, region, role_arn, action, resource, &[],
+        callback, region, role_arn, action, resource, context,
     )
     .await;
     let denied = decision == Some(Decision::Denied);

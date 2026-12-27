@@ -204,6 +204,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartMetadataGenerationRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined — the idempotency replay below included —
+        // rather than reported as a malformed request or as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(StartMetadataGenerationRunErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `target.type` targets an enum SHAPE, whose member set the request walk does not
         // check, so the one member the model declares is checked here rather than taken:
         // a target this service has nothing of is bad input, and this operation models
@@ -220,38 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // The types the run generates, by the rule `metadata_generation_run_types`
-        // states: answered before anything is looked up, since it is a question about
-        // the request alone.
+        // states: a question about the request alone, so nothing is looked up for it.
         let types = metadata_generation_run_types(input.r#type.as_deref(), input.types.as_deref())
             .map_err(|message| {
                 StartMetadataGenerationRunErrorModeled::ValidationException(ValidationException {
                     message,
                 })
             })?;
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            StartMetadataGenerationRunErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the DataZone store is unavailable".to_string(),
-                },
-            )
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup — including the idempotency
-        // replay below — rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(StartMetadataGenerationRunErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
 
         // The `@idempotencyToken`: a repeat of the SAME request answers with the run the
         // first one started, so a retry never leaves two runs behind.

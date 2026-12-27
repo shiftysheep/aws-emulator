@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the quota on the SIZE of a request that carries an archive INLINE:
-//! `CreateFunction` and `UpdateFunctionCode` (a deployment package in `ZipFile`) and
-//! `PublishLayerVersion` (a layer archive in `Content.ZipFile`).
+//! End-to-end tests for the quota on the SIZE of a request that carries a whole PAYLOAD in
+//! its body: `CreateFunction` and `UpdateFunctionCode` (a deployment package in `ZipFile`),
+//! `PublishLayerVersion` (a layer archive in `Content.ZipFile`) and `InvokeAsync` (the event
+//! itself, which is that operation's `@httpPayload`).
 //!
 //! The rule under test: a request whose body exceeds the quota AWS publishes for the
 //! operation it addresses is refused HTTP 413 with the error code
@@ -42,9 +43,9 @@ struct Addressed {
     quota: usize,
 }
 
-/// Every operation of this service that carries an archive inline
+/// Every operation of this service that carries a whole payload in its request body
 /// (`smithy_query(query="operation", operation="CreateFunction,UpdateFunctionCode,\
-/// PublishLayerVersion")` for each binding).
+/// PublishLayerVersion,InvokeAsync")` for each binding).
 const ADDRESSED: &[Addressed] = &[
     Addressed {
         operation: "CreateFunction",
@@ -63,6 +64,16 @@ const ADDRESSED: &[Addressed] = &[
         method: "POST",
         uri: "/2018-10-31/layers/quota-probe/versions",
         quota: 70_167_211,
+    },
+    // The asynchronous invocation's whole request body IS the event it carries — `InvokeArgs`
+    // is this operation's `@httpPayload` — so its request quota is the payload quota AWS
+    // publishes for it: "The payload limit is 256KB. For larger payloads, for up to 1MB, use
+    // Invoke" (the model's own `InvokeAsync` documentation).
+    Addressed {
+        operation: "InvokeAsync",
+        method: "POST",
+        uri: "/2014-11-13/functions/quota-probe/invoke-async",
+        quota: 256 * 1024,
     },
 ];
 

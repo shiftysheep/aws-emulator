@@ -79,6 +79,11 @@ pub struct Property {
     pub allowed_values: Option<Vec<AllowedValue>>,
     pub data_operation_scopes: Option<Vec<String>>,
     pub key_override: Option<String>,
+    /// The template the value is written into where the connector sends it as part of a
+    /// larger one — a credential sent as a bearer token, whose template carries the value in
+    /// place of its `{value}` placeholder. Reported only where the catalog records a template
+    /// for the property.
+    pub format: Option<String>,
     pub property_location: Option<String>,
     /// The PRIMARY type of this property: the first of [`Self::property_types`], which is
     /// what the single-valued member the service carries beside the list names. Derived

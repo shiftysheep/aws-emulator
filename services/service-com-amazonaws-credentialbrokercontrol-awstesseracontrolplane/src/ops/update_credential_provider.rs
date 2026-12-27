@@ -169,10 +169,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     pool_arn,
                     encryption_configuration,
                     idc_instance_arn,
-                    // The discriminator the provider's secrets were named with when
-                    // it was created: an update writes the material into the SAME
-                    // secrets rather than leaving a second set behind it.
-                    secret_discriminator: provider.managed_secret_discriminator.clone(),
                 },
                 provider_id: provider.id.clone(),
                 resulting_name: input

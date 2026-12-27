@@ -30,7 +30,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, catalog_refusal_document, emulator, error_code, error_message, ok};
 
 /// The most glossary terms one asset can carry: "len 1..10" on `GlossaryTermIdList`
 /// (`smithy_query operation=AssociateGlossaryTerms`), the shape both the association's
@@ -443,10 +443,10 @@ async fn associating_with_an_unknown_asset_is_refused() {
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
         );
-        // The refusal's `Message` member, pinned exactly: this surface carries the sentence
-        // itself in that member, with the identifier from the request as its one variable
-        // part.
-        let expected = format!("Asset not found: {identifier}");
+        // The refusal's `Message` member, pinned exactly: this surface carries the catalog's
+        // own refusal body around the sentence in that member, with the identifier from the
+        // request as its one variable part.
+        let expected = catalog_refusal_document(&format!("Asset not found: {identifier}"));
         assert_eq!(
             error_message(&body),
             expected,
@@ -844,7 +844,8 @@ async fn deleting_an_associated_term_leaves_its_id_on_the_asset() {
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException for {doomed:?}, got {body}"
         );
-        let expected = format!("Business glossary term {doomed} not found.");
+        let expected =
+            catalog_refusal_document(&format!("Business glossary term {doomed} not found."));
         assert_eq!(
             error_message(&body),
             expected,

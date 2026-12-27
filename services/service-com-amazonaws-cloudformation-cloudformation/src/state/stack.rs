@@ -506,7 +506,7 @@ impl StoredStack {
     ///
     /// Reported in CloudFormation's own words for an attribute a type's schema does not
     /// declare ([`template::unsupported_attribute_reason`]), around the type of the resource
-    /// the read names — or, for a property that schema HAS and marks write-only, in the
+    /// the read names — or, for a property that schema HAS and does not mark read-only, in the
     /// sentence it words for that ([`template::write_only_attribute_reason`]).
     pub fn unknown_output_attribute_failure(&self) -> Option<String> {
         self.unknown_output_attribute_failure_over(&self.current_resources())
@@ -726,6 +726,19 @@ impl StoredStack {
             .filter(|_| super::status_preserved_a_failure(&self.status))
     }
 
+    /// Whether a failed CREATE of this stack takes the stack ITSELF away, which is what its
+    /// request asked for when it named `DELETE` ("DELETE - if stack creation fails, delete the
+    /// stack", `CreateStackInput$OnFailure`).
+    ///
+    /// The one reader of that action, because a create can fail at any time — inside the call
+    /// that started it, or long after it answered, when a wait for an owning service runs out,
+    /// a resource withheld behind another one is refused, a success signal does not arrive or a
+    /// rollback trigger fires — and the action the request named is what it gets in every one of
+    /// those cases ([`Self::begin_failed_create_unwind`]).
+    pub fn deletes_itself_on_failure(&self) -> bool {
+        self.on_failure.as_deref() == Some(super::on_failure::DELETE)
+    }
+
     /// "Whether to disable rollback of the stack if the stack operation fails" as the REQUEST
     /// stated it, which is what `Stack$DisableRollback` reports.
     ///
@@ -877,14 +890,20 @@ impl StoredStack {
             // the stack holds no record for cannot reach here, since only an attribute of a
             // resource the scope KNOWS is judged ([`template::unresolved_attributes`]).
             //
-            // A property the schema HAS and marks WRITE-ONLY is reported in the OTHER sentence
-            // CloudFormation words for an unresolvable read
-            // ([`template::write_only_attribute_reason`]): nothing can be said about such a
-            // property not being in the schema — what does not exist is the attribute.
+            // A property the schema HAS and does not mark READ-ONLY is reported in one of the
+            // other two sentences CloudFormation words for an unresolvable read: nothing can be
+            // said about such a property not being in the schema. Which of the two depends on
+            // what the schema says about it — a property its `writeOnlyProperties` names must be
+            // a read-only one ([`template::write_only_attribute_reason`]), and a property it
+            // merely carries has no such ATTRIBUTE
+            // ([`template::unreadable_attribute_reason`]).
             None => {
                 let resource_type = self.record_type(resources, named);
+                if template::is_unreadable_schema_property(resource_type, attribute) {
+                    return template::unreadable_attribute_reason(attribute);
+                }
                 if template::is_write_only_property(resource_type, attribute) {
-                    return template::write_only_attribute_reason(attribute);
+                    return template::write_only_attribute_reason(resource_type, attribute);
                 }
                 template::unsupported_attribute_reason(resource_type, attribute)
             }
@@ -3155,7 +3174,7 @@ impl StoredStack {
         if !creating {
             return None;
         }
-        self.begin_rollback(now, summary);
+        self.begin_failed_create_unwind(now, summary);
         Some(self.current_resources())
     }
 

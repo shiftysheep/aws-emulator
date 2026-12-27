@@ -36,6 +36,11 @@ base64 = "0.22"
 # binary value" is what `GetInstanceUefiData` reports a store as, so the bytes have to be a
 # real zlib stream. Pure Rust, like the other codecs here.
 flate2 = "1"
+# `parquet`: the Apache implementation of the columnar format a flow log whose
+# `DestinationOptions` name `parquet` delivers its log files in — used through its low-level
+# row-group writer, so the delivered object is a file any Parquet reader reads. Only the Snappy
+# codec that write uses is enabled, which leaves out the C-backed codecs and the Arrow stack.
+parquet = { version = "60.2", default-features = false, features = ["snap"] }
 # The 2048-bit RSA key pair `CreateKeyPair` generates: the operation hands the caller the
 # private half, so the key has to be a real key. The NitroTPM endorsement key
 # `GetInstanceTpmEkPub` reports comes from the same generator, in both key types it publishes.

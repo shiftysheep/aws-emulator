@@ -71,11 +71,12 @@ const GENERATIONS: [(&str, &str, Option<&str>); 9] = [
     // The Graviton2 generation.
     ("r6gd.4xlarge.search", "Elasticsearch_7.9", Some("Elasticsearch_7.8")),
     // The OpenSearch-optimized line, published for the OpenSearch engine and for no
-    // release of the Elasticsearch one, and the seventh-generation Intel families, which
-    // belong to the fleet the service publishes from its current-fleet release onwards —
-    // two generations the modelled snapshot does not declare every family of.
+    // release of the Elasticsearch one, and the Graviton4 general-purpose family, which
+    // belongs to the Graviton half of the fleet the service publishes from its
+    // current-fleet release onwards — two generations the modelled snapshot does not
+    // declare every family of.
     ("or1.4xlarge.search", "OpenSearch_2.11", Some("Elasticsearch_7.10")),
-    ("c7i.16xlarge.search", "OpenSearch_2.13", Some("Elasticsearch_7.8")),
+    ("m8g.16xlarge.search", "OpenSearch_2.13", Some("Elasticsearch_7.8")),
 ];
 
 /// The releases the encryption table spans: the oldest Elasticsearch releases, the

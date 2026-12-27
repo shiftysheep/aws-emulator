@@ -176,17 +176,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
-        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // A change set belongs to "The agent context that owns the change set, by its
-        // ID or ARN", so a request naming an agent context this account does not hold
-        // addresses no change set either.
+        // The resource this request addresses is the CHANGE SET, and the change set is
+        // what a miss is refused about — by the `changeSetId` the request carried —
+        // whether the store misses the change set itself or the agent context it would
+        // be held under. The parent lookup decides whether a change set is reachable,
+        // never which resource the refusal names.
         //
         // The lookup settles the store first: a change set walks DRAFT -> … ->
         // PUBLISHED, and each step was owed at the instant the activity that wrote it
@@ -195,15 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(change_set) =
             store.settled_change_set(&input.agent_context_id, &input.change_set_id, now)
         else {
-            if store
-                .settled_agent_context(&input.agent_context_id, now)
-                .is_none()
-            {
-                return Err(GetChangeSetErrorModeled::ResourceNotFoundException(
-                    crate::state::agent_context_not_found(&region, &input.agent_context_id),
-                )
-                .into());
-            }
             return Err(GetChangeSetErrorModeled::ResourceNotFoundException(
                 crate::state::change_set_not_found(&input.change_set_id),
             )

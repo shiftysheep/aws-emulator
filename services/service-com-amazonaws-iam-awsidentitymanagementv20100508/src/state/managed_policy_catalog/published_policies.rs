@@ -214,17 +214,17 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // ([`PrincipalPolicies::uncarried`]).
     //
     // SOURCE: the AWS Managed Policy Reference entry for this policy, at the version
-    // `default_version_id` names — the read, enumerate, cost-estimate, template-validation and
-    // drift-detection families of the one service, over every resource.
+    // `default_version_id` names — the read, batch-read, enumerate, cost-estimate,
+    // template-validation and drift-detection families of the one service, over every resource.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSCloudFormationReadOnlyAccess",
-        policy_id: "ANPAJ5WQZKMT7VPNHLR06",
-        default_version_id: "v2",
-        published: "2015-02-06T18:39:50Z",
-        revised: "2021-11-29T19:14:33Z",
+        policy_id: "ANPAJWVBEE4I2POWLODLW",
+        default_version_id: "v7",
+        published: "2015-02-06T18:39:49Z",
+        revised: "2026-02-12T18:02:00Z",
         is_attachable: true,
-        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["cloudformation:Describe*","cloudformation:EstimateTemplateCost","cloudformation:Get*","cloudformation:List*","cloudformation:ValidateTemplate","cloudformation:Detect*"],"Resource":"*"}]}"#),
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["cloudformation:Describe*","cloudformation:BatchDescribe*","cloudformation:EstimateTemplateCost","cloudformation:Get*","cloudformation:List*","cloudformation:ValidateTemplate","cloudformation:Detect*"],"Resource":"*"}]}"#),
     },
     AwsManagedPolicy {
         path: "/",
@@ -563,7 +563,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         policy_id: "ANPA5VKQZJ3MWTPLHR8YN",
         default_version_id: "v2",
         published: "2015-10-08T15:19:49Z",
-        revised: "2021-11-02T17:33:11Z",
+        revised: "2022-05-19T21:39:11Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iot:*","iotjobsdata:*"],"Resource":"*"}]}"#),
     },
@@ -917,18 +917,18 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // `dynamodb:` grant.
     //
     // As the rule above has it: the path and the friendly name of each entry are AWS's,
-    // taken from the reference, and so is the membership they carry; this project has not
-    // read these two policies' published id, version number or instants, so those fields
-    // stand for the FORM AWS publishes them in and are the first thing to replace when
-    // the published values become available. The same holds for the read-only halves of
-    // the Amazon SNS and Amazon SQS families below.
+    // taken from the reference, and so is the membership they carry. The full-access half's
+    // id, version number and revision instant below are AWS's published values, read off a
+    // read of that policy; the read-only half's are not read yet, so they stand for the FORM
+    // AWS publishes them in and are the first thing to replace when the published values
+    // become available. The same holds for the read-only halves of the SNS and SQS families.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonDynamoDBFullAccess",
-        policy_id: "ANPAJQ7WTVM4ZKP3NHLRD",
-        default_version_id: "v19",
+        policy_id: "ANPAINUGF2JSOSUY76KYA",
+        default_version_id: "v15",
         published: "2015-02-06T18:40:11Z",
-        revised: "2023-05-15T18:28:57Z",
+        revised: "2021-01-29T17:38:30Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:*","dax:*","application-autoscaling:DeleteScalingPolicy","application-autoscaling:DeregisterScalableTarget","application-autoscaling:DescribeScalableTargets","application-autoscaling:DescribeScalingActivities","application-autoscaling:DescribeScalingPolicies","application-autoscaling:PutScalingPolicy","application-autoscaling:RegisterScalableTarget","cloudwatch:DeleteAlarms","cloudwatch:DescribeAlarmHistory","cloudwatch:DescribeAlarms","cloudwatch:DescribeAlarmsForMetric","cloudwatch:GetMetricStatistics","cloudwatch:ListMetrics","cloudwatch:PutMetricAlarm","cloudwatch:GetMetricData","datapipeline:ActivatePipeline","datapipeline:CreatePipeline","datapipeline:DeletePipeline","datapipeline:DescribeObjects","datapipeline:DescribePipelines","datapipeline:GetPipelineDefinition","datapipeline:ListPipelines","datapipeline:PutPipelineDefinition","datapipeline:QueryObjects","ec2:DescribeVpcs","ec2:DescribeSubnets","ec2:DescribeSecurityGroups","iam:GetRole","iam:ListRoles","kms:DescribeKey","kms:ListAliases","sns:CreateTopic","sns:DeleteTopic","sns:ListSubscriptions","sns:ListSubscriptionsByTopic","sns:ListTopics","sns:Subscribe","sns:Unsubscribe","sns:SetTopicAttributes","lambda:CreateFunction","lambda:ListFunctions","lambda:ListEventSourceMappings","lambda:CreateEventSourceMapping","lambda:DeleteEventSourceMapping","lambda:GetFunctionConfiguration","lambda:DeleteFunction","resource-groups:ListGroups","resource-groups:ListGroupResources","resource-groups:GetGroup","resource-groups:GetGroupQuery","resource-groups:DeleteGroup","resource-groups:CreateGroup","tag:GetResources","kinesis:ListStreams","kinesis:DescribeStream","kinesis:DescribeStreamSummary"],"Resource":"*"},{"Effect":"Allow","Action":"cloudwatch:GetInsightRuleReport","Resource":"arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*"},{"Effect":"Allow","Action":["iam:CreateServiceLinkedRole"],"Resource":"*","Condition":{"StringEquals":{"iam:AWSServiceName":["replication.dynamodb.amazonaws.com","dax.amazonaws.com","dynamodb.application-autoscaling.amazonaws.com","contributorinsights.dynamodb.amazonaws.com","kinesisreplication.dynamodb.amazonaws.com"]}}}]}"#),
     },
@@ -1241,10 +1241,10 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonEKS_CNI_Policy",
-        policy_id: "ANPATN4KQZWVP6MJHLRCB",
-        default_version_id: "v5",
+        policy_id: "ANPAJWLAS474LDBXNNTM4",
+        default_version_id: "v6",
         published: "2018-05-27T21:07:42Z",
-        revised: "2023-03-15T18:58:53Z",
+        revised: "2026-03-04T19:12:14Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:AssignPrivateIpAddresses","ec2:AttachNetworkInterface","ec2:CreateNetworkInterface","ec2:DeleteNetworkInterface","ec2:DescribeInstances","ec2:DescribeTags","ec2:DescribeNetworkInterfaces","ec2:DescribeInstanceTypes","ec2:DescribeSubnets","ec2:DetachNetworkInterface","ec2:ModifyNetworkInterfaceAttribute","ec2:UnassignPrivateIpAddresses"],"Resource":"*"},{"Effect":"Allow","Action":["ec2:CreateTags"],"Resource":["arn:aws:ec2:*:*:network-interface/*"]}]}"#),
     },
@@ -1624,7 +1624,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         published: "2015-05-29T17:39:47Z",
         revised: "2023-02-23T18:04:51Z",
         is_attachable: true,
-        document: None,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["cloudwatch:PutMetricData","ds:CreateComputer","ds:DescribeDirectories","ec2:DescribeInstanceStatus","logs:*","ssm:*","ec2messages:*"],"Resource":"*"},{"Effect":"Allow","Action":"iam:CreateServiceLinkedRole","Resource":"arn:aws:iam::*:role/aws-service-role/ssm.amazonaws.com/AWSServiceRoleForAmazonSSM*","Condition":{"StringLike":{"iam:AWSServiceName":"ssm.amazonaws.com"}}},{"Effect":"Allow","Action":["iam:DeleteServiceLinkedRole","iam:GetServiceLinkedRoleDeletionStatus"],"Resource":"arn:aws:iam::*:role/aws-service-role/ssm.amazonaws.com/AWSServiceRoleForAmazonSSM*"},{"Effect":"Allow","Action":["ssmmessages:CreateControlChannel","ssmmessages:CreateDataChannel","ssmmessages:OpenControlChannel","ssmmessages:OpenDataChannel"],"Resource":"*"}]}"#),
     },
     // The policy AWS documents for the instance profile of a node that is to be managed
     // by Systems Manager ("Configure instance permissions required for Systems Manager",
@@ -2043,7 +2043,7 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         published: "2015-02-06T18:39:47Z",
         revised: "2026-02-12T17:59:14Z",
         is_attachable: true,
-        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":["iam:*","organizations:*","account:*"],"Resource":"*"},{"Effect":"Allow","Action":["iam:CreateServiceLinkedRole","iam:DeleteServiceLinkedRole","iam:ListRoles","organizations:DescribeOrganization","account:ListRegions","account:GetAccountInformation"],"Resource":"*"}]}"#),
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":["iam:*","organizations:*","account:*"],"Resource":"*"},{"Effect":"Allow","Action":["account:GetAccountInformation","account:GetGovCloudAccountInformation","account:GetPrimaryEmail","account:ListRegions","iam:CreateServiceLinkedRole","iam:DeleteServiceLinkedRole","iam:ListRoles","organizations:DescribeEffectivePolicy","organizations:DescribeOrganization"],"Resource":"*"}]}"#),
     },
     // The policy a client most often resolves by name: "ReadOnlyAccess" grants the read
     // verbs of EVERY service. AWS's own default version enumerates them service by
@@ -4089,10 +4089,10 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/service-role/",
         policy_name: "AWSLambdaVPCAccessExecutionRole",
-        policy_id: "ANPAJVTME3YLEHUIWKTDA",
+        policy_id: "ANPAJVTME3YLVNL72YR2K",
         default_version_id: "v3",
         published: "2016-02-11T23:15:26Z",
-        revised: "2018-11-21T19:23:16Z",
+        revised: "2024-01-05T22:38:26Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents","ec2:CreateNetworkInterface","ec2:DescribeNetworkInterfaces","ec2:DescribeSubnets","ec2:DeleteNetworkInterface","ec2:AssignPrivateIpAddresses","ec2:UnassignPrivateIpAddresses"],"Resource":"*"}]}"#),
     },

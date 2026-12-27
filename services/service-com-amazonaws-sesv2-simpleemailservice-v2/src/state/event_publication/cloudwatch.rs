@@ -23,6 +23,11 @@
 //! reader asking for a dimension combination the destination never declared finds no
 //! series at all rather than one filled in with defaults.
 //!
+//! Beside those destination series the ACCOUNT has one of its own for each metric: the same
+//! metric with NO dimensions, which counts every email event of the account whatever
+//! configuration set or event destination the send that produced it named
+//! ([`count_account_event`]).
+//!
 //! The datapoint is appended to the CloudWatch store directly rather than sent through
 //! `PutMetricData`: CloudWatch reserves the `AWS/` namespaces for the services that own
 //! them ("you should not specify a namespace that begins with `AWS/`",
@@ -147,6 +152,26 @@ pub fn count_event(
              published"
         );
     }
+}
+
+/// Count ONE event of a send in the ACCOUNT's own series of the metric named after it: the
+/// same `AWS/SES` metric, carrying NO dimensions at all.
+///
+/// Amazon SES publishes the account's own sending metrics itself, beside whatever a
+/// configuration set's event destinations publish: every email event of the account is one
+/// observation of the dimensionless series of its metric, so that series counts a send made
+/// with no configuration set at all, one made through a set carrying no event destination,
+/// and one through a destination that counts nothing — exactly as it counts a send a
+/// destination also counts. A series carrying a DIMENSION is a destination's own and exists
+/// only where that destination declared it ([`dimension_set`]), which is why the
+/// dimensionless series is written here rather than by adding a configuration nobody
+/// declared.
+pub fn count_account_event(
+    store: &::engine::ServiceState<CloudWatchState>,
+    metric_name: &str,
+    at: ::std::time::SystemTime,
+) {
+    count_event(store, metric_name, cloudwatch::DimensionSet::new(), at);
 }
 
 /// `instant` as the epoch seconds a stored datapoint is stamped with — the same clock

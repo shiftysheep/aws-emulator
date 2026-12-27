@@ -113,8 +113,8 @@ const RENAMED: [(&str, &str, &str, &str, bool); 7] = [
 fn redis_families() -> Vec<&'static str> {
     state::FAMILY_LINES
         .iter()
-        .filter(|(family, _, _, _)| state::family_engine(family) != "memcached")
-        .map(|(family, _, _, _)| *family)
+        .filter(|(family, _, _)| state::family_engine(family) != "memcached")
+        .map(|(family, _, _)| *family)
         .collect()
 }
 
@@ -122,8 +122,8 @@ fn redis_families() -> Vec<&'static str> {
 fn line_floor(family: &str) -> &'static str {
     state::FAMILY_LINES
         .iter()
-        .find(|(name, _, _, _)| *name == family)
-        .map(|(_, _, _, floor)| *floor)
+        .find(|(name, _, _)| *name == family)
+        .map(|(_, _, floor)| *floor)
         .unwrap_or_else(|| panic!("case {family}: a published family names its line floor"))
 }
 

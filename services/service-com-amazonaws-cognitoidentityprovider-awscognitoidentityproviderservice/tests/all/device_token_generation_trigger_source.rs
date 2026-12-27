@@ -246,7 +246,6 @@ async fn the_pre_token_generation_source_names_the_generation_that_minted_the_to
     .await;
     observed.push((case, assert_source(case, &signed_in, BY_AUTHENTICATION)));
     let first_access = token(case, &signed_in, "AccessToken", "access").to_string();
-    let refresh_token = token(case, &signed_in, "RefreshToken", "refresh").to_string();
 
     // The factor the next sign-in is challenged with, enrolled by the user itself.
     let associated = ok(
@@ -316,6 +315,11 @@ async fn the_pre_token_generation_source_names_the_generation_that_minted_the_to
         .unwrap_or_else(|| panic!("the sign-in must report the device group: {answered}"))
         .to_string();
     let device_access = token(case, &answered, "AccessToken", "access").to_string();
+    // The refresh credential of THIS session, which is the one a refresh below renews: on
+    // a pool that remembers devices a session goes on being refreshable only while the
+    // device it was issued to is one the pool holds confirmed, and the device this
+    // sign-in registered is the one confirmed just below.
+    let refresh_token = token(case, &answered, "RefreshToken", "refresh").to_string();
 
     // The device registers the credentials its exchange runs over, and the user remembers
     // it — which is what lets it stand in for the factor above.
@@ -365,8 +369,8 @@ async fn the_pre_token_generation_source_names_the_generation_that_minted_the_to
         observed.push((case, assert_source(case, &minted, BY_DEVICE)));
     }
 
-    // Stage 4: a refresh of the session the first sign-in minted.
-    let case = "a refresh of the first session through InitiateAuth";
+    // Stage 4: a refresh of the session whose device the pool holds confirmed.
+    let case = "a refresh of the confirmed device's session through InitiateAuth";
     let refreshed = ok(
         &router,
         "InitiateAuth",

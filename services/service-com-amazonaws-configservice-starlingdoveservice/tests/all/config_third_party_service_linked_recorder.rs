@@ -32,7 +32,7 @@
 //! which is an outbound connection this emulator does not make (see
 //! `connector_credential_verification.rs`). Every other step goes over the wire.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state;
@@ -109,6 +109,22 @@ async fn refused_with(
 async fn described_recorders(emulator: &Emulator) -> Vec<Value> {
     let described = emulator
         .ok("DescribeConfigurationRecorders", &json!({}))
+        .await;
+    described["ConfigurationRecorders"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The recorders `DescribeConfigurationRecorders` reports for `service_principal`, which
+/// is how a SERVICE-LINKED recorder is addressed: the unnamed read reports the account's
+/// customer managed recorders.
+async fn described_for(emulator: &Emulator, service_principal: &str) -> Vec<Value> {
+    let described = emulator
+        .ok(
+            "DescribeConfigurationRecorders",
+            &json!({ "ServicePrincipal": service_principal }),
+        )
         .await;
     described["ConfigurationRecorders"]
         .as_array()
@@ -438,19 +454,32 @@ async fn the_first_recording_event_settles_the_way_the_clock_owes_it() {
         )
         .await;
 
+    // The recorder is service-linked, so it is addressed by the service it is linked to:
+    // an unnamed status read reports the account's CUSTOMER MANAGED recorder, of which
+    // this account has none yet.
+    let status_request = json!({ "ServicePrincipal": principal });
     let first = emulator
-        .ok("DescribeConfigurationRecorderStatus", &json!({}))
+        .ok("DescribeConfigurationRecorderStatus", &status_request)
         .await;
     assert_eq!(
         first["ConfigurationRecordersStatus"][0]["lastStatus"], "Pending",
         "case \"just created\": the first recording event is still being processed, got {first}"
     );
 
-    // The move to Success is owed by the clock, not by the describe.
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    let settled = emulator
-        .ok("DescribeConfigurationRecorderStatus", &json!({}))
-        .await;
+    // The move to Success is owed by the clock, not by the describe: look again until the
+    // clock has made it due rather than waiting a fixed time for it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let settled = loop {
+        let settled = emulator
+            .ok("DescribeConfigurationRecorderStatus", &status_request)
+            .await;
+        if settled["ConfigurationRecordersStatus"][0]["lastStatus"] == json!("Success")
+            || Instant::now() >= deadline
+        {
+            break settled;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(
         settled["ConfigurationRecordersStatus"][0]["lastStatus"], "Success",
         "case \"settled\": the recording event has been processed, got {settled}"
@@ -695,7 +724,7 @@ async fn a_repeat_call_updates_the_scope_and_another_connector_conflicts() {
         "ConflictException",
     )
     .await;
-    let recorders = described_recorders(&emulator).await;
+    let recorders = described_for(&emulator, principal).await;
     assert_eq!(
         recorders.len(),
         1,
@@ -788,11 +817,29 @@ async fn a_service_linked_recorder_is_not_this_account_s_customer_managed_record
          recording, got {status}"
     );
 
+    // The unnamed describe reports the account's CUSTOMER MANAGED recorder only ("If a
+    // configuration recorder is not specified, this operation returns details for the
+    // customer managed configuration recorder configured for the account, if
+    // applicable"), while the service-linked one is reached through the service it is
+    // linked to.
     let recorders = described_recorders(&emulator).await;
     assert_eq!(
         recorders.len(),
-        2,
-        "case \"both recorder classes\": the account holds its customer managed recorder \
-         beside the service-linked one, got {recorders:?}"
+        1,
+        "case \"both recorder classes\": the unnamed describe reports the customer managed \
+         recorder alone, got {recorders:?}"
+    );
+    assert_eq!(
+        recorders[0].get("servicePrincipal"),
+        None,
+        "case \"both recorder classes\": the recorder it reports is the customer managed \
+         one, got {recorders:?}"
+    );
+    let linked = described_for(&emulator, principal).await;
+    assert_eq!(
+        linked.len(),
+        1,
+        "case \"both recorder classes\": the service-linked recorder is reached through its \
+         service, got {linked:?}"
     );
 }

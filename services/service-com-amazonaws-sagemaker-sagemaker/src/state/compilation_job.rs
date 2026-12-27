@@ -130,27 +130,32 @@ fn compiles_for_a_cloud_instance(output: &OutputConfig) -> bool {
     })
 }
 
-/// The Amazon ECR path of the container a model trained in `framework` is SERVED by in
-/// `region`: the framework's own inference container, addressed
-/// `<account>.dkr.ecr.<region>.<domain>/<repository>`.
+/// The registry path of the container a model trained in `framework` is SERVED by, for a job
+/// compiled for a cloud instance, and `None` for a target no such container serves
+/// ([`compiles_for_a_cloud_instance`]).
 ///
-/// The registry is the one AWS publishes those containers from in the Region, and a Region AWS
-/// publishes none in is left to the only registry this emulator serves there, which is this
-/// account's own ([`aws_publishes_from`] is the one reading of which registry AWS publishes a
-/// SageMaker container from in a Region — the same reading every other image this crate reports
-/// takes). No TAG is named: nothing is pulled for a compiled model, so no version of an image is
-/// claimed; what serves the compiled model is the artifact the job's own run wrote.
-#[must_use]
-fn framework_inference_image(framework: &str, region: &str) -> String {
-    let registry = if aws_publishes_from(region, DEEP_LEARNING_REGISTRY_ACCOUNT) {
-        DEEP_LEARNING_REGISTRY_ACCOUNT
-    } else {
-        ::emulator_server::EMULATOR_ACCOUNT_ID
-    };
-    format!(
-        "{registry}.dkr.ecr.{region}.amazonaws.com/{}{INFERENCE_CONTAINER_SUFFIX}",
-        framework.to_lowercase()
-    )
+/// The repository is the framework's own inference container, as the registry-path tables spell
+/// those repositories ([`INFERENCE_CONTAINER_SUFFIX`]); the registry it is reported in is the one
+/// whose address this emulator can hand a client — its own ([`super::served_repository_path`]) —
+/// because the value is an ADDRESS a client dials for the image rather than a label, and no host
+/// of AWS's own registries resolves to anything this process answers. No TAG is named: nothing is
+/// pulled for a compiled model, so no version of an image is claimed; what serves the compiled
+/// model is the artifact the job's own run wrote.
+///
+/// Composed on the create's own path and RECORDED on the job ([`CompilationJob::inference_image`]),
+/// so every read of the job replays one composition.
+pub async fn framework_inference_image<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    framework: &str,
+    output: &OutputConfig,
+) -> Option<String> {
+    if !compiles_for_a_cloud_instance(output) {
+        return None;
+    }
+    let repository = format!("{}{INFERENCE_CONTAINER_SUFFIX}", framework.to_lowercase());
+    Some(super::served_repository_path(engine, ctx, region, &repository).await)
 }
 
 /// What a compilation job's own RUN produced, recorded by the create that performed it and
@@ -225,6 +230,16 @@ pub struct CompilationJob {
     /// The compiled model the run built, waiting for the stage that publishes it: claimed and
     /// written exactly once ([`Self::claim_due_artifact`]).
     pub pending_artifact: Option<PendingArtifact>,
+    /// "The inference image to use when compiling a model. Specify an image only if the target
+    /// device is a cloud instance" (`DescribeCompilationJob$InferenceImage`): the registry path of
+    /// the container that SERVES the model this job compiles, composed by the create that
+    /// accepted the job ([`framework_inference_image`]) and replayed by every read of it.
+    ///
+    /// `None` for a job whose target no such container serves — a model compiled for an edge
+    /// device or for a target platform runs on that device — and the member is reported either
+    /// way, as the artifact and the digest beside it are ([`Self::model_artifacts`]), so a reader
+    /// always finds it and the empty value is the service saying there is no image.
+    pub inference_image: Option<String>,
 }
 
 impl CompilationJob {
@@ -422,23 +437,6 @@ impl CompilationJob {
         }
     }
 
-    /// "The inference image to use when compiling a model. Specify an image only if the target
-    /// device is a cloud instance" (`DescribeCompilationJob$InferenceImage`): the Amazon ECR path
-    /// of the container that SERVES the model this job compiled, reported with the compiled model
-    /// itself, and the empty image for a job that has none to report.
-    ///
-    /// A job reports an image once its compilation has produced a model for a CLOUD instance,
-    /// which is the one target such a container serves: a model compiled for an edge device or
-    /// for a target platform runs on that device, so no image of AWS's serves it, and a job whose
-    /// compilation produced no model at all — one still running, one that failed, one the caller
-    /// stopped — has nothing for an image to serve yet. The member is reported either way, as the
-    /// artifact and the digest beside it are ([`Self::model_artifacts`]), so a reader always
-    /// finds it and the empty value is the service saying there is no image.
-    #[must_use]
-    pub fn inference_image(&self, region: &str) -> Option<String> {
-        compiles_for_a_cloud_instance(&self.output_config)
-            .then(|| framework_inference_image(&self.input_config.framework, region))
-    }
 
     /// "Provides a hash value that uniquely identifies the stored model artifacts"
     /// (`ModelDigests$ArtifactDigest`): the digest of the bytes this job's compilation stored,

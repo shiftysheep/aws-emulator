@@ -20,12 +20,15 @@
 //! 3. **A property the schema marks READ-ONLY is no input**: the deployment ignores it, and
 //!    every value a reader of the resource reports for one comes from the provider's own read
 //!    of the resource, never from the template's literal — on the create and on an update
-//!    whose whole diff is such a property, which is an in-place no-op.
+//!    whose whole diff is such a property, which is an in-place no-op. A declaration carrying
+//!    one therefore DEPLOYS rather than failing the resource, whichever property it is and
+//!    whichever path created the stack.
 //!
 //! Each table's rows differ along what its rule generalises over: which nested structure the
 //! declaration states and how deep it sits (1), which property carries the rejected value, how
 //! it differs from a value the set admits and which values the set admits (2), and which
-//! read-only property the template states and to what (3).
+//! read-only property the template states, to what value, how many of them at once and which
+//! path the stack is created by (3).
 //!
 //! Two services have to agree for any of it to hold — CloudFormation decides what is sent and
 //! what is published, EventBridge Scheduler holds the group and the schedule and answers for
@@ -41,7 +44,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, create_stack, member, settled_stack, settled_stack_status, xml_blocks, xml_text, REGION};
+use crate::harness::{
+    call, create_stack, member, physical_resource_id, settled_stack, settled_stack_status,
+    xml_blocks, xml_text, REGION,
+};
 use service_com_amazonaws_cloudformation_cloudformation::state::property_validation::PROPERTY_VALIDATION;
 use service_com_amazonaws_cloudformation_cloudformation::state::{change_set_status, status};
 
@@ -483,7 +489,8 @@ fn with_the_subnet(expected: &Value, subnet: &str) -> Value {
 }
 
 /// A template whose one resource is a schedule GROUP carrying `properties`, publishing what
-/// `Ref` and `Fn::GetAtt` resolve to for it.
+/// `Ref` and `Fn::GetAtt` resolve to for it — every read-only property the type publishes
+/// included, since what a reader of one reports is half of rule 3.
 fn group_template(properties: Value) -> String {
     json!({
         "Resources": {"Pool": {"Type": "AWS::Scheduler::ScheduleGroup", "Properties": properties}},
@@ -491,6 +498,8 @@ fn group_template(properties: Value) -> String {
             "PoolRef": {"Value": {"Ref": "Pool"}},
             "PoolArn": {"Value": {"Fn::GetAtt": ["Pool", "Arn"]}},
             "PoolState": {"Value": {"Fn::GetAtt": ["Pool", "State"]}},
+            "PoolCreated": {"Value": {"Fn::GetAtt": ["Pool", "CreationDate"]}},
+            "PoolModified": {"Value": {"Fn::GetAtt": ["Pool", "LastModificationDate"]}},
         },
     })
     .to_string()
@@ -772,6 +781,287 @@ async fn a_templated_read_only_group_state_is_ignored_and_the_group_reports_its_
             "case {case:?}: the read-only State attribute is the group's own, never the \
              template's literal, got {outputs:?}"
         );
+    }
+}
+
+/// The instant the rows below state for a read-only date: a value nothing of the deployment may
+/// report, since both dates of a group are the owning service's own.
+const TEMPLATED_INSTANT: &str = "2020-01-01T00:00:00Z";
+
+/// How far apart two readings of ONE instant may be: an attribute publishes an instant as text
+/// whose fraction is rounded, so the published value is compared against the number the owning
+/// service answered at the width that rounding keeps.
+const INSTANT_TOLERANCE_SECONDS: f64 = 0.002;
+
+/// The instants a declaration states for the group's two read-only dates, in the order the type
+/// publishes them — empty for a declaration that states neither.
+fn stated_dates(properties: &Value) -> Vec<String> {
+    ["CreationDate", "LastModificationDate"]
+        .iter()
+        .filter_map(|member| {
+            properties
+                .get(*member)
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .collect()
+}
+
+/// One timestamp a `GetScheduleGroup` answer carries, in seconds since the epoch: a `@timestamp`
+/// member travels on a JSON protocol as a number.
+fn wire_instant(case: &str, group: &Value, member: &str) -> f64 {
+    group
+        .get(member)
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected GetScheduleGroup to answer a {member}, got {group}")
+        })
+}
+
+/// The instant an ISO-8601 date-time text denotes, in seconds since the epoch.
+fn instant_seconds(case: &str, text: &str) -> f64 {
+    aws_smithy_types::DateTime::from_str(text, aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: expected {text:?} to be an ISO-8601 instant, got {error}")
+        })
+        .as_secs_f64()
+}
+
+/// Deploy `template` as `stack` through a CREATING change set — planned, asserted planned, then
+/// executed — and assert the stack settles `CREATE_COMPLETE`, answering the settled
+/// `DescribeStacks` body. The second path a stack is created by: the providers run when the
+/// change set is EXECUTED rather than when the call is answered.
+async fn deployed_through_a_change_set(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+    template: &str,
+) -> String {
+    let mut members = vec![
+        member("StackName", stack),
+        member("ChangeSetName", "initial"),
+        member("ChangeSetType", "CREATE"),
+        member("TemplateBody", template),
+    ];
+    members.extend(capabilities());
+    let (code, created) = call(router, "CreateChangeSet", &members).await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: CreateChangeSet must answer 200, got {code} {created}"
+    );
+    let change_set_id = xml_text(&created, "Id").unwrap_or_default();
+    let planned = settled_change_set(router, case, &change_set_id).await;
+    assert_eq!(
+        xml_text(&planned, "Status").as_deref(),
+        Some(change_set_status::CREATE_COMPLETE),
+        "case {case:?}: the change set must be planned, got {planned}"
+    );
+    let (code, executed) = call(
+        router,
+        "ExecuteChangeSet",
+        &[member("ChangeSetName", &change_set_id)],
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: ExecuteChangeSet must answer 200, got {code} {executed}"
+    );
+    let described = settled_stack(case, router, REGION, stack).await;
+    let settled = xml_text(&described, "StackStatus").unwrap_or_default();
+    assert_eq!(
+        settled,
+        status::CREATE_COMPLETE,
+        "case {case:?}: expected the stack to settle CREATE_COMPLETE, got {settled:?} \
+         ({described})"
+    );
+    described
+}
+
+/// RULE 3, half three: the group's read-only DATES are no input either — a declaration that
+/// states one still DEPLOYS, the group is really created, and the instants every reader of the
+/// resource reports are the ones the owning service stamped the group with rather than the
+/// literal the template carried.
+///
+/// The rows differ along what the rule generalises over: WHICH read-only property the
+/// declaration states (the creation date, the modification date, all four at once, none at all),
+/// how many of them it states, what it states them to (an instant in the past, one in the future
+/// at millisecond precision, an ARN of another group, a state a fresh group is never in), what
+/// else the declaration carries beside them (tags), and which path the stack is created by
+/// (`CreateStack`, or a creating change set executed afterwards) — a read-only property is
+/// ignored the same way on both.
+#[tokio::test]
+async fn a_templated_read_only_group_date_is_ignored_and_the_group_reports_its_own() {
+    /// Which path the row's stack is created by.
+    #[derive(Clone, Copy, Debug)]
+    enum Path {
+        /// `CreateStack`, which provisions the declaration the call carried.
+        OneCall,
+        /// `CreateChangeSet(ChangeSetType=CREATE)` planned, then `ExecuteChangeSet`.
+        ChangeSet,
+    }
+
+    struct Row {
+        case: &'static str,
+        stack: &'static str,
+        group: &'static str,
+        properties: Value,
+        path: Path,
+    }
+
+    let rows = vec![
+        Row {
+            case: "the creation date alone, deployed in one call",
+            stack: "scheduler-readonly-created",
+            group: "readonly-created",
+            properties: json!({
+                "Name": "readonly-created",
+                "CreationDate": TEMPLATED_INSTANT,
+            }),
+            path: Path::OneCall,
+        },
+        Row {
+            case: "the modification date beside tags, deployed through a creating change set",
+            stack: "scheduler-readonly-modified",
+            group: "readonly-modified",
+            properties: json!({
+                "Name": "readonly-modified",
+                "Tags": [{"Key": "owner", "Value": "orders"}],
+                "LastModificationDate": TEMPLATED_INSTANT,
+            }),
+            path: Path::ChangeSet,
+        },
+        Row {
+            case: "every read-only property at once, as a template round-tripped out of a read \
+                   carries them",
+            stack: "scheduler-readonly-roundtripped",
+            group: "readonly-roundtripped",
+            properties: json!({
+                "Name": "readonly-roundtripped",
+                "Arn": "arn:aws:scheduler:us-east-1:000000000000:schedule-group/another-group",
+                "State": "DELETING",
+                "CreationDate": TEMPLATED_INSTANT,
+                "LastModificationDate": TEMPLATED_INSTANT,
+            }),
+            path: Path::OneCall,
+        },
+        Row {
+            case: "a creation date in the future, stated at millisecond precision",
+            stack: "scheduler-readonly-future",
+            group: "readonly-future",
+            properties: json!({
+                "Name": "readonly-future",
+                "CreationDate": "2035-06-30T12:34:56.789Z",
+            }),
+            path: Path::ChangeSet,
+        },
+        Row {
+            case: "a declaration stating no read-only property at all",
+            stack: "scheduler-readonly-dateless",
+            group: "readonly-dateless",
+            properties: json!({"Name": "readonly-dateless"}),
+            path: Path::OneCall,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = build_router();
+        let template = group_template(row.properties.clone());
+        let described = match row.path {
+            Path::OneCall => {
+                deployed(&router, case, row.stack, &template, status::CREATE_COMPLETE).await
+            }
+            Path::ChangeSet => {
+                deployed_through_a_change_set(&router, case, row.stack, &template).await
+            }
+        };
+
+        // The resource really is the group, published under the name the declaration asked for.
+        let physical = physical_resource_id(&router, case, row.stack, "Pool").await;
+        assert_eq!(
+            physical, row.group,
+            "case {case:?}: the physical id of a schedule group is its name, got {physical:?}"
+        );
+
+        let held = read_group(&router, case, row.group)
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: EventBridge Scheduler must hold the group {:?}",
+                    row.group
+                )
+            });
+        assert_eq!(
+            held.get("State").and_then(Value::as_str),
+            Some("ACTIVE"),
+            "case {case:?}: the group a stack creates is ACTIVE whatever the template stated, \
+             got {held}"
+        );
+        let arn = held
+            .get("Arn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let minted = format!(":schedule-group/{}", row.group);
+        assert!(
+            arn.ends_with(&minted),
+            "case {case:?}: expected the group's own ARN to end {minted:?}, got {arn:?} ({held})"
+        );
+
+        let created_at = wire_instant(case, &held, "CreationDate");
+        let modified_at = wire_instant(case, &held, "LastModificationDate");
+        assert!(
+            (created_at - modified_at).abs() <= INSTANT_TOLERANCE_SECONDS,
+            "case {case:?}: a group nothing has changed since its create carries one instant \
+             twice, got {created_at} and {modified_at} ({held})"
+        );
+        // ...and neither of them is an instant the declaration stated, whichever of the two the
+        // declaration stated it for.
+        for stated in stated_dates(&row.properties) {
+            let literal = instant_seconds(case, &stated);
+            for (property, reported) in [
+                ("CreationDate", created_at),
+                ("LastModificationDate", modified_at),
+            ] {
+                assert!(
+                    (reported - literal).abs() > INSTANT_TOLERANCE_SECONDS,
+                    "case {case:?}: expected the group's own {property} rather than the \
+                     templated {stated:?} ({literal}), got {reported} ({held})"
+                );
+            }
+        }
+
+        // Every reader of the resource publishes those same values: the stack's outputs read
+        // each of the four read-only properties through `Fn::GetAtt`.
+        let outputs = outputs_of(&described);
+        assert_eq!(
+            outputs.get("PoolRef").map(String::as_str),
+            Some(row.group),
+            "case {case:?}: Ref returns the group name, got {outputs:?}"
+        );
+        assert_eq!(
+            outputs.get("PoolArn").map(String::as_str),
+            Some(arn.as_str()),
+            "case {case:?}: the Arn attribute is the one that service minted, never the \
+             template's literal, got {outputs:?}"
+        );
+        assert_eq!(
+            outputs.get("PoolState").map(String::as_str),
+            Some("ACTIVE"),
+            "case {case:?}: the State attribute is the group's own, got {outputs:?}"
+        );
+        for (output, reported, property) in [
+            ("PoolCreated", created_at, "CreationDate"),
+            ("PoolModified", modified_at, "LastModificationDate"),
+        ] {
+            let published = outputs.get(output).cloned().unwrap_or_default();
+            let published_at = instant_seconds(case, &published);
+            assert!(
+                (published_at - reported).abs() <= INSTANT_TOLERANCE_SECONDS,
+                "case {case:?}: expected the published {property} to denote the group's own \
+                 instant {reported}, got {published:?} ({published_at}) in {outputs:?}"
+            );
+        }
     }
 }
 

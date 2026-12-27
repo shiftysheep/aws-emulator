@@ -13,16 +13,13 @@
 //! done, every gate keyed on it passes, and no client can exercise its own wait
 //! path.
 //!
-//! The one call that is NOT served from inside the window is the read a client
-//! waits a BRING-UP out on: a resource this service is still bringing up for the
-//! first time is reported from the state it comes up in, because that reader waits
-//! the remainder of the bring-up span out itself
-//! (`state::await_provisioned`) — a client's session has the calls it
-//! makes to spend, not the wall-clock time between them. The window such a
-//! resource is in is still there and still gated: the rows below show the very
-//! next WRITE refused by the state gate keyed on it, and
-//! [`crate::clock_owed_transitions_are_due_by_the_next_read`] shows both sides of
-//! it on a stopped clock. Those bring-up rows are marked [`Row::bring_up`].
+//! Every call a client makes straight after an announcing one is served from
+//! inside that window — the READ that reports the resource as well as the WRITE
+//! the state gate refuses — because nothing in this service sleeps a transition
+//! out on the client's behalf: the due instant is stored and the client polls,
+//! exactly as it does against Amazon Redshift
+//! ([`crate::clock_owed_transitions_are_due_by_the_next_read`] shows both sides of
+//! one window on a stopped clock).
 //!
 //! This is the half of the lifecycle the clock a SERVED client sees decides, so
 //! nothing here stops the clock: the probe is the very next request after the
@@ -35,7 +32,7 @@
 //! transient status (a cluster, a snapshot of one, a zero-ETL integration), WHICH
 //! call announces it (a create, a registration, a modify-resize, a classic
 //! resize, a delete) and WHAT the probe is — the state gate that must still
-//! refuse, or the read that is answered from the state a bring-up comes up in.
+//! refuse, or the read that must still report the transient status.
 //!
 //! The harness is shared with [`crate::cluster_lifecycle`], which owns it.
 
@@ -49,13 +46,12 @@ const CONSUMER: &str = "111122223333";
 
 /// What the call made straight after the announcing one has to answer.
 enum Expected {
-    /// A READ a client waits a BRING-UP out on: the reader waits the remainder of
-    /// the bring-up span out itself, so the resource is reported in the status it
-    /// comes up in rather than in the transient one the announcing call answered.
-    ReportsSettled {
+    /// A READ taken inside the window: the resource is still reported in the
+    /// transient status the announcing call answered.
+    ReportsTransient {
         /// The element the resource reports its status in.
         member: &'static str,
-        /// The settled status that element has to carry.
+        /// The transient status that element has to carry.
         status: &'static str,
     },
     /// A GATE: the call is refused, with this HTTP status, awsQuery `Code` and
@@ -89,12 +85,6 @@ struct Row {
     /// `RevisionTarget` — the one value that earns the already-on-latest refusal
     /// when the busy-state gate is not evaluated first.
     probe_current_revision: bool,
-    /// Whether the window this row is about is a BRING-UP of the resource (its
-    /// first coming up) rather than an in-place change to one that already
-    /// exists. A bring-up is the one a READ is answered past, because the reader
-    /// waits it out (see this module's documentation); its gates are reached by
-    /// the writes a client makes, which is what the rows here probe.
-    bring_up: bool,
     /// What the probe has to answer.
     expected: Expected,
 }
@@ -142,10 +132,9 @@ fn rows() -> Vec<Row> {
                 vec![("ClusterIdentifier", "transient-created")],
             ),
             probe_current_revision: false,
-            bring_up: true,
-            expected: Expected::ReportsSettled {
+            expected: Expected::ReportsTransient {
                 member: "ClusterStatus",
-                status: state::STATUS_AVAILABLE,
+                status: state::STATUS_CREATING,
             },
         },
         Row {
@@ -159,7 +148,6 @@ fn rows() -> Vec<Row> {
                 vec![("ClusterIdentifier", "transient-pause")],
             ),
             probe_current_revision: false,
-            bring_up: true,
             expected: Expected::Refused {
                 http: 400,
                 code: "InvalidClusterState",
@@ -183,10 +171,9 @@ fn rows() -> Vec<Row> {
                 vec![("SnapshotIdentifier", "transient-snapshot")],
             ),
             probe_current_revision: false,
-            bring_up: true,
-            expected: Expected::ReportsSettled {
+            expected: Expected::ReportsTransient {
                 member: "Status",
-                status: state::STATUS_AVAILABLE,
+                status: state::STATUS_CREATING,
             },
         },
         Row {
@@ -203,7 +190,6 @@ fn rows() -> Vec<Row> {
                 provisioned_namespace("transient-namespace"),
             ),
             probe_current_revision: false,
-            bring_up: false,
             expected: Expected::Refused {
                 http: 400,
                 code: "InvalidClusterState",
@@ -227,7 +213,6 @@ fn rows() -> Vec<Row> {
                 vec![("ClusterIdentifier", "transient-revision")],
             ),
             probe_current_revision: true,
-            bring_up: false,
             expected: Expected::Refused {
                 http: 400,
                 code: "InvalidClusterState",
@@ -253,7 +238,6 @@ fn rows() -> Vec<Row> {
                 vec![("ClusterIdentifier", "transient-resize")],
             ),
             probe_current_revision: false,
-            bring_up: false,
             expected: Expected::Refused {
                 http: 400,
                 code: "UnsupportedOperation",
@@ -285,12 +269,12 @@ async fn create(emulator: &Emulator, row: &Row) -> Answer {
 /// Assert `answer` against what the row expects of its probe.
 fn assert_probe(row: &Row, answer: &Answer) {
     match &row.expected {
-        Expected::ReportsSettled { member, status } => {
+        Expected::ReportsTransient { member, status } => {
             assert_eq!(answer.status, 200, "case {}: expected the read served, got {} with body {}", row.case, answer.status, answer.body);
             assert_eq!(
                 answer.text(member).as_deref(),
                 Some(*status),
-                "case {}: expected the read a client waits the bring-up out on to report \
+                "case {}: expected the read taken inside the window to report \
                  {member}={status}, got {:?} with body {}",
                 row.case,
                 answer.text(member),
@@ -306,11 +290,9 @@ fn assert_probe(row: &Row, answer: &Answer) {
 }
 
 /// Every row's probe — the request issued straight after the announcing call —
-/// is served from INSIDE the window the announcing call opened, except the one
-/// read a client waits a bring-up out on, which is served from the state the
-/// resource comes up in (see this module's documentation).
+/// is served from INSIDE the window the announcing call opened.
 #[tokio::test]
-async fn the_next_call_sees_the_work_in_flight_unless_it_waits_a_bring_up_out() {
+async fn the_next_call_sees_the_work_in_flight() {
     let emulator = Emulator::new();
 
     for row in rows() {
@@ -381,21 +363,16 @@ const BURST: usize = 4;
 
 /// Every row again, this time with the probe repeated as a client's own poll
 /// loop repeats it: the window the announcing call opened outlasts the WHOLE
-/// burst, and — for the in-place changes, the ones a read is served from inside
-/// the window of — the client's reads then observe it close rather than finding
-/// the work already done.
+/// burst, and the client's reads then observe it close rather than finding the
+/// work already done.
 ///
 /// This is the half of the rule a single probe cannot show. A window shorter
 /// than a client's round trip still answers the transient status to a call made
 /// inside this process, where a dispatch costs microseconds, and yet is already
 /// over by the first call a client of the SERVED emulator makes — which is
 /// indistinguishable from no window at all. So each row here asserts that every
-/// call of the burst answered what the single probe answered, and the in-place
-/// rows assert as well that the transition is observed BY THE READ LOOP (it
-/// takes more than one poll). A BRING-UP row's reads are answered past its
-/// window by design ([`Row::bring_up`], and this module's documentation), so the
-/// window it is in is pinned by its burst of WRITES alone — and on the stopped
-/// clock of [`crate::clock_owed_transitions_are_due_by_the_next_read`].
+/// call of the burst answered what the single probe answered, and that the
+/// transition is observed BY THE READ LOOP (it takes more than one poll).
 ///
 /// Nothing stops or advances the clock, and nothing waits for a fixed time: the
 /// settling is waited for as a CONDITION, under the harness's generous deadline,
@@ -446,19 +423,14 @@ async fn the_window_outlasts_a_whole_burst_of_calls_and_the_reads_observe_it_clo
             assert_probe(&row, &answered);
         }
 
-        // And, for an in-place change, the client's READS observe the window
-        // close: the transition falls due during the loop rather than before its
-        // first poll, which is what a window shorter than a client's call cannot
-        // show. The read is the one that reports on the resource whose window
-        // this row is about — the row's own probe where that probe is a read,
-        // and the cluster the busy state is reported on where it is a gate. A
-        // bring-up row's reads are answered past its window by design, so there
-        // is no closing for them to watch.
-        if row.bring_up {
-            continue;
-        }
+        // And the client's READS observe the window close: the transition falls
+        // due during the loop rather than before its first poll, which is what a
+        // window shorter than a client's call cannot show. The read is the one
+        // that reports on the resource whose window this row is about — the row's
+        // own probe where that probe is a read, and the cluster the busy state is
+        // reported on where it is a gate.
         let (settle_action, settle_params, settle_member) = match &row.expected {
-            Expected::ReportsSettled { member, .. } => (*action, params.clone(), *member),
+            Expected::ReportsTransient { member, .. } => (*action, params.clone(), *member),
             Expected::Refused { .. } => (
                 "DescribeClusters",
                 vec![("ClusterIdentifier", row.cluster)],

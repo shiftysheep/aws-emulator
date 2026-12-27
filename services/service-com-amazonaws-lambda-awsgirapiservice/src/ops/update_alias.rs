@@ -194,19 +194,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation of this service (see [`crate::service`]), so a name outside it never
         // reaches this handler.
 
-        // `VersionWithLatestPublished` also admits `$LATEST.PUBLISHED`, a destination
-        // this operation's own `FunctionVersion` output member cannot express
-        // (`^(\$LATEST|[0-9]+)$`) and which the model says nothing more about — so, as in
-        // `CreateAlias`, that one value keeps the scaffold's 501 rather than being given
-        // an invented meaning. Every other version is served below.
-        if input.function_version.as_deref() == Some(LATEST_PUBLISHED) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "UpdateAlias with FunctionVersion={LATEST_PUBLISHED}"
-            )));
-        }
+        // `VersionWithLatestPublished` also admits `$LATEST.PUBLISHED`, which this
+        // operation's own `FunctionVersion` output member cannot express
+        // (`^(\$LATEST|[0-9]+)$`): no alias of a function ever invokes that qualifier, so it
+        // names no version an alias can be repointed to. It is therefore resolved like any
+        // other qualifier the function does not have — refused below with this service's
+        // version-not-found sentence, naming the function ARN at exactly the qualifier the
+        // request asked for.
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
+
+        // A key of the routing map is a published version NUMBER, and the request walk never
+        // checks a map's KEY against its key shape, so the shape is applied here — on the
+        // REQUEST and ahead of every lookup, under the one rule `CreateAlias` applies it by
+        // ([`crate::state::additional_version_key_shape_refusal`]).
+        if let Some(message) =
+            crate::state::additional_version_key_shape_refusal(input.routing_config.as_ref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let mut store = state.lock();
 
         // An alias belongs to the FUNCTION rather than to one of its versions, so a
@@ -297,12 +305,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| stored_version.clone());
 
-        // The routing configuration the call states, read under the same rules
-        // `CreateAlias` reads it under: at most one second version, named by a published
-        // version number, which is neither the version the alias invokes nor one the
-        // function has not published — and no traffic shifting at all off the unpublished
-        // version, whose code and configuration keep changing under the weights.
-        let additional_version_weights: Option<::std::collections::BTreeMap<String, f64>> = input
+        // The routing configuration the alias will HOLD once the call is applied: the one the
+        // request states, or the one it already holds for a request that states none. The
+        // criteria below are the ones `CreateAlias` reads a routing configuration under — at
+        // most one second version, named by a published version number, which is neither the
+        // version the alias invokes nor one the function has not published, no traffic
+        // shifting at all off the unpublished version, and two versions that agree on how an
+        // invocation is carried out — and they are about the configuration the alias ENDS UP
+        // with rather than about what the request restates, because a call that repoints the
+        // PRIMARY and leaves the weights alone moves the pair the alias spans exactly as one
+        // that restates the weights does.
+        let stated_version_weights: Option<::std::collections::BTreeMap<String, f64>> = input
             .routing_config
             .as_ref()
             .map(|routing| {
@@ -317,24 +330,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .unwrap_or_default()
             });
-        if let Some(weights) = additional_version_weights.as_ref() {
+        let held_version_weights = record
+            .aliases
+            .get(&input.name)
+            .map(|alias| alias.additional_version_weights.clone())
+            .unwrap_or_default();
+        let effective_version_weights = stated_version_weights
+            .clone()
+            .unwrap_or(held_version_weights);
+        let additional_version_weights = stated_version_weights;
+        {
+            let weights = &effective_version_weights;
             if weights.len() > crate::state::MAX_ALIAS_ADDITIONAL_VERSIONS {
                 return Err(invalid_parameter(
                     crate::state::TOO_MANY_ADDITIONAL_VERSIONS_MESSAGE.to_string(),
                 ));
             }
             for additional in weights.keys() {
-                // The map's own key shape (`AdditionalVersion`, pattern `^[0-9]+$`)
-                // admits only a published version number, and the wire does not check a
-                // map KEY's pattern, so a key that is not one is refused here with the
-                // validation message naming the member and the constraint it failed.
-                if additional.is_empty() || !additional.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(invalid_parameter(format!(
-                        "1 validation error detected: Value '{additional}' at \
-                         'routingConfig.additionalVersionWeights' failed to satisfy constraint: \
-                         Map keys must satisfy regular expression pattern: ^[0-9]+$"
-                    )));
-                }
                 if target_version == crate::state::VERSION_LATEST {
                     return Err(invalid_parameter(
                         crate::state::WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE.to_string(),
@@ -351,13 +363,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         record.versioned_arn(additional)
                     )));
                 }
-                // The versions one alias splits its invocations between run AS the same
-                // principal, exactly as `CreateAlias` requires of them.
-                if let Some(message) = crate::state::weighted_versions_role_refusal(
-                    record,
-                    &target_version,
-                    additional,
-                ) {
+                // The versions one alias splits its invocations between agree on how an
+                // invocation is CARRIED OUT — the principal it runs as, where a failed
+                // asynchronous event is written — exactly as `CreateAlias` requires of them
+                // (`crate::state::weighted_alias_versions`).
+                if let Some(message) =
+                    crate::state::weighted_versions_refusal(record, &target_version, additional)
+                {
                     return Err(invalid_parameter(message));
                 }
             }
@@ -416,9 +428,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(alias_configuration(record.alias_configuration(stored)))
     }
 }
-
-/// The one `FunctionVersion` value this operation does not serve; see the handler.
-const LATEST_PUBLISHED: &str = "$LATEST.PUBLISHED";
 
 /// The one `AliasConfiguration` the model declares, in this operation's own generated
 /// shape of it.

@@ -1633,13 +1633,20 @@ pub fn ensure_modifiable(record: &ClusterRecord) -> Result<(), ConflictException
 
 /// Refuse a lifecycle action on a cluster that is not in its available status.
 ///
-/// A cluster acts on a stop (and, once it is written, a start) only from its settled
-/// available status: `StopCluster` documents that "the elastic cluster must be in the
-/// available state", so a cluster the service is still building or changing, or one
-/// that is already stopping or stopped, is refused instead of taking the action. The
-/// refusal is `ValidationException` (HTTP 400) because that is the client refusal those
-/// operations model for a request they will not act on — they model no
-/// `ConflictException` (`smithy_query(query="operation", operation="StopCluster")`).
+/// A cluster acts on a stop only from its settled available status: `StopCluster`
+/// documents that "the elastic cluster must be in the available state", so a cluster the
+/// service is still building or changing, or one that is already stopping or stopped, is
+/// refused instead of taking the action. The refusal is `ValidationException` (HTTP 400)
+/// because that is the client refusal the operation models for a request it will not act
+/// on — it models no `ConflictException` (`smithy_query(query="operation",
+/// operation="StopCluster")`).
+///
+/// This gate is the stop's alone, and the status it admits is NOT one a start is served
+/// from: `StartCluster` "restarts the stopped elastic cluster", so the gate it asks is
+/// the complementary [`ensure_startable`], which admits [`STATUS_STOPPED`] and nothing
+/// else. The two therefore admit disjoint statuses — a running cluster takes a stop and
+/// refuses a start, a stopped one takes a start and refuses a stop — and no status admits
+/// both.
 ///
 /// `action` is the past participle of the action being refused, so the sentence names
 /// what the caller asked for; the status the cluster is actually in is reported too, so
@@ -1676,6 +1683,7 @@ pub fn ensure_available(record: &ClusterRecord, action: &str) -> Result<(), Vali
 ///
 /// Call [`SettlingRecord::settle_unless_in_flight`] first, so a cluster whose stop is no
 /// longer in flight is judged by the status it is owed rather than the one it was left in.
+/// The complementary gate is [`ensure_available`], the one the stop asks.
 pub fn ensure_startable(record: &ClusterRecord) -> Result<(), ValidationException> {
     if record.status == STATUS_STOPPED {
         return Ok(());
@@ -2210,6 +2218,154 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cluster record stored in `status` and nothing else of interest: the two lifecycle
+    /// status gates read the stored status, the cluster's name and its ARN, so only those
+    /// carry a value a refusal could state back.
+    fn cluster_in(status: &str) -> ClusterRecord {
+        ClusterRecord {
+            cluster_name: "gatedcluster".to_string(),
+            cluster_arn: "arn:aws:docdb-elastic:us-east-2:000000000000:cluster/gated".to_string(),
+            status: status.to_string(),
+            cluster_endpoint: String::new(),
+            create_time: String::new(),
+            admin_user_name: String::new(),
+            admin_user_password: String::new(),
+            auth_type: String::new(),
+            shard_capacity: 2,
+            shard_count: 1,
+            shard_instance_count: None,
+            vpc_security_group_ids: Vec::new(),
+            subnet_ids: Vec::new(),
+            preferred_maintenance_window: String::new(),
+            preferred_backup_window: None,
+            backup_retention_period: None,
+            kms_key_id: String::new(),
+            shards: Vec::new(),
+            tags: BTreeMap::new(),
+            pending_maintenance_actions: Vec::new(),
+            change_in_flight_until: None,
+        }
+    }
+
+    /// RULE: a stop is served only from the available status and a start only from the
+    /// stopped one, so the two cluster lifecycle gates admit disjoint statuses and no
+    /// status admits both — [`ensure_available`] accepts [`STATUS_ACTIVE`] alone and
+    /// [`ensure_startable`] accepts [`STATUS_STOPPED`] alone, each refusing every other
+    /// status with the `ValidationException` its operation models.
+    #[test]
+    fn the_stop_and_start_gates_admit_disjoint_statuses() {
+        // Every status a cluster of this service can be stored in: the whole modelled
+        // `Status` catalog (source: `ops::types::STATUS_VALUES`), which carries the
+        // transient lifecycle statuses, both settled ones and the configuration failures.
+        let catalog = crate::ops::types::STATUS_VALUES;
+        assert!(
+            catalog.contains(&STATUS_ACTIVE) && catalog.contains(&STATUS_STOPPED),
+            "the catalog must carry both settled statuses, got {catalog:?}"
+        );
+
+        let mut stoppable: Vec<&str> = Vec::new();
+        let mut startable: Vec<&str> = Vec::new();
+        for status in catalog.iter().copied() {
+            let record = cluster_in(status);
+            let stop = ensure_available(&record, "stopped");
+            let start = ensure_startable(&record);
+            assert_eq!(
+                stop.is_ok(),
+                status == STATUS_ACTIVE,
+                "case {status:?}: a stop is served from {STATUS_ACTIVE} alone, got {stop:?}"
+            );
+            assert_eq!(
+                start.is_ok(),
+                status == STATUS_STOPPED,
+                "case {status:?}: a start is served from {STATUS_STOPPED} alone, got {start:?}"
+            );
+            assert!(
+                !(stop.is_ok() && start.is_ok()),
+                "case {status:?}: no status serves both a stop and a start, got {stop:?} and \
+                 {start:?}"
+            );
+            if stop.is_ok() {
+                stoppable.push(status);
+            }
+            if start.is_ok() {
+                startable.push(status);
+            }
+        }
+        assert_eq!(
+            (stoppable.as_slice(), startable.as_slice()),
+            ([STATUS_ACTIVE].as_slice(), [STATUS_STOPPED].as_slice()),
+            "the gates partition the catalog: expected the stop to admit {STATUS_ACTIVE:?} and \
+             the start {STATUS_STOPPED:?}, got {stoppable:?} and {startable:?}"
+        );
+    }
+
+    /// RULE: the stop's refusal states the status the cluster must be in to take the
+    /// action asked of it, the action and the cluster the caller addressed, while the
+    /// start's refusal is fixed text that interpolates none of them.
+    #[test]
+    fn each_lifecycle_gate_states_its_own_refusal() {
+        // The rows differ in the status the cluster is refused from and in the action word
+        // the stop's gate is asked with, so the sentence is read as a template rather than
+        // as one recorded string.
+        let rows: &[(&str, &str)] = &[
+            (STATUS_CREATING, "stopped"),
+            (STATUS_UPDATING, "stopped"),
+            (STATUS_STOPPING, "stopped"),
+            (STATUS_STOPPED, "stopped"),
+            (STATUS_STARTING, "restarted"),
+            ("INACCESSIBLE_SECRET_ARN", "stopped"),
+        ];
+        for (status, action) in rows.iter().copied() {
+            let record = cluster_in(status);
+            let refusal = ensure_available(&record, action)
+                .expect_err("a cluster that is not available refuses the action");
+            let expected = format!(
+                "Invalid Input - '{}'. The elastic cluster must be in {STATUS_ACTIVE} status to \
+                 be {action}, but {} is in {status} status.",
+                record.cluster_arn, record.cluster_name
+            );
+            assert_eq!(
+                refusal.message, expected,
+                "case {status:?}/{action:?}: expected {expected:?}, got {:?}",
+                refusal.message
+            );
+        }
+
+        // Every status that is not the stopped one refuses a start with one sentence that
+        // names neither the cluster nor the status it is in.
+        let mut sentences: Vec<String> = Vec::new();
+        for status in crate::ops::types::STATUS_VALUES
+            .iter()
+            .copied()
+            .filter(|status| *status != STATUS_STOPPED)
+        {
+            let record = cluster_in(status);
+            let refusal = ensure_startable(&record)
+                .expect_err("a cluster that is not stopped refuses a start");
+            for part in [
+                status,
+                record.cluster_name.as_str(),
+                record.cluster_arn.as_str(),
+            ] {
+                assert!(
+                    !refusal.message.contains(part),
+                    "case {status:?}: the start refusal interpolates nothing, but {:?} carries \
+                     {part:?}",
+                    refusal.message
+                );
+            }
+            sentences.push(refusal.message);
+        }
+        sentences.sort();
+        sentences.dedup();
+        assert_eq!(
+            sentences.len(),
+            1,
+            "every status that is not {STATUS_STOPPED} is refused with the same sentence, got \
+             {sentences:?}"
+        );
+    }
 
     /// RULE: the bytes of captured cluster data this store holds are bounded by
     /// [`MAX_SNAPSHOT_DATA_BYTES`], so a snapshot is admitted while what it would add fits

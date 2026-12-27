@@ -10,8 +10,9 @@
 //! clock settles it `AVAILABLE`; the reader answers the stored ties of its global network
 //! and nothing else; the deregister REMOVES the stored tie, reports the removed one
 //! `DELETING`, and leaves a later read with nothing to report, so a repeat of it is a
-//! not-found. A gateway is registered with at most ONE global network, and a string that
-//! names no transit gateway at all is refused on the member that carried it.
+//! not-found. A gateway is registered with at most ONE global network, and a value that
+//! resolves to no transit gateway at all is refused by AUTHORIZATION, since what the member
+//! names is the resource the action is taken on.
 //!
 //! A gateway is registered only with a global network of its OWN account, so the ARN's
 //! account segment is fixed by the global network and the tables below span what is left
@@ -438,24 +439,79 @@ async fn a_transit_gateway_is_registered_with_at_most_one_global_network() {
     }
 }
 
-/// One row of the malformed-ARN table: a string that names no transit gateway.
+/// One row of the unresolvable-reference table: a string that names no transit gateway.
 struct Malformed {
     name: &'static str,
     value: String,
 }
 
+/// The IAM action a registration operation asks for: this service's own action namespace —
+/// its `arnNamespace`, which is also its SigV4 signing name (`smithy_query
+/// query="service_info"`) — then the operation's published name.
+fn registration_action(operation: &str) -> String {
+    format!("networkmanager:{operation}")
+}
+
+/// The sentence `operation` is refused with when the value it was handed as
+/// `TransitGatewayArn` resolves to no transit gateway: the CALLER's own identity ARN (the
+/// one definition of the principal this emulator's credential speaks for), the qualified
+/// action, the value exactly as the request sent it, and the clause of the deny the decision
+/// rests on.
+pub(crate) fn access_denied_message(operation: &str, reference: &str) -> String {
+    format!(
+        "User: {} is not authorized to perform: {} on resource: {reference} with an explicit \
+         deny in a resource-based policy",
+        ::service_common::caller_principal::ambient_user_arn(),
+        registration_action(operation),
+    )
+}
+
+/// Assert `(status, body)` is the modelled authorization refusal `operation` answers for
+/// `reference`: HTTP 403, `AccessDeniedException`, and that one sentence.
+pub(crate) fn assert_access_denied(
+    case: &str,
+    status: u16,
+    body: &Value,
+    operation: &str,
+    reference: &str,
+) {
+    assert_eq!(
+        status, 403,
+        "case {case}: expected 403, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(body),
+        "AccessDeniedException",
+        "case {case}: expected AccessDeniedException, got {body}"
+    );
+    let expected = access_denied_message(operation, reference);
+    assert_eq!(
+        body["Message"].as_str(),
+        Some(expected.as_str()),
+        "case {case}: expected the message {expected:?}, got {body}"
+    );
+}
+
 #[tokio::test]
-async fn a_string_that_names_no_transit_gateway_is_refused_on_the_member_that_carried_it() {
+async fn a_string_that_names_no_transit_gateway_is_denied_on_both_registration_operations() {
     let emulator = Emulator::new();
     let network = emulator.create_global_network("malformed gateways").await;
 
-    // The rows span the ways the EC2 ARN skeleton can fail: not an ARN at all, another
-    // service's namespace, another resource type, and each segment the skeleton requires
-    // left empty.
+    // The rows span the ways a value can fail to resolve to a transit gateway: a bare id,
+    // no ARN at all, another service's namespace, another resource type, each segment the
+    // EC2 skeleton requires left empty, and the empty string.
     let cases = [
         Malformed {
             name: "a bare gateway id",
             value: "tgw-0123456789abcdef1".to_string(),
+        },
+        Malformed {
+            name: "the empty string",
+            value: String::new(),
+        },
+        Malformed {
+            name: "free text",
+            value: "the transit gateway in us-west-2".to_string(),
         },
         Malformed {
             name: "another service's namespace",
@@ -483,35 +539,34 @@ async fn a_string_that_names_no_transit_gateway_is_refused_on_the_member_that_ca
     for case in &cases {
         let name = case.name;
         let (status, refused) = register(&emulator, &network, &case.value).await;
-        assert_eq!(
-            status, 400,
-            "case {name} register: expected 400, got {status} with {refused}"
-        );
-        assert_eq!(
-            error_code(&refused),
-            "ValidationException",
-            "case {name} register: expected ValidationException, got {refused}"
-        );
-        assert_eq!(
-            refused["Fields"][0]["Name"],
-            json!(ARN_MEMBER),
-            "case {name} register: the refusal must name the member at fault, got {refused}"
+        assert_access_denied(
+            &format!("{name} register"),
+            status,
+            &refused,
+            "RegisterTransitGateway",
+            &case.value,
         );
 
         let (status, refused) = deregister(&emulator, &network, &case.value).await;
-        assert_eq!(
-            status, 400,
-            "case {name} deregister: expected 400, got {status} with {refused}"
-        );
-        assert_eq!(
-            error_code(&refused),
-            "ValidationException",
-            "case {name} deregister: expected ValidationException, got {refused}"
-        );
-        assert_eq!(
-            refused["Fields"][0]["Name"],
-            json!(ARN_MEMBER),
-            "case {name} deregister: the refusal must name the member at fault, got {refused}"
+        if case.value.is_empty() {
+            // The deregister carries the reference as a URI PATH LABEL, and a label with no
+            // characters leaves no path for the route to match, so the empty value never
+            // reaches this operation at all: that is the protocol's reading of the request
+            // line, not this rule's, and the register above is where the empty value is
+            // judged.
+            assert_eq!(
+                status, 501,
+                "case {name} deregister: an empty label matches no route, got {status} with \
+                 {refused}"
+            );
+            continue;
+        }
+        assert_access_denied(
+            &format!("{name} deregister"),
+            status,
+            &refused,
+            "DeregisterTransitGateway",
+            &case.value,
         );
     }
 
@@ -524,6 +579,34 @@ async fn a_string_that_names_no_transit_gateway_is_refused_on_the_member_that_ca
         empty["TransitGatewayRegistrations"],
         json!([]),
         "case read after the refusals: a refused register must store nothing, got {empty}"
+    );
+
+    // The control: the SAME requests carrying a value that DOES resolve are not denied — the
+    // register serves them, and a deregister of a gateway this global network holds no
+    // registration for is the missing-resource answer. So the refusal above turns on the
+    // reference resolving to no gateway and on nothing else.
+    let resolvable = transit_gateway_arn("aws", "us-west-2", &own_account(), 0x5a, 17);
+    let (status, created) = register(&emulator, &network, &resolvable).await;
+    assert_eq!(
+        status, 200,
+        "case a resolvable reference register: expected 200, got {status} with {created}"
+    );
+    assert_eq!(
+        created["TransitGatewayRegistration"]["TransitGatewayArn"],
+        json!(resolvable),
+        "case a resolvable reference register: the registration must name the gateway asked \
+         for, got {created}"
+    );
+    let unregistered = transit_gateway_arn("aws", "us-west-2", &own_account(), 0x5b, 17);
+    let (status, absent) = deregister(&emulator, &network, &unregistered).await;
+    assert_eq!(
+        status, 404,
+        "case a resolvable reference deregister: expected 404, got {status} with {absent}"
+    );
+    assert_eq!(
+        error_code(&absent),
+        "ResourceNotFoundException",
+        "case a resolvable reference deregister: expected ResourceNotFoundException, got {absent}"
     );
 }
 
@@ -587,10 +670,11 @@ async fn a_global_network_that_is_not_stored_is_refused_on_every_registration_op
         "case RegisterTransitGateway: expected one Fields entry naming globalNetworkId, got {body}"
     );
 
-    // The combined case: a request whose gateway ARN names no transit gateway at all is a
-    // FIELD failure, decided before any stored state is consulted — the same order the
-    // customer-gateway slice of this service resolves its own free-form ARN in — so it
-    // answers 400 even under a global network the store does not hold.
+    // The combined case: a request whose gateway reference resolves to no transit gateway at
+    // all is decided by AUTHORIZATION, before any stored state is consulted — the resource
+    // the action names is the gateway, and no document grants the caller anything over a
+    // resource that resolves to nothing — so it answers 403 even under a global network the
+    // store does not hold.
     let malformed = "tgw-0123456789abcdef1";
     let combined: [(&str, (u16, Value)); 2] = [
         (
@@ -603,19 +687,12 @@ async fn a_global_network_that_is_not_stored_is_refused_on_every_registration_op
         ),
     ];
     for (case, (status, body)) in &combined {
-        assert_eq!(
-            *status, 400,
-            "case {case} with a malformed ARN: expected 400, got {status} with {body}"
-        );
-        assert_eq!(
-            error_code(body),
-            "ValidationException",
-            "case {case} with a malformed ARN: expected ValidationException, got {body}"
-        );
-        assert_eq!(
-            body["Fields"][0]["Name"],
-            json!(ARN_MEMBER),
-            "case {case} with a malformed ARN: the refusal must name the member at fault, got {body}"
+        assert_access_denied(
+            &format!("{case} with an unresolvable reference"),
+            *status,
+            body,
+            case,
+            malformed,
         );
     }
 }

@@ -54,22 +54,22 @@ const NONE_EXIST: &str = "All provided nodes do not exist. Please check the inpu
      again.";
 
 /// How SageMaker words a cluster this account does not hold, for a batch node operation:
-/// the identifier the request carried when that identifier is a NAME, and the condition's
-/// fixed sentence alone when it is an ARN — a batch node operation's subject is the cluster's
-/// NODES, so no class stands in front of the condition (the `cluster_lookup_refusal_sentence`
-/// suite is the table for both forms and for both kinds of subject). Spelled out here rather
+/// the identifier the request carried when that identifier is a NAME, and the ARN lookup's own
+/// class in front of the condition's fixed sentence when it is an ARN — the sentence belongs to
+/// the lookup that resolved the identifier, whatever the calling operation's subject is (the
+/// `cluster_lookup_refusal_sentence` suite is the table for both forms). Spelled out here rather
 /// than read off the crate under test, so the rows assert the wording AWS uses.
 fn cluster_not_found(identifier: &str) -> String {
     if identifier.starts_with("arn:") {
-        return "Specified cluster not found".to_string();
+        return "ClusterNotExistsException: Specified cluster not found".to_string();
     }
     format!("Cluster with name {identifier} not found")
 }
 
 /// RULE: `ClusterName` names the cluster whose nodes a batch node operation acts on, so a
 /// name or ARN this account holds no cluster for is refused at the TOP level with the
-/// modelled `ResourceNotFound` — worded as an operation whose subject is something inside the
-/// cluster words it — and nothing of the request is carried out.
+/// modelled `ResourceNotFound` — worded as the lookup that resolved that identifier words it —
+/// and nothing of the request is carried out.
 #[tokio::test]
 async fn an_unknown_cluster_is_refused_at_the_top_level() {
     let emulator = Emulator::new();

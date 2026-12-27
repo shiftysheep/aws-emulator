@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     api_key_data_bytes, MAX_API_KEY_DATA_BYTES, MAX_WEB_ACL_CAPACITY,
 };
+use service_common::validation::MAX_RESTORED_ECHO;
 
 use crate::managed_rule_sets::provision_managed_rule_set;
 use crate::rule_group_lifecycle::create_rule_group;
@@ -635,14 +636,14 @@ async fn token_domain_failures_are_reported_against_the_list_member() {
         "the element-count bound keeps its own clause, got {body}"
     );
 
-    // The clause echoes the whole list, so a large list must not turn a small
-    // request into a large response: the echo is capped the way the framework caps
-    // every echoed value.
+    // The clause echoes the whole list, however many elements it holds: a long list is
+    // quoted in full, and only a rendering past the one ceiling this tree states for a
+    // clause's echo is elided with the submitted byte count in place of its tail.
     let many: Vec<String> = (0..200).map(|index| format!("bad domain {index}")).collect();
     let (status, body) = waf
         .call(
             "CreateAPIKey",
-            json!({ "Scope": "REGIONAL", "TokenDomains": many }),
+            json!({ "Scope": "REGIONAL", "TokenDomains": many.clone() }),
         )
         .await;
     assert_eq!(
@@ -650,14 +651,41 @@ async fn token_domain_failures_are_reported_against_the_list_member() {
         "a list of illegal domains must be refused, got status {status} and body {body}"
     );
     let message = error_message(&body);
+    let rendered = format!("[{}]", many.join(", "));
     assert!(
-        message.len() < 1_000,
-        "a long list must not yield a long clause, got {} bytes: {message:?}",
+        rendered.len() <= MAX_RESTORED_ECHO && message.contains(&rendered),
+        "a list inside the echo ceiling is quoted in full, got {} bytes: {message:?}",
         message.len()
     );
     assert!(
-        message.contains("... ["),
-        "the elision must report the real size, got {message:?}"
+        !message.contains("... ["),
+        "nothing is elided inside the ceiling, got {message:?}"
+    );
+
+    // Past that ceiling the clause states a prefix and the submitted byte count, so one
+    // request cannot be turned into an arbitrarily long response.
+    let past_ceiling: Vec<String> = (0..200)
+        .map(|index| format!("{index} {}", "d".repeat(200)))
+        .collect();
+    let (status, body) = waf
+        .call(
+            "CreateAPIKey",
+            json!({ "Scope": "REGIONAL", "TokenDomains": past_ceiling.clone() }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "a list of illegal domains must be refused, got status {status} and body {body}"
+    );
+    let message = error_message(&body);
+    let joined = past_ceiling.join(", ");
+    assert!(
+        joined.len() > MAX_RESTORED_ECHO
+            && message.len() < MAX_RESTORED_ECHO + 1_000
+            && message.contains(&format!("... [{} bytes]", joined.len())),
+        "a rendering past the ceiling is elided and names the submitted size, got {} \
+         bytes: {message:?}",
+        message.len()
     );
 
     // A list every element of which is legal reaches the operation, which mints a

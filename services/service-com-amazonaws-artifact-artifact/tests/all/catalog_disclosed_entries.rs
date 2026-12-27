@@ -122,9 +122,11 @@ const DISCLOSED: &[Disclosed] = &[
         // report publishes a tenth version and that is the one the enumeration reports. That
         // entry reports an `acceptanceType` that is not `PASSTHROUGH`, and `AcceptanceType`
         // is an enum of two values, so the acceptance below is the click-through one. The
-        // window beside it is NOT disclosed for the tenth version — it is the next turn of
-        // the anniversary cycle the ninth's recorded start opens, which is this catalog's
-        // inference, so this row pins that the wire agrees with the stored record.
+        // start below is the one BOTH of those entries report: the tenth version is a
+        // re-issue of the certificate within the validity the ninth opened, so it restates
+        // that grant day rather than moving it to the next turn of the cycle — the reading
+        // this catalog served before (the next anniversary) is the one the record disagreed
+        // with.
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
@@ -132,8 +134,8 @@ const DISCLOSED: &[Disclosed] = &[
         acceptance_type: "EXPLICIT",
         latest: 10,
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        // The anniversary cycle a certification is granted on, with no fractional group.
-        period_start: "2027-04-21T00:00:00Z",
+        // The day the certification was granted, with no fractional group.
+        period_start: "2026-04-21T00:00:00Z",
         period_end: None,
     },
     Disclosed {

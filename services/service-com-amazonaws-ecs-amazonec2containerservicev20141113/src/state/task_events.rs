@@ -826,11 +826,11 @@ async fn publish_batch(
     region: &str,
     changes: &[TaskStateChange],
 ) {
-    let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = changes
+    let entries: Vec<(Vec<&str>, SystemTime, &::serde_json::Value)> = changes
         .iter()
         // The event names the resource it is about, which is what a rule filtering on
         // `resources` reads.
-        .map(|change| (change.task_arn.as_str(), change.at, &change.detail))
+        .map(|change| (vec![change.task_arn.as_str()], change.at, &change.detail))
         .collect();
     publish_events(callback, region, TASK_STATE_CHANGE_DETAIL_TYPE, &entries).await;
 }
@@ -860,7 +860,9 @@ fn event_region<'arn>(resource_arn: &'arn str, fallback: &'arn str) -> &'arn str
 /// The one place this service builds an event envelope: whatever moved — a task or the
 /// service scheduler — the event is published onto the account's default event bus
 /// ([`DEFAULT_EVENT_BUS`]) under this service's own `source` ([`EVENT_SOURCE`]), naming the
-/// resource it is about in `resources` and the instant it happened at in `time`.
+/// resources it is about in `resources` and the instant it happened at in `time`. An entry
+/// names every resource its own move concerns, so a rule scoped to any one of them delivers
+/// it.
 ///
 /// Each entry is published in the Region its own resource lives in ([`event_region`]), so a
 /// drain holding the moves of several Regions' resources is published as one `PutEvents` per
@@ -870,13 +872,18 @@ pub(super) async fn publish_events(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     detail_type: &str,
-    entries: &[(&str, SystemTime, &::serde_json::Value)],
+    entries: &[(Vec<&str>, SystemTime, &::serde_json::Value)],
 ) {
+    // The Region an entry is published in is the one the FIRST resource it names lives in:
+    // that is the resource the event is about, and any other it names is one it belongs to.
+    fn entry_region<'held>(resources: &[&'held str], fallback: &'held str) -> &'held str {
+        event_region(resources.first().copied().unwrap_or_default(), fallback)
+    }
     // The Regions this drain publishes into, in the order their first entry moved, so the
     // entries of one Region keep the order the records moved in.
     let mut regions: Vec<&str> = Vec::new();
-    for (resource_arn, _, _) in entries {
-        let publishing_in = event_region(resource_arn, region);
+    for (resources, _, _) in entries {
+        let publishing_in = entry_region(resources, region);
         if !regions.contains(&publishing_in) {
             regions.push(publishing_in);
         }
@@ -884,14 +891,14 @@ pub(super) async fn publish_events(
     for publishing_in in regions {
         let client =
             ::service_common::eventbridge_client::eventbridge_client(callback, publishing_in);
-        let owed: Vec<&(&str, SystemTime, &::serde_json::Value)> = entries
+        let owed: Vec<&(Vec<&str>, SystemTime, &::serde_json::Value)> = entries
             .iter()
-            .filter(|(resource_arn, _, _)| event_region(resource_arn, region) == publishing_in)
+            .filter(|(resources, _, _)| entry_region(resources, region) == publishing_in)
             .collect();
         for window in owed.chunks(MAX_PUT_EVENTS_ENTRIES) {
             let mut request = client.put_events();
-            for (resource_arn, at, detail) in window {
-                let entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
+            for (resources, at, detail) in window {
+                let mut entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
                     .event_bus_name(DEFAULT_EVENT_BUS)
                     .source(EVENT_SOURCE)
                     .detail_type(detail_type)
@@ -902,10 +909,11 @@ pub(super) async fn publish_events(
                     .time(::aws_sdk_eventbridge::primitives::DateTime::from_millis(
                         epoch_millis(*at),
                     ))
-                    .resources(*resource_arn)
-                    .detail(detail.to_string())
-                    .build();
-                request = request.entries(entry);
+                    .detail(detail.to_string());
+                for resource_arn in resources {
+                    entry = entry.resources(*resource_arn);
+                }
+                request = request.entries(entry.build());
             }
             if let Err(error) = request.send().await {
                 ::tracing::warn!(

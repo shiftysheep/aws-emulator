@@ -18,7 +18,9 @@
 //!    nothing.
 //! 2. `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //!    task") carries the container-agent capability that SERVES those requests for a revision
-//!    that enables them, while a revision that leaves the feature off carries none of the kind.
+//!    that enables them, while a revision that leaves the feature off carries none of the kind
+//!    — both beside the API version the container-create call for a task's containers is made
+//!    at, which every revision a container instance can run requires whatever it declares.
 //! 3. `TaskDefinition$compatibilities` ("Amazon ECS validates the task definition parameters
 //!    with those supported by the launch type") reports the capacity Amazon ECS provisions and
 //!    operates for a cluster for a revision whose task runs on that same EC2 network stack, so
@@ -51,6 +53,11 @@ const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 /// The API floor a task attached to the EC2 network stack needs.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 
+/// The API version the container-create call for a task's containers is made at, which every
+/// revision a container instance can run requires — as these registrations, pinning no launch
+/// type, all are.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
+
 /// The agent capability that attaches a task its OWN elastic network interface.
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
@@ -71,8 +78,9 @@ struct Row {
     network_mode: Option<&'static str>,
     /// Whether a registration in this mode may turn fault injection ON.
     serves_fault_injection: bool,
-    /// The capability names a revision in this mode requires BESIDE the fault-injection one,
-    /// in order — the ones a revision of this mode needs whether or not the feature is on:
+    /// The capability names a revision in this mode requires BESIDE the fault-injection one
+    /// and the container-create API version every row carries ([`DOCKER_1_21`]), in order —
+    /// the ones a revision of this mode needs whether or not the feature is on:
     /// the attributes the network stack its containers are created on asks for, and nothing
     /// at all where that stack asks for none.
     required: &'static [&'static str],
@@ -211,7 +219,7 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
         for (column, suffix, member, expect_capability) in columns {
             let case = &format!("{} with enableFaultInjection {column}", row.case);
             let family = format!("faultinj{index}{suffix}");
-            let mut expected: Vec<&str> = Vec::new();
+            let mut expected: Vec<&str> = vec![DOCKER_1_21];
             if expect_capability {
                 expected.push(FAULT_INJECTION);
             }
@@ -294,7 +302,7 @@ async fn a_mode_that_does_not_serve_fault_injection_refuses_to_enable_it() {
                  revision, got {definition}"
             );
             let actual = required_attributes(&definition, case);
-            let expected: Vec<&str> = row.required.to_vec();
+            let expected: Vec<&str> = [DOCKER_1_21].iter().chain(row.required).copied().collect();
             assert_eq!(
                 actual, expected,
                 "case {case:?}: {source} expected requiresAttributes {expected:?}, got \

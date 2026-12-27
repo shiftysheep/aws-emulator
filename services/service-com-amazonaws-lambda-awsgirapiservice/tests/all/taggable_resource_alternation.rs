@@ -42,15 +42,24 @@ const TAGS_URI: &str = "/2017-03-31/tags";
 /// The `Resource` requirement as AWS states it: the member's own pattern, as the three tag
 /// operations' inputs declare it (`smithy-model/local-additions.json`), with the anchors
 /// the whole-value expression is wrapped in dropped, and nothing else changed.
-const RESOURCE_EXPRESSION: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
+///
+/// `pub(crate)` because the expression is the MEMBER's rather than this suite's: the sibling
+/// suite over the same member's `@length` bound
+/// (`tests/all/taggable_resource_bound_and_grammar_clauses.rs`) states it from here rather
+/// than keeping a second copy.
+pub(crate) const RESOURCE_EXPRESSION: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
 
 /// The error code the JSON protocols answer a constraint refusal with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// One of the three operations bound to that URI: the wire name, the method, the query
 /// string its own required members need, and its body.
-struct TagOperation {
-    name: &'static str,
+///
+/// `pub(crate)` with [`TAG_OPERATIONS`] and [`call_tag_operation`]: the three operations are
+/// the model's own binding of ONE URI, so the sibling suite over the same member's `@length`
+/// bound drives them from here rather than declaring them again.
+pub(crate) struct TagOperation {
+    pub(crate) name: &'static str,
     method: &'static str,
     query: &'static str,
     body: fn() -> Value,
@@ -58,7 +67,7 @@ struct TagOperation {
 
 /// `TagResource` carries the tags to add, `UntagResource` the keys to remove as its
 /// `@httpQuery("tagKeys")` member, and `ListTags` reads.
-const TAG_OPERATIONS: &[TagOperation] = &[
+pub(crate) const TAG_OPERATIONS: &[TagOperation] = &[
     TagOperation {
         name: "ListTags",
         method: "GET",
@@ -88,7 +97,7 @@ fn no_body() -> Value {
 }
 
 /// Call one tag operation on `resource`.
-async fn call_tag_operation(
+pub(crate) async fn call_tag_operation(
     router: &smithy_server_runtime::MultiServiceRouter,
     operation: &TagOperation,
     resource: &str,

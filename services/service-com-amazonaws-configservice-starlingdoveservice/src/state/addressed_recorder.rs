@@ -43,6 +43,18 @@ pub const INVALID_RECORDER_ARN_MESSAGE: &str = "The configuration recorder arn p
 /// behaviour on that surface.
 pub const INVALID_RECORDER_ID_MESSAGE: &str = "The configuration recorder id is not valid.";
 
+/// How Config words `ValidationException` for a recorder read asked about MORE THAN ONE
+/// recorder at a time.
+///
+/// Both recorder reads take a list of names and answer about at most one recorder ("When
+/// making a request to this operation, you can only specify one configuration recorder",
+/// `smithy_query(query="doc", shape="DescribeConfigurationRecorders")` and the same
+/// sentence on the status read), so a request carrying several names is refused before any
+/// lookup. FIXED text, carrying no part of the request: neither the member the names
+/// arrived in nor how many there were is echoed, because the correction is the same
+/// however many the caller sent.
+pub const ONE_RECORDER_NAME_ONLY_MESSAGE: &str = "Only one recorder name may be specified.";
+
 /// The longest either identifier segment of a recorder ARN may be: a recorder's NAME is
 /// bounded by the model (`smithy_query(query="shape", shape="ConfigurationRecorder")`
 /// gives `name` -> `RecorderName`, `@length(1, 256)`), and the id Config assigns sits

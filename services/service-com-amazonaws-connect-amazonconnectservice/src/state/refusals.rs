@@ -716,6 +716,78 @@ pub fn prompt_not_found(prompt_id: &str) -> ResourceNotFoundException {
     }
 }
 
+/// Connect's refusal for an association whose two entity members do not describe one entity:
+/// the modelled `InvalidParameterException` (HTTP 400) carrying the fixed sentence `Invalid
+/// entityType provided`.
+///
+/// Entirely fixed text, with no variable part at all: it names neither the `EntityType` the
+/// request carried nor the `EntityArn` it disagreed with, nor the kinds the member admits. The
+/// security-profile associations state it for an `EntityArn` naming a resource of another kind
+/// than the `EntityType` beside it ([`super::entity_arn_is_of_type`]), so both of them word that
+/// cause alike.
+#[must_use]
+pub fn invalid_entity_type() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(INVALID_ENTITY_TYPE_MESSAGE.to_string()),
+    }
+}
+
+/// See [`invalid_entity_type`].
+pub const INVALID_ENTITY_TYPE_MESSAGE: &str = "Invalid entityType provided";
+
+/// Connect's refusal for a `SecurityProfileId` the addressed instance does not hold: `Security
+/// Profile '<SecurityProfileId>' was not found in instance '<InstanceId>'.`
+///
+/// Fixed text (`Security Profile '`, `' was not found in instance '`, `'.`) plus two variable
+/// parts — the `SecurityProfileId` and the `InstanceId` the REQUEST carried, each verbatim as
+/// its path label spelled it. The security-profile plane, like the flow and prompt planes
+/// ([`contact_flow_not_found`], [`prompt_not_found`]), names the resource it could not resolve
+/// rather than stating the service's fixed [`resource_not_found`] sentence, and it names the
+/// instance it looked in as well, so every operation that resolves a security profile — the
+/// read and the delete — words its modelled 404 here and the service has exactly one spelling
+/// of it. The INSTANCE such an operation resolves first is another resource and keeps the
+/// fixed sentence: there the instance is the container rather than the addressed resource.
+pub fn security_profile_not_found(
+    security_profile_id: &str,
+    instance_id: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!(
+            "Security Profile '{security_profile_id}' was not found in instance '{instance_id}'."
+        )),
+    }
+}
+
+/// Connect's refusal for a delete of a security profile entities are still associated with: the
+/// modelled `ResourceInUseException` (HTTP 409) carrying `Security Profile '<SecurityProfileId>'
+/// in instance '<InstanceId>' is in use and cannot be deleted. Associated entity IDs:
+/// [<entityArns>]`.
+///
+/// Fixed text (`Security Profile '`, `' in instance '`, `' is in use and cannot be deleted.
+/// Associated entity IDs: [`, `]`) plus three variable parts — the profile and the instance the
+/// REQUEST addressed, and the ARNs of the entities the STORE still holds the association to,
+/// separated as a list is. The security-profile plane states WHICH entities hold the profile
+/// rather than the fixed sentence the planes whose delete reports only the ARN of the resource
+/// state ([`resource_in_use`]), so the caller knows what to disassociate; the modelled
+/// `ResourceType` enum declares no value for a security profile, so a refusal from this plane
+/// reports no type at all rather than a kind that enum does not admit.
+#[must_use]
+pub fn security_profile_in_use(
+    security_profile_id: &str,
+    instance_id: &str,
+    associated_entity_ids: &[String],
+) -> ResourceInUseException {
+    ResourceInUseException {
+        message: Some(format!(
+            "Security Profile '{security_profile_id}' in instance '{instance_id}' is in use and \
+             cannot be deleted. Associated entity IDs: [{}]",
+            associated_entity_ids.join(", ")
+        )),
+        resource_type: None,
+        resource_id: None,
+    }
+}
+
 /// Connect's refusal for a `FileId` the addressed resource holds no attached file under:
 /// `Attached file not found: <FileId>`.
 ///
@@ -1064,6 +1136,22 @@ pub const LIMIT_EXCEEDED_MESSAGE: &str = "The API has throttled due to throttlin
 pub fn limit_exceeded() -> LimitExceededException {
     LimitExceededException {
         message: Some(LIMIT_EXCEEDED_MESSAGE.to_string()),
+    }
+}
+
+/// The same refusal of the same cause, in the same sentence, for an operation whose model
+/// declares NO `LimitExceededException`: the modelled `InvalidRequestException` (HTTP 400)
+/// carrying [`LIMIT_EXCEEDED_MESSAGE`].
+///
+/// Which shape an operation answers with follows its own error set, as it does for the page-cursor
+/// refusal above ([`invalid_next_token`] / [`invalid_next_token_request`]), so this is reached
+/// only where [`limit_exceeded`]'s shape is not among an operation's modelled errors; the sentence
+/// does not change with the shape, because the cause has not changed.
+#[must_use]
+pub fn limit_exceeded_request() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(LIMIT_EXCEEDED_MESSAGE.to_string()),
+        reason: None,
     }
 }
 

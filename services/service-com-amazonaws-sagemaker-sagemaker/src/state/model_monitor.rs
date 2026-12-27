@@ -98,6 +98,27 @@ pub fn model_monitor_config_not_found(region: &str, identifier: &str) -> Option<
     ))
 }
 
+/// Why a create carried no monitoring criteria at all: SageMaker admits a model monitor
+/// configuration only with its evaluation configuration RESOLVED to one choice.
+///
+/// `EvaluationConfig` is a union documented "Specify exactly one member"
+/// (`smithy_query(query="shape",shape="EvaluationConfig")`), and a create that names no
+/// evaluation configuration at all has specified none — so the configuration has no criteria
+/// to run and is refused before it is admitted. All fixed text: there is nothing of the
+/// request to quote, because what is wrong with it is the ABSENCE of a member.
+pub const MODEL_MONITOR_EVALUATION_CONFIG_REQUIRED: &str =
+    "Exactly one of EvaluationConfig or DataDriftConfig is required";
+
+/// Why a create could not resolve the SageMaker AI endpoint its monitoring source names.
+///
+/// The `Endpoint [<name>] does not exist in the caller's account` sentence, with the subject
+/// in SQUARE BRACKETS like every other refusal of this family
+/// ([`model_monitor_config_not_found`]) and the endpoint name taken from the request's
+/// `MonitoringSource.SageMakerEndpoint.EndpointName`, which is what the caller has to fix.
+pub fn monitoring_source_endpoint_not_found(endpoint_name: &str) -> String {
+    format!("Endpoint [{endpoint_name}] does not exist in the caller's account")
+}
+
 /// Why a pause or a resume could not be applied: the configuration is in a status that admits
 /// neither.
 ///
@@ -300,6 +321,28 @@ impl ComAmazonawsSagemakerSagemakerState {
     /// [`MODEL_MONITOR_CONFIG_QUOTA`].
     pub fn model_monitor_configs_below_quota(&self) -> bool {
         self.model_monitor_configs.len() < MODEL_MONITOR_CONFIG_QUOTA
+    }
+
+    /// Why the monitoring source a create names resolves to nothing this account holds, or
+    /// `None` when it resolves.
+    ///
+    /// `MonitoringSource` names "the source that a model monitor configuration monitors", so a
+    /// configuration can only be admitted for a source that is there to be monitored: a
+    /// SageMaker AI endpoint is THIS service's own resource ([`Self::endpoints`]), so the name
+    /// is resolved against the endpoints the account holds and an unknown one is what the
+    /// request is refused for ([`monitoring_source_endpoint_not_found`]).
+    ///
+    /// A Bedrock model is another service's resource and this emulator holds no Bedrock state
+    /// to resolve it against, so a `BedrockModel` source is taken as named rather than checked
+    /// against a store that could only answer "no" for every id.
+    pub fn unresolved_monitoring_source(&self, source: &MonitoringSource) -> Option<String> {
+        match source {
+            MonitoringSource::SageMakerEndpoint(endpoint) => (!self
+                .endpoints
+                .contains_key(&endpoint.endpoint_name))
+            .then(|| monitoring_source_endpoint_not_found(&endpoint.endpoint_name)),
+            MonitoringSource::BedrockModel(_) => None,
+        }
     }
 
     /// Drop every configuration whose deletion the clock has completed, and answer the ARNs

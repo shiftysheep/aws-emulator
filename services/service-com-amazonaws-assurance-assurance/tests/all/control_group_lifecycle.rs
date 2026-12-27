@@ -203,10 +203,12 @@ struct ControlGroupCase {
 /// The creates the round trip spans, differing along which optional members the request
 /// carries and along the FORM and the SIZE of the identifier that names the group.
 ///
-/// The identifier forms are the ones its modelled pattern admits
-/// (`smithy_query(query="operation",operation="CreateControlGroup")`: `ControlID`
-/// `^[a-zA-Z0-9][a-zA-Z0-9._()-]*$` at length 1..256), including a row at each value's
-/// published maximum length (`ControlTitle` len ..512, `ControlDescription` len ..4096).
+/// The identifier forms are the ones the service admits for a NEW group: inside the modelled
+/// pattern (`smithy_query(query="operation",operation="CreateControlGroup")`: `ControlID`
+/// `^[a-zA-Z0-9][a-zA-Z0-9._()-]*$`) and carrying no lower-case letter, including a row at the
+/// longest identifier a group may be created under ([`state::MAX_CONTROL_GROUP_ID_LENGTH`]) and
+/// at each other value's published maximum length (`ControlTitle` len ..512,
+/// `ControlDescription` len ..4096).
 fn control_group_cases(environment_arn: &str) -> Vec<ControlGroupCase> {
     let input = |control_id: String,
                  title: String,
@@ -230,7 +232,7 @@ fn control_group_cases(environment_arn: &str) -> Vec<ControlGroupCase> {
         ControlGroupCase {
             case: "a parenthesised identifier, fully described and ordered",
             input: input(
-                "A.1(a)".to_string(),
+                "A.1(A)".to_string(),
                 "Access control, first part".to_string(),
                 Some("The controls the payments team is audited against.".to_string()),
                 Some(10),
@@ -239,7 +241,7 @@ fn control_group_cases(environment_arn: &str) -> Vec<ControlGroupCase> {
         ControlGroupCase {
             case: "an identifier starting with a digit and a display order but no description",
             input: input(
-                "9-oncall".to_string(),
+                "9-ONCALL".to_string(),
                 "On-call rota".to_string(),
                 None,
                 Some(-3),
@@ -259,9 +261,9 @@ fn control_group_cases(environment_arn: &str) -> Vec<ControlGroupCase> {
             input: input("A.2".to_string(), String::new(), None, Some(0)),
         },
         ControlGroupCase {
-            case: "every value at its published maximum length",
+            case: "every value at the longest the service accepts",
             input: input(
-                "c".repeat(256),
+                "C".repeat(state::MAX_CONTROL_GROUP_ID_LENGTH),
                 "t".repeat(512),
                 Some("d".repeat(4096)),
                 Some(i32::MAX),
@@ -488,13 +490,13 @@ async fn a_framework_version_holds_a_bounded_number_of_control_groups() {
         create_ok(
             &emulator,
             "filling the control group store",
-            &input(format!("group-{index}")),
+            &input(format!("GROUP-{index}")),
         )
         .await;
     }
 
     let case = "one control group past the bound";
-    let past = format!("group-{}", state::MAX_CONTROL_GROUPS_PER_FRAMEWORK);
+    let past = format!("GROUP-{}", state::MAX_CONTROL_GROUPS_PER_FRAMEWORK);
     let refused = create_control_group(&emulator, &input(past.clone())).await;
     assert_failure(
         case,
@@ -618,8 +620,8 @@ fn the_fixed_text_of_every_control_group_message_is_pinned() {
         ),
         (
             "an identifier the framework version already holds",
-            state::control_group_conflict_message("A.1(a)"),
-            "Control group already exists: A.1(a)".to_string(),
+            state::control_group_conflict_message("A.1(A)"),
+            "Control group already exists: A.1(A)".to_string(),
         ),
         (
             "a framework version holding as many groups as it may",

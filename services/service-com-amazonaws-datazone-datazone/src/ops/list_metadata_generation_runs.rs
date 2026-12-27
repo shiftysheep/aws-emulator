@@ -196,6 +196,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
         let _ = ctx;
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListMetadataGenerationRunsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is
+        // denied before any member of the request is judged, any pagination token is decoded
+        // or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                ListMetadataGenerationRunsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // `status` and `type` target enum SHAPES, whose member sets the request walk does
         // not check, so the members the model declares are checked here rather than taken:
         // a filter no run can satisfy is bad input, and this operation models
@@ -227,33 +255,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     );
                 }
             }
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            ListMetadataGenerationRunsErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the DataZone store is unavailable".to_string(),
-                },
-            )
-        })?;
-        let mut store = state.lock();
-        // The only write a reporting operation makes: materialise what the clock already
-        // owed at this instant.
-        store.settle_clock(now_ms());
-
-        // Authorization comes FIRST, before this handler inspects anything else the
-        // request carries: a DataZone permission is held on a domain, so a caller holds
-        // none on an identifier this store serves no domain for, and the listing is
-        // denied before any pagination token is decoded or any resource looked up.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(
-                ListMetadataGenerationRunsErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: crate::state::not_permitted_message(Self::NAME),
-                    },
-                )
-                .into(),
-            );
         }
 
         // A token this service never issued satisfies `PaginationToken`'s modelled

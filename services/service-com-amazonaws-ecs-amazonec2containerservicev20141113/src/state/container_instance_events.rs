@@ -350,11 +350,11 @@ pub(super) async fn publish_container_instance_state_changes(
     region: &str,
     changes: &[ContainerInstanceStateChange],
 ) {
-    let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = changes
+    let entries: Vec<(Vec<&str>, SystemTime, &::serde_json::Value)> = changes
         .iter()
         .map(|change| {
             (
-                change.container_instance_arn.as_str(),
+                vec![change.container_instance_arn.as_str()],
                 change.at,
                 &change.detail,
             )

@@ -242,12 +242,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The sentences the record surface states an unusable handle in, one place
-                    // for the whole surface
-                    // ([`crate::state::record_entry_failure_message`]): a value this queue never
-                    // issued a handle under, and a handle whose
-                    // record the dead-letter operations address — which this call leaves exactly
-                    // as it was. The entry reports the handle it carried beside the sentence.
+                    // The sentences EVERY batch of this record surface states an unusable handle
+                    // in, one place for all of them
+                    // ([`crate::state::record_entry_failure_message`]): a value the addressed queue
+                    // holds no record under, selected by how that value is written and by the
+                    // record path this operation addresses, and a handle whose record the
+                    // dead-letter operations address — which this call leaves exactly as it was.
+                    // The entry reports the handle it carried beside the sentence.
                     failure => {
                         let message = crate::state::record_entry_failure_message(
                             failure,

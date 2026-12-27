@@ -429,10 +429,7 @@ async fn a_completed_teardown_leaves_nothing_to_address() {
                 );
                 assert_eq!(
                     message(&refused),
-                    match target {
-                        "DescribeCluster" | "DeleteCluster" => sm::cluster_not_found(&identifier),
-                        _ => sm::node_scoped_cluster_not_found(&identifier),
-                    },
+                    sm::cluster_not_found(&identifier),
                     "case {:?} by_arn={by_arn} {target}: refusal message, got {refused}",
                     row.case
                 );

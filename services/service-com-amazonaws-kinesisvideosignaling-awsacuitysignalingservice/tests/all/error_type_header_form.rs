@@ -7,14 +7,14 @@
 //!
 //! > Every failure this endpoint answers names its error in `x-amzn-errortype` as the error's
 //! > BARE name — the value `restJson1` defines for that header, with no namespace
-//! > before it and no locator suffix after it — whichever layer answered and whichever error it
-//! > named, while a success names no error at all.
+//! > before it and no locator suffix after it — whichever layer answered, while a success names
+//! > no error at all.
 //!
 //! The rows differ along what the rule generalises over: the error CLASS (a body outside a
 //! modelled `@length`, a value outside an enumerated type's value set, an ARN the service
 //! cannot parse, a channel nobody created, a member the request omits, a path no operation
-//! names), the LAYER that renders it (the front door ahead of the operations, a handler's own
-//! modelled error, the framework's constraint walk worded by this service, the definition's
+//! names), the LAYER that renders it (the shared validator ahead of the operations, a handler's
+//! own modelled error, the framework's constraint walk worded by this service, the definition's
 //! routing failure), the ROUTE answering it and the shape each of them names.
 //!
 //! Requests go through the same `MultiServiceRouter` `core/router` builds, so routing, the
@@ -54,11 +54,12 @@ const ABSENT_ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ab
 /// (`smithy_query(query="shape", shape="ClientId,Username")`: len 1..256).
 const CLIENT_ID_MAX: usize = 256;
 
-/// The error the layer AHEAD of the service names for a body it would not accept: that
-/// layer's own code, which this model declares no shape for — the refusal is raised before the
-/// code owning the modelled errors runs (`service_common::front_door`). Spelled out here
-/// rather than read off the implementation, so this suite pins the wire form of that name too.
-const BODY_REJECTION_CODE: &str = "BadRequestException";
+/// The error this endpoint names for a body it would not accept, whichever layer noticed the
+/// value: the shape this MODEL declares for an invalid input value
+/// (`smithy_query(query="shape", shape="InvalidArgumentException")`: errorKind client,
+/// httpError 400, bound to both routes). Spelled out here rather than read off the
+/// implementation, so this suite pins the wire identity too.
+const INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
 /// The emulator a row drives: the shared engine, and a router carrying this one service.
 fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
@@ -168,8 +169,8 @@ struct Row {
     route: &'static str,
     body: String,
     status: u16,
-    /// The bare error name a client must resolve from the header — a modelled shape where the
-    /// service's own layers answered, the door's own code where the layer ahead of them did.
+    /// The bare error name a client must resolve from the header — the shape this model
+    /// declares for the class the failure belongs to.
     shape: &'static str,
 }
 
@@ -194,7 +195,7 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             })
             .to_string(),
             status: 400,
-            shape: BODY_REJECTION_CODE,
+            shape: INVALID_ARGUMENT,
         },
         Row {
             // The modelled `Service` enumeration admits `TURN` alone
@@ -208,28 +209,28 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             })
             .to_string(),
             status: 400,
-            shape: BODY_REJECTION_CODE,
+            shape: INVALID_ARGUMENT,
         },
         Row {
             case: "an empty ClientId",
             route: GET_ICE_SERVER_CONFIG,
             body: serde_json::json!({ "ChannelARN": ARN, "ClientId": "" }).to_string(),
             status: 400,
-            shape: BODY_REJECTION_CODE,
+            shape: INVALID_ARGUMENT,
         },
         Row {
             case: "a SenderClientId past its modelled maximum",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, &"s".repeat(CLIENT_ID_MAX + 1), "eA=="),
             status: 400,
-            shape: BODY_REJECTION_CODE,
+            shape: INVALID_ARGUMENT,
         },
         Row {
             case: "an empty MessagePayload",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, "alexa-1", ""),
             status: 400,
-            shape: BODY_REJECTION_CODE,
+            shape: INVALID_ARGUMENT,
         },
         // ---- The service's OWN modelled errors: a value it cannot use, and a channel the
         // registry does not hold, on both routes.
@@ -264,7 +265,7 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             shape: "ResourceNotFoundException",
         },
         // ---- The framework's constraint walk, worded by this service: a required member the
-        // request omits, which the front door leaves to the layers behind it.
+        // request omits, which the shared validator leaves to the layers behind it.
         Row {
             case: "a required member the request omits",
             route: SEND_ALEXA_OFFER_TO_MASTER,

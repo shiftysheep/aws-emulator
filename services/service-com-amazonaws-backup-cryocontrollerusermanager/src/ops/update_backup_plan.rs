@@ -206,7 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // body a create would have stored. This operation's model declares no
         // limit error, so a body past the rule cap is answered as the parameter
         // value AWS cannot accept, carrying the limit it is past.
-        if let Some(refusal) = crate::state::rejected_backup_plan_body(&plan) {
+        if let Some(refusal) =
+            crate::state::rejected_backup_plan_body(&plan, crate::state::tag_key_origin(ctx))
+        {
             return Err(match refusal {
                 crate::state::RejectedBackupPlanBody::Value(refusal) => {
                     UpdateBackupPlanErrorModeled::InvalidParameterValueException(refusal)

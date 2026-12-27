@@ -551,6 +551,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 issued_at: now,
                 expires_at,
                 revoked: false,
+                // Minted from a presented token rather than by a sign-in of its own, so
+                // it names no device a sign-in was made from.
+                device_key: None,
                 rotated_out_at: None,
             },
         );

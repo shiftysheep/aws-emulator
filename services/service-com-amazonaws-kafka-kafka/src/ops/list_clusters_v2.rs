@@ -217,6 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // future non-`Send`.
         let (keys, next_token, page) = {
             let mut state = state.lock();
+            // ONE instant for both passes, so the clusters the page is chosen from
+            // and the clusters it renders are the same set.
+            let now = std::time::SystemTime::now();
 
             // PASS 1 — choose this page's registry keys. The registry does the seek,
             // the region test and both filters, so this listing pages the same order
@@ -230,13 +233,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 resume_after.as_deref(),
                 page_size,
+                now,
             );
 
             // PASS 2 — settle and render exactly the clusters this page reports. The
             // only write is the CREATING -> ACTIVE transition the clock already owed
             // each of them, and the work is bounded by the page size rather than by
             // the size of the registry.
-            let now = std::time::SystemTime::now();
             let mut page: Vec<Cluster> = Vec::with_capacity(keys.len());
             for key in &keys {
                 // Every key came from pass 1 under THIS lock, so each one still

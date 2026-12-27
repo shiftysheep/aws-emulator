@@ -94,7 +94,10 @@ async fn rule_addresses(emulator: &Emulator, case: &str, region: &str, arn: &str
 }
 
 /// The addresses `ListTargets` reports in `region`, in the order served.
-async fn listed_addresses(emulator: &Emulator, case: &str, region: &str) -> Vec<String> {
+///
+/// `pub(crate)` so a sibling suite that has to see whether a target is still registered
+/// asks through this ONE helper rather than building a second copy of it.
+pub(crate) async fn listed_addresses(emulator: &Emulator, case: &str, region: &str) -> Vec<String> {
     let (status, listed) = emulator.post_in(region, "/listTargets", &json!({})).await;
     assert_eq!(
         status, 200,

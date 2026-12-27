@@ -19,13 +19,16 @@
 //! name out of that diagnostic. A name no SDK client of the handler reports attributes the
 //! failure to a service the deployment never called.
 //!
-//! The rows differ along what the rule generalises over: WHICH type of these failed (a cluster,
-//! a member instance, the subnet group one is launched into and the cluster parameter group one
-//! runs under), which call of it was refused, WHY it was refused (an engine version the control
-//! plane publishes no row for, the Availability Zones the declared subnets cover, a cluster
-//! that is not there, a parameter-group family no engine version belongs to) and the HTTP STATUS
-//! it was refused with — 400 for a declaration the control plane will not take, 404 for a
-//! cluster it does not hold — with the `HandlerErrorCode` class each of those falls in.
+//! The rows differ along what the rule generalises over: WHICH type of these failed — every one
+//! of the six this deployment publishes: a cluster, a member instance, the subnet group one is
+//! launched into, the cluster parameter group one runs under, the event subscription that
+//! publishes their events and the global cluster they span Regions as — which call of it was
+//! refused, WHY it was refused (an engine version the control plane publishes no row for, the
+//! Availability Zones the declared subnets cover, a cluster that is not there, a parameter-group
+//! family no engine version belongs to, a delivery topic the account holds none of, a source
+//! cluster to build a global database from that is not there) and the HTTP STATUS it was refused
+//! with — 400 for a declaration the control plane will not take, 404 for a resource it does not
+//! hold — with the `HandlerErrorCode` class each of those falls in.
 //!
 //! `crate::state::provisioner::docdb_resources` is the layer under test, reached through the
 //! deployment that drives it.
@@ -42,7 +45,7 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status
 const DOCDB_SDK_SERVICE: &str = "Rds";
 
 /// The statuses the owning control plane answers the refusals below with: a declaration it will
-/// not take, and a cluster it does not hold.
+/// not take, and a resource the declaration names that is not there.
 const REFUSED_STATUS: u16 = 400;
 const NOT_FOUND_STATUS: u16 = 404;
 
@@ -108,6 +111,24 @@ const UNPUBLISHED_FAMILY_TEMPLATE: &str = r#"{"Resources":{
       "Description":"a refused probe group",
       "Family":"docdb99.9"}}}}"#;
 
+/// An event subscription whose delivery topic is an ARN no topic of the account answers to — the
+/// fifth type, through the event-subscription calls of the same door. The ARN is spelled from the
+/// deployment's own Region and account, so it names a topic of the Region the stack is deployed
+/// in and one the service that owns topics holds nothing under.
+const ABSENT_TOPIC_TEMPLATE: &str = r#"{"Resources":{
+    "Events":{"Type":"AWS::DocDB::EventSubscription","Properties":{
+      "SubscriptionName":"docdb-diag-absent-topic-sub",
+      "SnsTopicArn":{"Fn::Sub":
+        "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:docdb-diag-no-such-topic"}}}}}"#;
+
+/// A global cluster built around a source DB cluster no cluster of the account answers to — the
+/// sixth type, through the global-cluster calls of the same door, and the second type whose
+/// declaration merely NAMES a cluster that is not there.
+const ABSENT_SOURCE_CLUSTER_TEMPLATE: &str = r#"{"Resources":{
+    "Global":{"Type":"AWS::DocDB::GlobalCluster","Properties":{
+      "GlobalClusterIdentifier":"docdb-diag-orphan-global",
+      "SourceDBClusterIdentifier":"docdb-diag-no-such-primary"}}}}"#;
+
 const ROWS: &[Row] = &[
     Row {
         case: "a cluster declaring an engine version the control plane publishes none of",
@@ -146,6 +167,24 @@ const ROWS: &[Row] = &[
         status: REFUSED_STATUS,
         sentence: "is not a valid parameter group family",
         class: Some(INVALID_REQUEST),
+    },
+    Row {
+        case: "an event subscription whose delivery topic the account holds none of",
+        stack: "docdb-diag-absent-topic",
+        template: ABSENT_TOPIC_TEMPLATE,
+        logical_id: "Events",
+        status: NOT_FOUND_STATUS,
+        sentence: "docdb-diag-no-such-topic Not Found.",
+        class: Some(NOT_FOUND),
+    },
+    Row {
+        case: "a global cluster built from a source cluster the control plane does not hold",
+        stack: "docdb-diag-absent-source-cluster",
+        template: ABSENT_SOURCE_CLUSTER_TEMPLATE,
+        logical_id: "Global",
+        status: NOT_FOUND_STATUS,
+        sentence: "docdb-diag-no-such-primary",
+        class: Some(NOT_FOUND),
     },
 ];
 

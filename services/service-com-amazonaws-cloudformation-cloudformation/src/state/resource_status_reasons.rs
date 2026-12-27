@@ -13,16 +13,12 @@
 //! behaviour; the one sentence with a variable part takes it from the resource the event is
 //! about ([`resource_delete_complete`]), never from the request.
 
-/// The reason CloudFormation records on the second in-progress event of a resource — the one
-/// that reports the create request reached the resource's provisioner.
+/// The reason CloudFormation records on the second — and last — in-progress event of a
+/// resource: the one that reports the create request reached the resource's provisioner.
+///
+/// What follows it is the event that ends the transition, with nothing between them: a
+/// provisioning records two in-progress events for a logical resource and no more.
 pub const RESOURCE_CREATION_INITIATED: &str = "Resource creation Initiated";
-
-/// The reason CloudFormation records on the in-progress event that reports a resource
-/// CONFIGURED: the configuration the deployment asked for is with the service that owns the
-/// resource, and what is left is that resource becoming consistent there — which is the event
-/// that carries the detailed status of that stage
-/// ([`super::detailed_status::CONFIGURATION_COMPLETE`]).
-pub const RESOURCE_EVENTUAL_CONSISTENCY_CHECK: &str = "Eventual consistency check initiated";
 
 /// The reason CloudFormation records on the `UPDATE_IN_PROGRESS` event that OPENS the
 /// creation of a resource an update REPLACES.

@@ -172,6 +172,7 @@ mod launchwizard;
 mod lex;
 mod license_manager;
 mod license_manager_linux_subscriptions;
+mod license_manager_user_subscriptions;
 mod logs;
 mod lookoutvision;
 mod m2;
@@ -182,7 +183,16 @@ mod mediapackage;
 mod mediapackagev2;
 mod mediastore;
 mod mediatailor;
+mod medical_imaging;
+mod memorydb;
+mod mgn;
+mod migrationhuborchestrator;
 mod monitoring;
+mod mq;
+mod neptune_graph;
+mod network_firewall;
+mod network_security_manager;
+mod networkinsights;
 mod quicksight;
 mod ram;
 mod rds;
@@ -316,6 +326,7 @@ pub(super) use launchwizard::launchwizard_quotas;
 pub(super) use lex::lex_quotas;
 pub(super) use license_manager::license_manager_quotas;
 pub(super) use license_manager_linux_subscriptions::license_manager_linux_subscriptions_quotas;
+pub(super) use license_manager_user_subscriptions::license_manager_user_subscriptions_quotas;
 pub(super) use logs::logs_quotas;
 pub(super) use lookoutvision::lookoutvision_quotas;
 pub(super) use m2::m2_quotas;
@@ -326,7 +337,16 @@ pub(super) use mediapackage::mediapackage_quotas;
 pub(super) use mediapackagev2::mediapackagev2_quotas;
 pub(super) use mediastore::mediastore_quotas;
 pub(super) use mediatailor::mediatailor_quotas;
+pub(super) use medical_imaging::medical_imaging_quotas;
+pub(super) use memorydb::memorydb_quotas;
+pub(super) use mgn::mgn_quotas;
+pub(super) use migrationhuborchestrator::migrationhuborchestrator_quotas;
 pub(super) use monitoring::monitoring_quotas;
+pub(super) use mq::mq_quotas;
+pub(super) use neptune_graph::neptune_graph_quotas;
+pub(super) use network_firewall::network_firewall_quotas;
+pub(super) use network_security_manager::network_security_manager_quotas;
+pub(super) use networkinsights::networkinsights_quotas;
 pub(super) use quicksight::quicksight_quotas;
 pub(super) use ram::ram_quotas;
 pub(super) use rds::rds_quotas;
@@ -1342,6 +1362,19 @@ fn resource_count_plane(
         .describe(&format!(
             "The maximum number of {counted} in this account in the current Region."
         ))
+}
+
+/// One quota published as a COUNT of a plane CloudWatch publishes no usage series for: the
+/// plane's own phrase is the `QuotaName` and the `Description` is that phrase in the
+/// counted-plane sentence ([`maximum_number_phrase`]) closed with a full stop, over no window
+/// and with no metric at all.
+///
+/// `counted` is the plane as its own sentence words it, which is the name in the lower case a
+/// sentence states it in. It is [`resource_count_plane`] without the measurement block, for the
+/// services whose recorded rows publish a counted plane with neither, so the two classes are
+/// built here rather than once per service module.
+fn counted_plane(quota_name: &str, counted: &str, resources: f64) -> QuotaRow {
+    quota(quota_name, resources).describe(&format!("{}.", maximum_number_phrase(counted)))
 }
 
 /// One per-API REQUEST-RATE quota of a service that publishes its API throttles under

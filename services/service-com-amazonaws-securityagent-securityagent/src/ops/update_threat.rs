@@ -329,6 +329,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_by: projected.updated_by,
             created_at: projected.created_at,
             updated_at: projected.updated_at,
+            // The four members the recorded wire carries beyond the model, read off the same
+            // projection every other threat response is answered through: the stored handle
+            // — which an update never moves — the stored mitigation list, and the agent space
+            // the threat belongs to under both names the service reports it by.
+            numeric_id: projected.numeric_id,
+            mitigation_ids: projected.mitigation_ids,
+            agent_instance_id: projected.agent_instance_id,
+            agent_space_id: projected.agent_space_id,
         })
     }
 }

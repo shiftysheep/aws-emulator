@@ -218,6 +218,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The snapshot this start restarts the application FROM:
+        // `ApplicationRestoreConfiguration`'s `SnapshotName` and `SnapshotArn` are the same
+        // selector expressed under the two snapshot modes, so a restore from a custom snapshot
+        // names exactly one of them (`crate::state::application_restore_refusal`) — the rule
+        // every operation of this service that writes a run configuration shares. Refused with
+        // the modelled `InvalidArgumentException` (HTTP 400) before the application is moved,
+        // so a refused start leaves it in the status it was in.
+        if let Some(message) = input
+            .run_configuration
+            .as_ref()
+            .and_then(|run| run.application_restore_configuration.as_ref())
+            .and_then(crate::state::application_restore_refusal)
+        {
+            return Err(StartApplicationErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Restoring from an ENHANCED snapshot is a capability of an application that takes
         // enhanced snapshots: `ApplicationRestoreConfiguration$SnapshotArn` is the snapshot
         // "to use to restart an application. The application uses this value if

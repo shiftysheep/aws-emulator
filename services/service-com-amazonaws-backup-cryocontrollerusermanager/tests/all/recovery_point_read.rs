@@ -34,9 +34,9 @@
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::recovery_point_deletion::{age_point, listed_points, router_with_engine, start_point};
+use crate::recovery_point_deletion::{age_point, listed_points, start_point};
 use crate::vault_and_backup_job::{
-    call, create_vault, error_code, router, start_job, string_at, ACCOUNT, PAST_SETTLE,
+    call, create_vault, error_code, router, router_with_engine, start_job, string_at, ACCOUNT,
     POLL_DEADLINE, POLL_WAIT, REGION,
 };
 use crate::vault_read_visibility::DENIED_MESSAGE;
@@ -334,8 +334,9 @@ async fn a_stored_recovery_point_reads_back_through_describe() {
             "case {name:?}: a stored point reports its creation instant, got {read:?}"
         );
         assert!(
-            completion > creation,
-            "case {name:?}: the settled point completed after it was created, got {read:?}"
+            completion.is_some_and(|completion| creation.is_some_and(|creation| completion > creation)),
+            "case {name:?}: the backup is taken over a span, so a finished point completed \
+             after it was created, got {read:?}"
         );
         // Nothing in this slice copies a point from another Region or account,
         // and `SourceBackupVaultArn` is `null` exactly then (its model doc).
@@ -372,20 +373,17 @@ async fn an_indexed_recovery_point_reports_its_index_status() {
     );
     let arn = string_at(&started, "RecoveryPointArn");
 
-    std::thread::sleep(PAST_SETTLE);
-    let (status, active) = describe_point(&router, "indexed-rp", &arn, None).await;
+    let active = completed_point(&router, "the indexed point", "indexed-rp", &arn).await;
     assert_eq!(
-        (status, string_at(&active, "IndexStatus").as_str()),
-        (200, "ACTIVE"),
-        "once the backup has settled the index is queryable, got {status} {active:?}"
+        string_at(&active, "IndexStatus").as_str(),
+        "ACTIVE",
+        "once the backup has settled the index is queryable, got {active:?}"
     );
 
     // The control: a backup that asked for no index reports none, so the member
     // follows the request rather than being filled in for every point.
     let unindexed = start_point(&router, "indexed-rp", "arn:aws:s3:::plain-bucket", None).await;
-    std::thread::sleep(PAST_SETTLE);
-    let (status, read) = describe_point(&router, "indexed-rp", &unindexed, None).await;
-    assert_eq!(status, 200, "the second point must read back, got {read:?}");
+    let read = completed_point(&router, "the unindexed point", "indexed-rp", &unindexed).await;
     assert!(
         read.get("IndexStatus").is_none(),
         "a backup that asked for no index reports none, got {read:?}"
@@ -404,13 +402,16 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
     ];
 
     for resource in resources {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let (status, _) = create_vault(&router, "creating-rp", "{}").await;
         assert_eq!(
             status, 200,
             "case {resource:?}: setup CreateBackupVault should succeed"
         );
         let arn = start_point(&router, "creating-rp", &resource, None).await;
+        // A started backup is in flight only for the span it settles after, so the case about
+        // a backup that is still RUNNING holds that one open for as long as it needs.
+        crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &arn);
 
         // Straight after the start the backup is still running: the read finds
         // nothing, and no number of reads brings the point forward.
@@ -455,7 +456,7 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
             "case {resource:?}: the reserved point is still stored, got {listed:?}"
         );
 
-        std::thread::sleep(PAST_SETTLE);
+        crate::vault_and_backup_job::release_held_point_backup(&engine, &arn);
         let (status, settled) = describe_point(&router, "creating-rp", &arn, None).await;
         assert_eq!(
             (status, string_at(&settled, "Status").as_str()),
@@ -523,7 +524,7 @@ async fn storage_class_follows_the_cold_storage_transition() {
             "case {case:?}: setup CreateBackupVault should succeed"
         );
         let arn = start_point(&router, "cold-rp", &resource, lifecycle).await;
-        std::thread::sleep(PAST_SETTLE);
+        completed_point(&router, case, "cold-rp", &arn).await;
         age_point(&engine, &arn, elapsed_days);
 
         let (status, read) = describe_point(&router, "cold-rp", &arn, None).await;
@@ -575,7 +576,9 @@ async fn describe_and_the_vault_listing_project_the_same_point() {
             .await,
         ),
     ];
-    std::thread::sleep(PAST_SETTLE);
+    for (case, arn) in &started {
+        completed_point(&router, case, "agree-rp", arn).await;
+    }
 
     let listed = listed_points(&router, "agree-rp").await;
     assert_eq!(
@@ -623,7 +626,8 @@ async fn a_pair_that_names_no_stored_recovery_point_is_one_refusal() {
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
     let stored = start_point(&router, "holder", &resource, Some(r#"{"DeleteAfterDays":7}"#)).await;
     let gone = start_point(&router, "other", &resource, None).await;
-    std::thread::sleep(PAST_SETTLE);
+    completed_point(&router, "the point the holder keeps", "holder", &stored).await;
+    completed_point(&router, "the point that is deleted", "other", &gone).await;
     let (status, _) = call(
         &router,
         "DELETE",
@@ -735,7 +739,7 @@ async fn a_read_of_a_vault_outside_the_caller_s_visibility_is_denied() {
     assert_eq!(status, 200, "setup: DeleteBackupVault should succeed");
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
     let stored = start_point(&router, "visible", &resource, None).await;
-    std::thread::sleep(PAST_SETTLE);
+    completed_point(&router, "the visible vault's point", "visible", &stored).await;
 
     let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
         (
@@ -807,7 +811,7 @@ async fn reading_a_recovery_point_changes_nothing_a_later_caller_sees() {
         Some(r#"{"MoveToColdStorageAfterDays":30,"DeleteAfterDays":120}"#),
     )
     .await;
-    std::thread::sleep(PAST_SETTLE);
+    completed_point(&router, "the polled point", "polled-rp", &arn).await;
 
     let (status, first) = describe_point(&router, "polled-rp", &arn, None).await;
     assert_eq!(status, 200, "the settled point must read back, got {first:?}");

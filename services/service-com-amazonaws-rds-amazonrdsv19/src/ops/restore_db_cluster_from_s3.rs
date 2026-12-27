@@ -867,10 +867,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(RestoreDBClusterFromS3Error::invalid_parameter_value)?;
         // And the DOMAIN role to the trust ITS integration needs: "the name of the IAM role
         // to use when making API calls to the Directory Service" has to name a role that
-        // integration can assume ([`crate::state::check_domain_iam_role_trust`]).
-        crate::state::check_domain_iam_role_trust(
+        // integration can assume, and has to be named at all where a directory is
+        // ([`crate::state::check_domain_join_role`]).
+        crate::state::check_domain_join_role(
             ctx,
             &region,
+            input.domain.as_deref(),
             input.domain_iam_role_name.as_deref(),
         )
         .await

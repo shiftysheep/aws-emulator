@@ -594,6 +594,9 @@ async fn one_row(row: &Row) {
 
     // Converge on the count the client asked for, asserting the ORDER on every pass: a task
     // this service reports RUNNING is one the group already holds a target for.
+    //
+    // Nothing this loop breaks with was read before the count it breaks on, which is what makes
+    // the assertions after it hold of the instant that count was reached.
     let deadline = Instant::now() + POLL_BUDGET;
     let (tasks, reported) = loop {
         // The COUNT is read first, and the tasks after it, so the pairing below is sound in
@@ -623,6 +626,15 @@ async fn one_row(row: &Row) {
         }
 
         if running == row.desired {
+            // The pair above was read BEFORE the count, so it can predate the very transition
+            // the count reports: a task this service now counts still reads as starting in
+            // that earlier snapshot. What the assertions below are about is the state AT the
+            // reached count, so the pair is read AGAIN here, in the same order — a task does
+            // not leave `RUNNING` on its own and a registration Amazon ECS made for a running
+            // task stays in the group while it runs, so the fresh pair is consistent in the
+            // direction they assert it.
+            let tasks = service_tasks(&router, row, case).await;
+            let reported = registrations(&router, &group, case).await;
             break (tasks, reported);
         }
         assert!(

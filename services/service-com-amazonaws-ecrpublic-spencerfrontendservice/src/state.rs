@@ -377,6 +377,42 @@ pub fn tier_does_not_support_message(capability: &str, requested_type: &str) -> 
     )
 }
 
+/// The member a premium-repository request carries its Amazon Web Services Marketplace
+/// product ids in, as this service spells that member path in a refusal clause: the wire
+/// member `marketplaceProducts` (`smithy_query(query="operation",
+/// operation="CreatePremiumRepository")`).
+pub const MARKETPLACE_PRODUCTS_PARAMETER: &str = "marketplaceProducts";
+
+/// What this service tells a caller whose Marketplace product list names one product more
+/// than once, or `None` when every entry of `products` is distinct.
+///
+/// ONE rule for both operations that carry the list, because it is one member of one list
+/// shape either way: "you can't specify the same product ID more than once"
+/// (`smithy_query(query="doc", shape="CreatePremiumRepositoryRequest",
+/// member="marketplaceProducts")`, and the `PutPremiumRepositoryProducts` member that states
+/// it again). `MarketplaceProductIdList` declares no `@uniqueItems`, so how many entries the
+/// list carries is all the boundary validator settles and a repeated id reaches a handler.
+///
+/// A product id is an opaque identifier whose modelled pattern admits both letter cases
+/// (`MarketplaceProductId`, `^[A-Za-z0-9_-]+$`), so two ids differing only in case are two
+/// products and the comparison is exact.
+///
+/// Stated in the service's `Invalid parameter at '<member>' failed to satisfy constraint:
+/// '<rule>'` template over the member the request carried the list at, so the refusal says
+/// WHICH member was wrong; none of the ids the request listed is quoted back.
+pub fn repeated_marketplace_product(products: &[String]) -> Option<String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    products
+        .iter()
+        .any(|product| !seen.insert(product.as_str()))
+        .then(|| {
+            format!(
+                "Invalid parameter at '{MARKETPLACE_PRODUCTS_PARAMETER}' failed to satisfy \
+                 constraint: 'Member must not contain duplicate product IDs'"
+            )
+        })
+}
+
 /// Whether the account that owns this registry is a verified Amazon Web Services
 /// Marketplace vendor.
 ///
@@ -409,6 +445,18 @@ pub fn registry_premium_status(verified: bool) -> &'static str {
         REGISTRY_PREMIUM_STATUS_DISABLED
     }
 }
+
+/// What a premium-repository CREATE is told about a registry that does not hold the standing
+/// premium repositories rest on
+/// ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::premium_vendor_standing`]).
+///
+/// The requirement is the operation's own, and the model states it in words: "your registry
+/// must be verified and have an approved custom registry alias; otherwise, the request fails
+/// with `ValidationException`" (`CreatePremiumRepository`). So the sentence states exactly
+/// that requirement and carries nothing of the request — what is missing is a fact about the
+/// registry, not a parameter the caller can correct.
+pub const UNVERIFIED_REGISTRY_MESSAGE: &str =
+    "Your registry must be verified and have an approved custom registry alias.";
 
 /// The `RepositoryArtifactType` of a Helm chart, and of a container image
 /// (`REPOSITORY_ARTIFACT_TYPE_VALUES` in `ops/types/shared_types.rs`).
@@ -462,6 +510,18 @@ pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 /// the repository and image quotas as adjustable, so no single value is the contract —
 /// and they are set high enough that no ordinary workflow meets one.
 pub const MAX_REPOSITORIES: usize = 1_000;
+
+/// What `LimitExceededException` states for a create this registry has no room for
+/// ([`MAX_REPOSITORIES`]).
+///
+/// One clause for BOTH creates, because it is one rule and one ceiling: the two tiers are
+/// held in the one registry, so a create of either is told the same thing when it is full.
+pub fn repository_limit_message() -> String {
+    format!(
+        "The operation didn't succeed because it would have exceeded this registry's limit of \
+         {MAX_REPOSITORIES} repositories"
+    )
+}
 
 /// See [`MAX_REPOSITORIES`].
 pub const MAX_IMAGES_PER_REPOSITORY: usize = 1_000;
@@ -763,6 +823,16 @@ pub struct StoredRepository {
     /// has set a state on yet is in the state a premium repository is created in
     /// ([`Self::premium_state`]).
     pub state: Option<String>,
+    /// The Amazon Web Services Marketplace product ids this repository's content is sold
+    /// under, in the order the call that set them listed them, or EMPTY for a repository of
+    /// a tier that carries none.
+    ///
+    /// Only a PREMIUM repository has products: `CreatePremiumRepository` sets the list ("the
+    /// list of Amazon Web Services Marketplace product IDs for the premium repository") and
+    /// `PutPremiumRepositoryProducts` replaces it, and both serve that tier alone, so a free
+    /// repository's record holds none rather than claiming an empty list. The member is a
+    /// LIST rather than a set, so the order a caller wrote is the order a reader reports.
+    pub marketplace_products: Vec<String>,
     pub created_at: SystemTime,
     /// Where this repository sits in the order the registry's repositories were CREATED: the
     /// count of creates this registry had served when `CreateRepository` inserted it, so the
@@ -1218,6 +1288,43 @@ impl StoredRepository {
         }
     }
 
+    /// This repository as the modelled `PremiumRepository` shape, published under the
+    /// registry URI of this registry (`registry_uri`, composed by
+    /// [`ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_uri`]).
+    ///
+    /// The whole shape, which is what every reader of a premium repository that still EXISTS
+    /// reports: the labels the record carries — its ARN in the premium tier's own resource
+    /// type ([`premium_repository_arn`]), the registry it sits in, its name and when it was
+    /// created — with `repositoryUri` composed per answer exactly as
+    /// [`Self::as_repository`] composes a free repository's, plus the three members that
+    /// describe a premium repository itself: the Marketplace products it is sold under
+    /// ([`Self::marketplace_products`]), the association it is in
+    /// ([`Self::associated_repository`]) and the gallery state it is in
+    /// ([`Self::premium_state`]).
+    ///
+    /// `marketplaceProducts` and `associatedRepositories` are reported as ABSENT rather than
+    /// as empty lists when the record holds none: neither member is required or defaulted, so
+    /// an empty list would claim the service had looked and found no product or no
+    /// association, which is a different statement from holding none. `state` is stated for
+    /// every premium repository, because every one of them is in exactly one of the declared
+    /// states at every instant.
+    pub fn as_premium_repository(&self, registry_uri: &str) -> PremiumRepository {
+        PremiumRepository {
+            repository_arn: Some(premium_repository_arn(&self.name)),
+            registry_id: Some(self.registry_id.clone()),
+            repository_name: Some(self.name.clone()),
+            repository_uri: Some(registry_address::repository_uri(registry_uri, &self.name)),
+            created_at: Some(as_timestamp(self.created_at)),
+            marketplace_products: (!self.marketplace_products.is_empty())
+                .then(|| self.marketplace_products.clone()),
+            associated_repositories: self
+                .associated_repository
+                .as_ref()
+                .map(|end| vec![end.as_associated_repository()]),
+            state: Some(self.premium_state().to_string()),
+        }
+    }
+
     /// This repository as the modelled `PremiumRepository` shape a DELETE of it reports.
     ///
     /// "Only the `registryId`, `repositoryName`, `repositoryArn`, `repositoryUri`, and
@@ -1344,6 +1451,22 @@ impl IdentifierProblem {
     }
 }
 
+/// How this registry ADDRESSES one repository: the `repositoryName` a request names and the
+/// registry TIER it names it in ([`selected_repository_type`]).
+///
+/// A public registry holds a free and a premium repository under one name — "you can give a
+/// premium repository the same name as a free repository in the same registry"
+/// (`CreatePremiumRepositoryRequest$repositoryName`) — and the two carry different ARNs for
+/// exactly that reason ([`premium_repository_arn`]), so the name alone does not say which
+/// repository a request asked for.
+pub type RepositoryKey = (String, String);
+
+/// The [`RepositoryKey`] of the repository `repository_name` names in `repository_type`: the
+/// ONE place the key is built, so every reader and writer of the store spells it the same way.
+pub fn repository_key(repository_name: &str, repository_type: &str) -> RepositoryKey {
+    (repository_name.to_string(), repository_type.to_string())
+}
+
 /// Per-service state for com-amazonaws-ecrpublic-spencerfrontendservice. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsEcrpublicSpencerfrontendserviceState {
@@ -1352,11 +1475,30 @@ pub struct ComAmazonawsEcrpublicSpencerfrontendserviceState {
     pub registry_id: String,
     /// The registry's alias, which is the second segment of every `repositoryUri`.
     pub registry_alias: String,
-    /// Repositories keyed by `repositoryName`, so a repository a request names is resolved in
-    /// one probe. A LISTING walks them in creation order instead
+    /// Whether this registry is a verified Amazon Web Services Marketplace vendor with an
+    /// APPROVED CUSTOM registry alias — the standing premium repositories rest on.
+    ///
+    /// "Your registry must be verified and have an approved custom registry alias; otherwise,
+    /// the request fails with `ValidationException`" (`CreatePremiumRepository`), and
+    /// `Registry$premiumStatus` is "whether the registry is enabled for premium repositories",
+    /// so ONE fact decides both what `DescribeRegistries` reports about this registry and
+    /// whether a premium create is served: a reader and the create can never disagree about a
+    /// standing they both read here.
+    ///
+    /// It is a fact of the registry rather than of any call: the standing is conferred OUTSIDE
+    /// this API — no operation of this service grants it, which is why nothing writes this
+    /// field — so an emulated registry starts without it ([`REGISTRY_VERIFIED`]) exactly as an
+    /// ordinary account does.
+    pub premium_vendor_standing: bool,
+    /// Repositories keyed by the pair that ADDRESSES one — its `repositoryName` and the tier
+    /// it was created in ([`RepositoryKey`]) — so a repository a request names and types is
+    /// resolved in one probe, and one registry holds a free and a premium repository of the
+    /// same name at once ("you can give a premium repository the same name as a free
+    /// repository in the same registry", `CreatePremiumRepositoryRequest$repositoryName`). A
+    /// LISTING walks them in creation order instead
     /// ([`Self::repositories_in_creation_order`], over
     /// [`StoredRepository::created_sequence`]).
-    pub repositories: BTreeMap<String, StoredRepository>,
+    pub repositories: BTreeMap<RepositoryKey, StoredRepository>,
     /// How many repositories this registry has had CREATED, which is what numbers each one in
     /// the order a listing walks them ([`StoredRepository::created_sequence`]).
     ///
@@ -1429,6 +1571,7 @@ impl Default for ComAmazonawsEcrpublicSpencerfrontendserviceState {
         Self {
             registry_id: ::engine::EMULATOR_ACCOUNT_ID.to_string(),
             registry_alias: default_registry_alias(::engine::EMULATOR_ACCOUNT_ID),
+            premium_vendor_standing: REGISTRY_VERIFIED,
             repositories: BTreeMap::new(),
             repositories_created: 0,
             registry_display_name: None,
@@ -1560,8 +1703,7 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
                 .as_ref()
                 .filter(|logo| logo.asset_id == asset_id);
         }
-        self.repositories
-            .get(repository_name)?
+        self.repository_by_name(repository_name)?
             .logo
             .as_ref()
             .filter(|logo| logo.asset_id == asset_id)
@@ -1582,9 +1724,9 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     ///
     /// A public registry holds free and premium repositories under the same names — "you
     /// can give a premium repository the same name as a free repository in the same
-    /// registry" — so a repository is addressed by name AND tier, and a request's
-    /// `repositoryType` ([`selected_repository_type`]) is what picks between them. A name
-    /// this registry holds in the other tier answers nothing here, exactly as a name it
+    /// registry" — so a repository is addressed by name AND tier ([`RepositoryKey`]), and a
+    /// request's `repositoryType` ([`selected_repository_type`]) is what picks between them. A
+    /// name this registry holds in the other tier answers nothing here, exactly as a name it
     /// never held: the repository the request asked for does not exist.
     pub fn repository_in(
         &self,
@@ -1592,8 +1734,7 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         repository_type: &str,
     ) -> Option<&StoredRepository> {
         self.repositories
-            .get(repository_name)
-            .filter(|repository| repository.repository_type == repository_type)
+            .get(&repository_key(repository_name, repository_type))
     }
 
     /// [`Self::repository_in`], for a caller that writes to the repository it resolves.
@@ -1603,8 +1744,78 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         repository_type: &str,
     ) -> Option<&mut StoredRepository> {
         self.repositories
-            .get_mut(repository_name)
-            .filter(|repository| repository.repository_type == repository_type)
+            .get_mut(&repository_key(repository_name, repository_type))
+    }
+
+    /// The repository a request that named NO tier addressed: the one this registry holds
+    /// under `repository_name` in the tier a request that selects none resolves to
+    /// ([`DEFAULT_REPOSITORY_TYPE`], which is what every tier-selecting member defaults to),
+    /// and otherwise the one it holds under that name in the premium tier.
+    ///
+    /// An operation whose input carries no `repositoryType` serves the FREE tier — the premium
+    /// tier has its own operation for each of them (the catalog legs, the policy legs, the
+    /// describe and the delete) — so the free repository of that name is the one such a request
+    /// asked for whenever this registry holds one. The premium fallback is what keeps a name
+    /// this registry holds in that tier ALONE resolving for the planes that carry no tier at
+    /// all: the gallery's own registry API addresses a repository by its path
+    /// ([`gallery_pull`]), and a repository policy is evaluated for whichever repository a
+    /// name reaches ([`authorization`]).
+    pub fn repository_by_name(&self, repository_name: &str) -> Option<&StoredRepository> {
+        self.repository_in(repository_name, DEFAULT_REPOSITORY_TYPE)
+            .or_else(|| self.repository_in(repository_name, PREMIUM_REPOSITORY_TYPE))
+    }
+
+    /// [`Self::repository_by_name`], for a caller that writes to the repository it resolves.
+    pub fn repository_by_name_mut(
+        &mut self,
+        repository_name: &str,
+    ) -> Option<&mut StoredRepository> {
+        // Which tier answers is decided before the mutable borrow is taken, so the two
+        // resolutions cannot disagree and only one borrow is held.
+        let tier = self.tier_holding(repository_name)?;
+        self.repository_in_mut(repository_name, &tier)
+    }
+
+    /// The tier [`Self::repository_by_name`] resolves `repository_name` in, or `None` when
+    /// this registry holds no repository of that name in either tier.
+    pub fn tier_holding(&self, repository_name: &str) -> Option<String> {
+        self.repository_by_name(repository_name)
+            .map(|repository| repository.repository_type.clone())
+    }
+
+    /// Whether this registry holds a repository under `repository_name` in EITHER tier.
+    pub fn holds_repository_name(&self, repository_name: &str) -> bool {
+        self.repository_by_name(repository_name).is_some()
+    }
+
+    /// Whether this registry holds a repository under `repository_name` in `repository_type`.
+    pub fn holds_repository_in(&self, repository_name: &str, repository_type: &str) -> bool {
+        self.repository_in(repository_name, repository_type)
+            .is_some()
+    }
+
+    /// Put `repository` into this registry, under the pair that addresses it
+    /// ([`RepositoryKey`]): its own name and the tier the create that built it conferred.
+    pub fn insert_repository(&mut self, repository: StoredRepository) {
+        self.repositories.insert(
+            repository_key(&repository.name, &repository.repository_type),
+            repository,
+        );
+    }
+
+    /// What `RepositoryAlreadyExistsException` states for a name this registry already holds:
+    /// the name the create asked for and the registry it is already held in, which is the
+    /// pair the modelled description names ("the specified repository already exists in the
+    /// specified registry").
+    ///
+    /// One clause for BOTH creates, because it is one rule: a name this registry holds is
+    /// taken, and a create of either tier is told so the same way.
+    pub fn repository_already_exists_message(&self, repository_name: &str) -> String {
+        format!(
+            "The repository with name '{repository_name}' already exists in the registry with \
+             id '{}'",
+            self.registry_id
+        )
     }
 
     /// What `RepositoryNotEmptyException` states for a repository a caller asked to delete
@@ -1628,17 +1839,6 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// Take the repository `repository_name` names in the tier `repository_type` out of this
     /// registry, answering the record that was removed, or `None` when this registry holds no
     /// such repository in that tier ([`Self::repository_in`]).
-    pub fn remove_repository_in(
-        &mut self,
-        repository_name: &str,
-        repository_type: &str,
-    ) -> Option<StoredRepository> {
-        self.repository_in(repository_name, repository_type)?;
-        self.remove_repository(repository_name)
-    }
-
-    /// Take the repository `repository_name` names out of this registry, answering the record
-    /// that was removed, or `None` when this registry holds no repository of that name.
     ///
     /// The association the repository was in goes with it: "a repository can have only one
     /// associated repository" and the association is a fact about the PAIR, so both records
@@ -1647,16 +1847,33 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// what keeps a later reader of that partner from being told about an association with a
     /// repository this registry no longer holds — the same pairing
     /// `DisassociateRepositories` keeps in step when it breaks an association on purpose.
-    pub fn remove_repository(&mut self, repository_name: &str) -> Option<StoredRepository> {
-        let removed = self.repositories.remove(repository_name)?;
+    pub fn remove_repository_in(
+        &mut self,
+        repository_name: &str,
+        repository_type: &str,
+    ) -> Option<StoredRepository> {
+        let removed = self
+            .repositories
+            .remove(&repository_key(repository_name, repository_type))?;
         if let Some(end) = &removed.associated_repository {
-            if let Some(partner) = self.repositories.get_mut(&end.name) {
+            if let Some(partner) = self
+                .repositories
+                .get_mut(&repository_key(&end.name, &end.repository_type))
+            {
                 if partner.associated_with(repository_name, &removed.repository_type) {
                     partner.associated_repository = None;
                 }
             }
         }
         Some(removed)
+    }
+
+    /// Take the repository `repository_name` names out of this registry, in the tier a request
+    /// that named none addressed ([`Self::repository_by_name`]), answering the record that was
+    /// removed or `None` when this registry holds no repository of that name.
+    pub fn remove_repository(&mut self, repository_name: &str) -> Option<StoredRepository> {
+        let tier = self.tier_holding(repository_name)?;
+        self.remove_repository_in(repository_name, &tier)
     }
 
     /// What `RepositoryNotFoundException` states for a name this registry does not hold:
@@ -1720,8 +1937,7 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         resource_arn: &str,
     ) -> Result<&StoredRepository, ResourceArnProblem> {
         let name = self.repository_name_by_arn(resource_arn)?;
-        self.repositories
-            .get(&name)
+        self.repository_by_name(&name)
             .ok_or_else(|| self.arn_not_found(&name))
     }
 
@@ -1733,7 +1949,7 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     ) -> Result<&mut StoredRepository, ResourceArnProblem> {
         let name = self.repository_name_by_arn(resource_arn)?;
         let absent = self.arn_not_found(&name);
-        self.repositories.get_mut(&name).ok_or(absent)
+        self.repository_by_name_mut(&name).ok_or(absent)
     }
 
     /// The NAME of the repository a `resourceArn` names: the one resolution both
@@ -1751,7 +1967,7 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         if arn.partition != minted.partition || arn.registry_id != minted.registry_id {
             return Err(self.arn_not_found(&arn.name));
         }
-        if !self.repositories.contains_key(&arn.name) {
+        if !self.holds_repository_name(&arn.name) {
             return Err(self.arn_not_found(&arn.name));
         }
         Ok(arn.name)

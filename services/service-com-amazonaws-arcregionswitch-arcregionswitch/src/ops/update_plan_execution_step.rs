@@ -8,11 +8,16 @@
 //! `skip` takes the step out of the execution's way — it reports `skipped` without having
 //! been performed and the clock reaches the next step — which is how an operator gets a
 //! switch past the step a failure paused it on; `switchToUngraceful` re-points that one
-//! step at ungraceful mode. A step the clock has NOT reached is nothing to skip yet, and
-//! one that has already ended is past updating — and so is every step of an execution that
-//! has ended. Each of those is the current state of the addressed resource disallowing the
-//! operation, which is what the service's own `IllegalStateException` (HTTP 400) says, so
-//! all three answer that one shape. The whole transition lives in
+//! step at ungraceful mode.
+//!
+//! Two kinds of refusal come out of that, and they carry different shapes. A step that has
+//! already ended is past updating — and so is every step of an execution that has ended:
+//! the addressed resource's own lifecycle has moved past the update, which is what the
+//! service's own `IllegalStateException` (HTTP 400) says, so both answer that shape. A
+//! `skip` of a step the clock has NOT reached is a different thing: there is nothing to
+//! take out of the way yet, so the caller asked for an action that is not valid for the
+//! step it named — a request-level refusal, answered `ValidationException` (HTTP 400).
+//! The whole transition lives in
 //! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::apply_step_update`],
 //! so this handler and the clock's own progression cannot disagree about it.
 //!
@@ -77,9 +82,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 // `IllegalStateException` and `InternalServerException` — shapes the SERVICE models, which
-// this operation does not list — are widened in through `extra_errors`, so a step whose
-// own state disallows the update, and an unreachable shared store, each have a modelled
-// failure to answer with.
+// this operation does not list — are widened in through `extra_errors`, so an execution or
+// a step that has ENDED, and an unreachable shared store, each have a modelled failure to
+// answer with.
 #[smithy_macros::operation_error(
     "com.amazonaws.arcregionswitch#UpdatePlanExecutionStep",
     extra_errors = ["IllegalStateException", "InternalServerException"]
@@ -218,15 +223,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             ),
-            // A step the clock has not reached is the step's OWN state disallowing the
-            // update — there is nothing to take out of the way until the execution stands
-            // on it — so it is refused through the same modelled shape as the two state
-            // refusals beside it, carrying the service's own sentence for it.
+            // A step the clock has not reached is not a target this action can be asked
+            // of at all: there is nothing to take out of the way until the execution
+            // stands on it, so the caller named a step the request is not valid for. That
+            // is a refusal of the REQUEST, not the addressed resource's lifecycle having
+            // moved past the update, so it carries the validation shape rather than the
+            // `IllegalStateException` the two ENDED cases beside it answer — a client
+            // keyed on the state shape would otherwise retry a call that can never
+            // succeed as written.
             crate::state::StepUpdateOutcome::StepNotStarted => Err(
-                UpdatePlanExecutionStepErrorModeled::IllegalStateException(IllegalStateException {
-                    message: STEP_NOT_STARTED_REFUSAL.to_string(),
-                })
-                .into(),
+                crate::scaffolded::Scaffolded::validation(STEP_NOT_STARTED_REFUSAL),
             ),
             crate::state::StepUpdateOutcome::StepEnded { status } => Err(
                 UpdatePlanExecutionStepErrorModeled::IllegalStateException(IllegalStateException {

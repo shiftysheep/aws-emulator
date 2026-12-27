@@ -3,10 +3,12 @@
 //! The FORM of the default domain a portal publishes, on every operation that reports a
 //! portal.
 //!
-//! (What is asserted HERE is that every reader reports the one value the create settled, and
-//! that this service answers for it; the FORM that value takes — the address this emulator
-//! answers the portal's site at — is `portal_read_and_update_publish_a_domain_name`'s subject,
-//! and that a consumer reaches the site by dialling it is
+//! (What is asserted HERE is that every reader reports the one value the create settled, that
+//! the value is a NAME rather than an authority, and that this service answers for it — both by
+//! recording it engine-wide as an address this emulator answers at and by serving the portal's
+//! site to a request that states it; what that
+//! name is composed of is `portal_read_and_update_publish_a_domain_name`'s subject, and that a
+//! consumer reaches the site through it is
 //! `portal_default_domain_is_dialable`'s.)
 //!
 //! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
@@ -17,17 +19,19 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
-//! > host a consumer of the portal addresses its site by, so this emulator fills it with the
-//! > ADDRESS it answers that portal's site at — the `host:port` of the listener it opened for
-//! > the portal. It carries no
-//! > scheme and no path, because a client writes it in a `Host` header and dials it.
+//! > domain a consumer of the portal addresses its site by, so this emulator fills it with the
+//! > NAME it generated for that portal — a portless, multi-label DNS name carrying the portal's
+//! > own id, and never the `<address>:<port>` of the listener it opened for the portal. It
+//! > carries no
+//! > scheme, no path and no port, because a client resolves it, writes it in a `Host` header
+//! > and points a `CNAME` or an alias at it.
 //! > The value is settled ONCE, by the create, so every
 //! > operation that reports the portal reports that one value and no later caller's endpoint
 //! > moves it; and this service ANSWERS for it, so a request addressed there is refused while
 //! > the portal has nothing live and is served the portal's page once a publish has settled.
 //! > The URL-typed members that send a client to the site (`Preview$PreviewUrl`, asserted by
-//! > `announced_addresses_are_dialable` and `portal_published_address`) carry that same address
-//! > with the scheme and path a URL needs.
+//! > `announced_addresses_are_dialable` and `portal_published_address`) carry the ADDRESS that
+//! > name stands for, with the scheme, port and path a URL needs.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and without
@@ -38,12 +42,12 @@
 //! domain, and one that brings a domain of the account's own) — the patches being the paths
 //! that rebuild the member.
 //!
-//! Nothing here depends on what the HOST grants this process at that instant. The settled value
-//! is read back from the service's OWN store — the socket the core holds for that portal — so
-//! the suite asserts neither the port number the operating system happened to assign (a port a
-//! client may equally have chosen for the endpoint it reached this emulator at) nor that another
-//! socket could be opened at all: a portal this emulator could open no socket for settles the
-//! generated name instead, which the second test drives deliberately, on a runtime that can bind
+//! Nothing here depends on what the HOST grants this process at that instant. The socket the
+//! core holds for the portal is read back from the service's OWN store only to state that the
+//! published value is NOT that authority — so the suite asserts neither the port number the
+//! operating system happened to assign nor that a socket could be opened at all: a portal this
+//! emulator could open no socket for publishes the same generated name, which the second test
+//! drives deliberately, on a runtime that can bind
 //! nothing. Nothing is timed, and nothing reads the clock.
 
 use std::sync::Arc;
@@ -51,13 +55,18 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call_at_host, emulator, emulator_with_engine};
+use crate::api_lifecycle::{as_str, call_at_host, emulator_with_engine};
 use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
 use crate::portal_lifecycle::{
     assert_announced_default_domain, assert_generated_domain_name, portal_content,
 };
+
+/// The service recorded as answering at an address this emulator published: this service's own
+/// signing name, the key this emulator's front door routes a request to such an address by —
+/// the crate's own constant, so the expectation reads the spelling the handlers record.
+const SERVED_BY: &str = service_com_amazonaws_apigatewayv2_apigatewayv2::state::ARN_SERVICE;
 
 /// One row: where the calls are addressed, the Region they are signed for, and the domain
 /// configuration the portal is created with.
@@ -137,10 +146,10 @@ fn published_name(case: &str, source: &str, body: &Value) -> String {
 /// the SHARED ENGINE's own store — where the handle that keeps that socket open is held — and
 /// `None` for a portal this emulator could open NO socket for.
 ///
-/// It is what the settled value has to BE: the member names the address this emulator ANSWERS
-/// the portal's site at, so the value every reader reports and the socket the service holds for
-/// that portal are ONE address (`crate::portal_consumer_dials_the_announced_domain_alone` reads
-/// it the same way, for a case that dials it).
+/// It is the ADDRESS the settled value STANDS FOR, read here so the suite can state that the
+/// member carries the NAME and never that address: a name carries no port, so the port the
+/// site is really reached at stays on the socket and on the URL-typed members built over it
+/// (`crate::portal_published_address` reads it the same way, for a case that dials it).
 fn served_portal_authority(
     engine: &Arc<engine::InMemoryEngine>,
     portal_id: &str,
@@ -151,36 +160,30 @@ fn served_portal_authority(
     store.portal_transport.authority(portal_id)
 }
 
-/// Assert `published` is the address this emulator SERVES the portal `portal_id` at, WHOLE:
-/// the authority of the socket the core opened for that portal, and — for a portal this
-/// emulator could open no socket for, where there is no address of that portal's own — the name
-/// generated for it.
+/// Assert `published` is the NAME this service generated for the portal `portal_id`, WHOLE, and
+/// never an authority — neither the address this emulator serves that portal's site at nor the
+/// endpoint the call reached.
 ///
-/// This is the precise defect the suite exists for, stated as an equality against the service's
-/// own state rather than as an inequality against the authority the CALL reached: the value is
-/// the portal's OWN address, so one endpoint serving two portals publishes two addresses, and
-/// the control-plane endpoint a client is configured with is no portal's site. Asserted as an
-/// equality because an inequality against the endpoint the call reached would also hold for a
-/// value built from it, and would fail for a socket the operating system happened to assign the
-/// port that client had chosen.
-fn assert_published_is_the_served_address(
+/// This is the precise defect the suite exists for, stated as an equality against the name's own
+/// form and as an inequality against the service's own state: the value names the portal's own
+/// endpoint, so one endpoint serving two portals publishes two names, the control-plane endpoint
+/// a client is configured with is no portal's domain, and the `host:port` the socket landed on
+/// is the address that name stands for rather than the value of the member.
+fn assert_published_is_the_generated_name(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
     portal_id: &str,
     region: &str,
     published: &str,
 ) {
-    match served_portal_authority(engine, portal_id) {
-        Some(authority) => {
-            assert_announced_default_domain(case, published, portal_id);
-            assert_eq!(
-                published, authority,
-                "case {case:?}: expected the address this emulator serves portal {portal_id} \
-                 at, got {published:?}"
-            );
-        }
-        // No socket of this portal's own: the one host that names THAT portal, whole.
-        None => assert_generated_domain_name(case, published, portal_id, region),
+    assert_announced_default_domain(case, published, portal_id);
+    assert_generated_domain_name(case, published, portal_id, region);
+    if let Some(authority) = served_portal_authority(engine, portal_id) {
+        assert_ne!(
+            published, authority,
+            "case {case:?}: expected the NAME generated for portal {portal_id} rather than the \
+             address this emulator serves its site at, got {published:?}"
+        );
     }
 }
 
@@ -273,11 +276,10 @@ async fn every_reader_reports_the_settled_address(
     {
         let (portal_id, created) = portal_of_row(emulator, row).await;
         let published = published_name(case, "CreatePortal", &created);
-        // The precise defect this suite pins: the value is the portal's OWN address, never
-        // the authority the CALL happened to reach this emulator at — two portals created
-        // through one endpoint publish two addresses, and the control-plane endpoint is not a
-        // portal's site.
-        assert_published_is_the_served_address(
+        // The precise defect this suite pins: the value is the NAME generated for the portal,
+        // never an authority — not the one the CALL happened to reach this emulator at, and not
+        // the `host:port` of the socket the site is served on.
+        assert_published_is_the_generated_name(
             &format!("{case}: CreatePortal"),
             engine,
             &portal_id,
@@ -288,7 +290,7 @@ async fn every_reader_reports_the_settled_address(
         let other_published = published_name(case, "CreatePortal", &other_created);
         assert_ne!(
             published, other_published,
-            "case {case:?}: expected each portal published at its own address, got \
+            "case {case:?}: expected each portal its own published name, got \
              {published:?} for {portal_id} and {other_id}"
         );
 
@@ -332,9 +334,9 @@ async fn every_reader_reports_the_settled_address(
             let patched_name = published_name(case, "UpdatePortal", &patched);
             assert_eq!(
                 patched_name, published,
-                "case {case:?}: {what} must carry the published address over, got {patched}"
+                "case {case:?}: {what} must carry the published name over, got {patched}"
             );
-            assert_published_is_the_served_address(
+            assert_published_is_the_generated_name(
                 &format!("{case}: UpdatePortal with {what}"),
                 engine,
                 &portal_id,
@@ -392,18 +394,33 @@ async fn every_reader_reports_the_settled_address(
     }
 }
 
-/// RULE's other half: the value the portal publishes is one THIS service answers for — a
+/// RULE's other half: the value the portal publishes is one THIS service answers for — it is
+/// recorded engine-wide as an address this emulator answers at, which is where a resolver of
+/// this emulator reads what an alias or a `CNAME` pointed at the name resolves to, and a
 /// client that addresses it is refused while the portal has nothing live and is served the
 /// portal's page once a publish has settled.
 #[tokio::test]
-async fn the_published_address_is_one_this_service_answers_for() {
+async fn the_published_name_is_recorded_and_answered_for_by_this_service() {
     for row in rows() {
         let case = row.case;
-        let emulator = emulator();
+        let (emulator, engine) = emulator_with_engine();
         let (portal_id, created) = portal_of_row(&emulator, &row).await;
         let published = published_name(case, "CreatePortal", &created);
 
-        // Nothing is published yet: the address is claimed by this service and answers the
+        // The published NAME is recorded as an address this emulator answers at, which is what
+        // routes a client in this process — or a record a caller pointed at it — to this
+        // service rather than nowhere.
+        let answering = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
+            .expect("the engine vends the register of announced addresses")
+            .answering_service(&published);
+        assert_eq!(
+            answering.as_deref(),
+            Some(SERVED_BY),
+            "case {case:?}: expected {published:?} to be recorded as an address this emulator \
+             answers at, got {answering:?}"
+        );
+
+        // Nothing is published yet: the name is claimed by this service and answers the
         // refusal a site with nothing live earns, rather than a routing failure.
         let page = fetch(&emulator, &published, "/").await;
         refused(

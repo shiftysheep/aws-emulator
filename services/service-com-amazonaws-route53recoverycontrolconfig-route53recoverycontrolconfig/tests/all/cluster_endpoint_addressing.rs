@@ -20,6 +20,11 @@
 //! operation that projects a `Cluster` answers the same one whichever Region the read
 //! itself is addressed to.
 //!
+//! The third suite crosses that order with idempotency: because the Region the create was
+//! addressed to decides the cluster, it is part of the request a `ClientToken` stands for,
+//! so the same token replayed from another Region is a token reused for a DIFFERENT
+//! request and is refused rather than answered with the first cluster.
+//!
 //! The table spans what the rule generalises over: the bases an emulator reports (the
 //! unserved default, a loopback address with a port, a DNS name with a port, an IPv6
 //! literal), every `NetworkType` the model declares plus the request that names none, and
@@ -30,7 +35,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::cluster_endpoint_path;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, call_in_region, create_cluster, enc, router_at, REGION};
+use super::common::{call, call_in_region, create_cluster, enc, error_code, router_at, REGION};
 use super::recovery_control_lifecycle::published_endpoint_regions;
 
 /// One base URL an emulator can be reachable at, as
@@ -373,5 +378,116 @@ async fn a_cluster_publishes_its_own_regions_endpoint_first() {
                  got {regions:?}"
             );
         }
+    }
+}
+
+/// How one `ClientToken` is replayed across Regions, row by row: the Region the first
+/// create is addressed to, the Region the replay carrying the SAME token and the SAME body
+/// is addressed to, and whether the two are ONE request.
+///
+/// The rows span what the rule generalises over: one Region replayed from itself (a true
+/// retry), the same Region in another letter case (one Region, two spellings — the cluster
+/// matches a Region label case-insensitively, so this is still one request), two supported
+/// Regions in both directions, two supported Regions neither of which is the harness
+/// default, and a Region outside the supported five (`eu-central-1`, which leads with no
+/// entry of its own) against one inside it.
+const TOKEN_REGION_CASES: &[(&str, &str, bool)] = &[
+    ("us-west-2", "us-west-2", true),
+    ("eu-west-1", "eu-west-1", true),
+    ("eu-west-1", "EU-West-1", true),
+    ("eu-central-1", "eu-central-1", true),
+    ("eu-west-1", "us-west-2", false),
+    ("us-west-2", "eu-west-1", false),
+    ("ap-northeast-1", "ap-southeast-2", false),
+    ("eu-central-1", "eu-west-1", false),
+    ("us-east-1", "eu-central-1", false),
+];
+
+/// A `CreateCluster` `ClientToken` stands for the request INCLUDING the Region the call was
+/// addressed to, because that Region is a parameter of the cluster the create mints: the
+/// cluster leads its published endpoints with its own Region's entry. So a token replayed
+/// from the Region it was spent in is a retry answered with the first cluster, while the
+/// same token replayed from ANOTHER Region names a different cluster and is refused as a
+/// token reused for a different request — `409 ConflictException` — rather than served with
+/// a cluster whose own Region is not the one the second caller addressed.
+#[tokio::test]
+async fn a_client_token_covers_the_region_the_create_was_addressed_to() {
+    // One base is enough: this suite is about WHICH cluster a replayed token answers, not
+    // about where its entries point.
+    let base = smithy_server_runtime::UNSERVED_URL_BASE;
+
+    for (first_region, replay_region, same_request) in TOKEN_REGION_CASES {
+        let router = router_at(base);
+        let case = format!("created in {first_region}, replayed from {replay_region}");
+        // The two calls differ in NOTHING but the Region they are addressed to.
+        let body = json!({ "ClusterName": "idem-region", "ClientToken": "tok-region" });
+
+        let (status, created_body) = call_in_region(
+            &router,
+            first_region,
+            "POST",
+            "/cluster",
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateCluster 200, got {status} {created_body:?}"
+        );
+        let created = created_body["Cluster"].clone();
+        check(&created, base, first_region, &case, "CreateCluster");
+        let first_arn = cluster_arn(&created);
+
+        let (status, answer) = call_in_region(
+            &router,
+            replay_region,
+            "POST",
+            "/cluster",
+            Some(body.clone()),
+        )
+        .await;
+        if *same_request {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the retry served 200, got {status} {answer:?}"
+            );
+            let replayed = answer["Cluster"].clone();
+            assert_eq!(
+                cluster_arn(&replayed),
+                first_arn,
+                "case {case:?}: expected the first cluster back, got {replayed:?}"
+            );
+            // And it is still the cluster created in the first Region: a retry answers the
+            // stored record, endpoints and all.
+            check(
+                &replayed,
+                base,
+                first_region,
+                &case,
+                "the replayed CreateCluster",
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&answer).as_str()),
+                (409, "ConflictException"),
+                "case {case:?}: expected the replay refused 409 ConflictException, got \
+                 {status} {answer:?}"
+            );
+        }
+
+        // Either way exactly one cluster was stored: a retry mints no second cluster, and a
+        // refused replay stores nothing at all.
+        let listed = list(&router, &case).await;
+        assert_eq!(
+            listed.len(),
+            1,
+            "case {case:?}: expected the one created cluster stored, got {listed:?}"
+        );
+        assert_eq!(
+            cluster_arn(&listed[0]),
+            first_arn,
+            "case {case:?}: expected the stored cluster to be the first one, got {:?}",
+            listed[0]
+        );
     }
 }

@@ -3,9 +3,11 @@
 //! @op DeleteAppliance
 //!
 //! Marks the STORED appliance as being deleted and answers the status the record now
-//! carries. Deleting an appliance waits for the appliance to confirm it, so the record
-//! enters `DELETING` and the clock owes it `DELETED` a span later; `Force` skips that wait,
-//! and is admitted only in the two management statuses the model says it may be used from.
+//! carries. Deleting an appliance waits for the appliance to confirm it, so an appliance
+//! that holds a node to confirm it enters `DELETING` and the clock owes it `DELETED` a span
+//! later, while one that holds none has nothing to wait for and is `DELETED` as of the call.
+//! `Force` skips the wait outright, and is admitted only in the two management statuses the
+//! model says it may be used from.
 //!
 //! ## Shape of an operation
 //!
@@ -199,7 +201,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             appliance.delete_without_waiting(now_at);
         } else {
-            appliance.begin_deletion(now, now_at);
+            // A plain delete waits for the appliance to confirm it — the wait `Force` is the
+            // way around — and it is the appliance's deployed NODES that confirm. An
+            // appliance holding none has nothing to wait for, so its deletion is complete as
+            // of this call rather than owed a span later: the status this answer carries is
+            // the terminal one.
+            appliance.request_deletion(now, now_at);
         }
 
         // Answered out of the mutated record, so this answer and a following `GetAppliance`

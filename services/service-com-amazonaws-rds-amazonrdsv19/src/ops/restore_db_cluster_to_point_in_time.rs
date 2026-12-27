@@ -483,6 +483,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_monitoring_interval(seconds)
                 .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
         }
+        // And `MonitoringRoleArn` names the role those documents are PUBLISHED under, so it
+        // has to be one the Enhanced Monitoring principal can take on
+        // ([`crate::state::check_monitoring_role_trust`]): a role whose stored trust policy
+        // withholds that principal is one the collection could never publish as, so the
+        // restore is refused here rather than stored as a cluster whose Enhanced Monitoring
+        // can never produce a document.
+        crate::state::check_monitoring_role_trust(
+            ctx,
+            &region,
+            input.monitoring_interval,
+            input.monitoring_role_arn.as_deref(),
+        )
+        .await
+        .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
         if let Some(window) = input.backtrack_window {
             // "If specified, this value must be set to a number from 0 to 259,200 (72
             // hours)"; whether the restored cluster's engine can backtrack at all is settled
@@ -974,10 +988,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
         // And the DOMAIN role to the trust ITS integration needs: "the name of the IAM role
         // to use when making API calls to the Directory Service" has to name a role that
-        // integration can assume ([`crate::state::check_domain_iam_role_trust`]).
-        crate::state::check_domain_iam_role_trust(
+        // integration can assume, and has to be named at all where a directory is
+        // ([`crate::state::check_domain_join_role`]).
+        crate::state::check_domain_join_role(
             ctx,
             &region,
+            input.domain.as_deref(),
             input.domain_iam_role_name.as_deref(),
         )
         .await

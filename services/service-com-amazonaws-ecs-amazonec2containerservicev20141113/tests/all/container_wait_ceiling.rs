@@ -41,7 +41,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 ///
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
-const CAP_WORK_SPANS: u32 = 20;
+const CAP_WORK_SPANS: u32 = 9;
 const FLOOR_WORK_SPANS: u32 = 1;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
@@ -53,7 +53,7 @@ struct Row {
     spends_millis: u64,
 }
 
-/// The table. The expectations are computed from the documented reading — a quarter of the
+/// The table. The expectations are computed from the documented reading — two fifths of the
 /// seconds named, held between the window a watching client samples a hold over and the cap, and
 /// never above the wait itself — not read back off the implementation.
 const ROWS: &[Row] = &[
@@ -77,9 +77,9 @@ const ROWS: &[Row] = &[
         spends_millis: 3_000,
     },
     Row {
-        // Just above the floor: the request's own seconds are no longer spent in full, and a
-        // quarter of them is still inside the window a watching client samples the hold over, so
-        // the floor is what decides.
+        // Just above the floor: the request's own seconds are no longer spent in full, and the
+        // share of them is still inside the window a watching client samples the hold over, so the
+        // floor is what decides.
         case: "a wait a second over the floor",
         stated_millis: 4_000,
         spends_millis: 3_000,
@@ -90,69 +90,86 @@ const ROWS: &[Row] = &[
         spends_millis: 3_000,
     },
     Row {
-        // Four times the floor, where the ordered reading meets it again.
+        // Past twice and a half the floor, where the ordered reading meets it again.
         case: "a wait of exactly four times the floor",
         stated_millis: 12_000,
-        spends_millis: 3_000,
+        spends_millis: 4_800,
     },
     Row {
-        // The band a dwelling batch workload states its steps in: past four times the floor, so a
-        // quarter of the seconds named decides.
+        // The band a dwelling batch workload states its steps in: past the floor's reach, so the
+        // share of the seconds named decides.
         case: "a wait of fifteen seconds",
         stated_millis: 15_000,
-        spends_millis: 3_750,
+        spends_millis: 6_000,
     },
     Row {
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 7_500,
+        spends_millis: 12_000,
     },
     Row {
         // The tens-of-seconds band a dwelling batch workload is written in.
         case: "a wait of forty seconds",
         stated_millis: 40_000,
-        spends_millis: 10_000,
+        spends_millis: 16_000,
     },
     Row {
         case: "a wait of forty-five seconds",
         stated_millis: 45_000,
-        spends_millis: 11_250,
+        spends_millis: 18_000,
     },
     Row {
         case: "a wait of a minute",
         stated_millis: 60_000,
-        spends_millis: 15_000,
+        spends_millis: 24_000,
     },
     Row {
         case: "a wait of seventy-five seconds",
         stated_millis: 75_000,
-        spends_millis: 18_750,
+        spends_millis: 27_000,
     },
     Row {
+        case: "a wait of ninety seconds",
+        stated_millis: 90_000,
+        spends_millis: 27_000,
+    },
+    Row {
+        // Past the cap, which is where the reading stops rising — it reaches it at two and a half
+        // times the cap in seconds named.
+        case: "a wait of a hundred and eight seconds",
+        stated_millis: 108_000,
+        spends_millis: 27_000,
+    },
+    Row {
+        // The band a recorded batch workload names its own dwell in.
         case: "a wait of two minutes",
         stated_millis: 120_000,
-        spends_millis: 30_000,
+        spends_millis: 27_000,
+    },
+    Row {
+        case: "a wait of two and a half minutes",
+        stated_millis: 150_000,
+        spends_millis: 27_000,
     },
     Row {
         case: "a wait of three minutes",
         stated_millis: 180_000,
-        spends_millis: 45_000,
+        spends_millis: 27_000,
     },
     Row {
-        // At the cap: four times the cap in seconds named.
         case: "a wait of four minutes",
         stated_millis: 240_000,
-        spends_millis: 60_000,
+        spends_millis: 27_000,
     },
     Row {
         case: "a wait of an hour",
         stated_millis: 3_600_000,
-        spends_millis: 60_000,
+        spends_millis: 27_000,
     },
     Row {
         case: "a wait of a day",
         stated_millis: 86_400_000,
-        spends_millis: 60_000,
+        spends_millis: 27_000,
     },
 ];
 

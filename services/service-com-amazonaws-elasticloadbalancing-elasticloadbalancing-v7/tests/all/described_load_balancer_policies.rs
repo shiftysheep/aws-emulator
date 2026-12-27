@@ -449,9 +449,7 @@ async fn a_name_the_asked_about_set_does_not_hold_is_refused_policy_not_found() 
             .expect("each row names at least one unknown policy");
         assert_eq!(
             error_message(&refused),
-            format!(
-                "There is no policy with name {unknown} for load balancer refusing-policies."
-            ),
+            format!("There is no policy with name {unknown} for load balancer refusing-policies"),
             "case {case:?}: the refusal must name the policy and the load balancer, got {}",
             refused.body
         );
@@ -471,7 +469,7 @@ async fn a_name_the_asked_about_set_does_not_hold_is_refused_policy_not_found() 
         );
         assert_eq!(
             error_message(&refused),
-            format!("There is no policy with name {case}."),
+            format!("There is no policy with name {case}"),
             "case {case:?}: the refusal must name the policy, got {}",
             refused.body
         );
@@ -741,7 +739,7 @@ async fn a_long_policy_names_list_is_answered_by_the_same_rule() {
     );
     assert_eq!(
         error_message(&refused),
-        "There is no policy with name policy-0 for load balancer bounded-policies.",
+        "There is no policy with name policy-0 for load balancer bounded-policies",
         "the refusal must name the first policy the request carried that does not exist, \
          got {}",
         refused.body

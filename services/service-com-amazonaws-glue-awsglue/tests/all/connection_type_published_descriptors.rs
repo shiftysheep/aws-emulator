@@ -165,9 +165,14 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
-/// The label it publishes for that secret: the secret of this cloud the caller PICKS, rather
-/// than the words of the key's own name or the shape of the identifier it names.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
+/// The label it publishes for that secret on a connector it CATALOGUES: the secret of this
+/// cloud the caller PICKS, addressed by its ARN.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+
+/// The label it publishes for the same secret on a connector reached by calling the provider's
+/// own API with the key that provider issues — a type an account registered, or one the catalog
+/// publishes as a REST integration: the thing chosen, named without the shape of its identifier.
+const REST_CONNECTOR_SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
 /// The prose it publishes for the base URL of a REST-reached type, which is the key a create
 /// of such a connection states the base address under.
@@ -263,7 +268,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: SECRET_ARN_DISPLAY_NAME,
+        display_name: REST_CONNECTOR_SECRET_ARN_DISPLAY_NAME,
     },
     TextRow {
         case: "the secret a shipped connector's credentials may be held in",
@@ -517,12 +522,13 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
     }
 }
 
-/// What the catalog states the ROLE a connection is reached as must be: an IAM ARN.
+/// What the catalog states an ARN-valued property must be: an IAM ARN, which is the form it
+/// publishes for the role a connection is reached as and for the secret its credentials are
+/// held in alike.
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
-/// What it states the stored SECRET must be: the ARN of a Secrets Manager secret — each
-/// ARN-valued property states the form of the resource IT names.
-const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
+/// The same requirement, read on the stored SECRET: both ARN-valued properties state it.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = ARN_VALIDATION_DESCRIPTION;
 
 /// One value of a validated property, and whether the published pattern must admit it.
 struct FormRow {
@@ -558,9 +564,9 @@ const SECRET_FORMS: &[FormRow] = &[
         admitted: true,
     },
     FormRow {
-        case: "an isolated partition, which the published form does not name",
+        case: "an isolated partition, which the form a connector reached by its own key names",
         value: "arn:aws-iso-e:secretsmanager:eu-isoe-west-1:000000000000:secret:warehouse",
-        admitted: false,
+        admitted: true,
     },
     FormRow {
         case: "an ARN naming no account",
@@ -804,40 +810,40 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// A read of a connection type a REST CONFIGURATION drives reports one flag a read of a
-/// catalogued connector does not: whether the connector retrieves the resources of its source. A
-/// LISTING's brief publishes that capability for EVERY type it lists, because a brief is the
-/// discovery document a client gates its connector choice on. Every other capability member the
-/// brief and the read report is the same member with the same value.
+/// Both reads of a connection type report whether the connector retrieves the resources of its
+/// source: a LISTING's brief for every type it lists, and a read of one type for that type,
+/// each from the same record — a capability left out of either reads false by omission. Every
+/// other capability member the brief and the read report is the same member with the same value.
 ///
 /// The rows are the registered connectors of this suite, a published REST integration and the
-/// kinds of connector the service catalogues, which is what the rule divides.
+/// kinds of connector the service catalogues, so the rule is read on every kind of type.
 #[tokio::test]
-async fn only_a_rest_driven_type_reports_the_resource_retrieval_flag() {
+async fn both_reads_report_the_resource_retrieval_flag() {
     let router = emulator();
     given_registrations(&router).await;
     let briefs = briefs_of(&router).await;
 
     let rows = [
-        (PUBLISHED_TYPE, true),
-        (DECLARED_TYPE, true),
-        ("TYPEFORM", true),
-        ("ADOBEANALYTICS", false),
-        ("MYSQL", false),
-        ("NETWORK", false),
+        PUBLISHED_TYPE,
+        DECLARED_TYPE,
+        "TYPEFORM",
+        "ADOBEANALYTICS",
+        "MYSQL",
+        "NETWORK",
     ];
-    for (connection_type, rest_driven) in rows {
+    for connection_type in rows {
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let capabilities = read
             .get("Capabilities")
             .unwrap_or_else(|| panic!("case {case}: a read must report capabilities, got {read}"));
         assert_eq!(
-            capabilities.get(READ_ONLY_CAPABILITY).and_then(Value::as_bool),
-            rest_driven.then_some(false),
-            "case {case}: a read publishes {READ_ONLY_CAPABILITY} for a connector a REST \
-             configuration drives, and this service routes to no connector's resources, got \
-             {capabilities}"
+            capabilities
+                .get(READ_ONLY_CAPABILITY)
+                .and_then(Value::as_bool),
+            Some(false),
+            "case {case}: a read publishes {READ_ONLY_CAPABILITY}, and this service routes to no \
+             connector's resources, got {capabilities}"
         );
         // Every row is a type the listing reports, so each comparison below really happens:
         // the listing reports one brief per type the service serves.

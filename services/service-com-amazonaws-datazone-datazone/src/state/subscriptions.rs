@@ -15,9 +15,8 @@
 //! entity, the asset scope the decision narrowed the access to — is resolved from the
 //! domain on every read through [`subscription_view`], which renders them with the same
 //! helpers [`super::subscription_request_view`] uses, so the request and the subscription
-//! cannot describe one catalog record differently. The published entity's metadata forms are
-//! the one member where the two surfaces report different documents
-//! ([`super::SubscribedListingForms`]).
+//! cannot describe one catalog record differently — the published entity's metadata forms
+//! included ([`super::subscribed_listing_forms`]).
 
 use super::{date_time, Domain, SubscribedListingRef, SubscribedPrincipalRef, SubscriptionRequest};
 use crate::ops::types::{SubscribedListing, SubscribedLocation, SubscribedPrincipal};
@@ -402,11 +401,6 @@ pub fn subscription_view(
             asset_scopes.unwrap_or_default(),
             asset_permissions.unwrap_or_default(),
             &subscription.listing,
-            // The ACCESS a consumer holds, not the ask that was made for it: every reader of
-            // a subscription reports the service's own descriptive form for the published
-            // entity alone (`super::SubscribedListingForms`), so a list, a read, a cancel and
-            // a revoke cannot report one granted access differently.
-            super::SubscribedListingForms::ServiceFormOnly,
         )?,
         subscription_request_id: Some(subscription.subscription_request_id.clone()),
         retain_permissions: subscription.retain_permissions,

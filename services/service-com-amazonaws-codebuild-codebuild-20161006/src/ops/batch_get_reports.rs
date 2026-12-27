@@ -184,7 +184,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A read, and only a read: it reports the report runs the store holds, in the
+        // A report is PRODUCED by the run of a build whose buildspec declared its group, and
+        // that run is owed at the instant the clock made it due whether or not anybody called:
+        // it is materialised by whoever reads what it produced next, which is the only write
+        // this read performs and the same settle every other reader of a report makes
+        // (`crate::ops::describe_test_cases`, `crate::ops::list_reports_for_report_group`). A
+        // run reads a caller-supplied buildspec and puts the build's output in the account's
+        // object store, so it happens here, with no guard of this store held
+        // (`crate::state::build_run::settle_due_builds`).
+        crate::state::settle_due_builds(
+            ctx.callback(),
+            &self.engine,
+            &state,
+            &crate::state::request_region(ctx.parts()),
+        )
+        .await;
+
+        // Then a read, and only a read: it reports the report runs the store holds, in the
         // order the request named them, and splits the ARNs it holds none for into
         // `reportsNotFound`. A report is minted by a build whose buildspec declares one,
         // never by this call, so nothing here writes.

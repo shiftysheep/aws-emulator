@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ::aws_smithy_types::DateTime;
 
-use crate::ops::types::{ActivityReward, MonetaryAmount, LANGUAGE_CODE_VALUES};
+use crate::ops::types::{ActivityReward, MonetaryAmount};
 
 /// The in-process emulator and the one call the `#[cfg(test)]` modules below drive it with.
 #[cfg(test)]
@@ -58,6 +58,13 @@ mod activity_timestamp_reporting;
 /// module keeps ([`DimensionValue::matches`]).
 #[cfg(test)]
 mod magnitude_comparison;
+
+/// The one reading of an enumerated type's value set every operation's own
+/// re-check of a modelled enum resolves through
+/// ([`declared_enum_value_refusal`], [`declared_enum_element_refusal`]), driven
+/// over the wire.
+#[cfg(test)]
+mod one_reading_of_an_enum_value_set;
 
 /// `AccountPlanType` values, from the model's enum of the same name
 /// (`shared_types::ACCOUNT_PLAN_TYPE_VALUES`).
@@ -961,13 +968,15 @@ pub fn vetted_payment_instruments(account_id: &str, setting: Option<&str>) -> Ha
 /// a value outside it.
 ///
 /// A refusal of a value outside an enumerated type names the values that type
-/// admits, and the order it names them in is the SERVICE's: the order a value
-/// set reaches the refusal in is the order the MODEL declares that enum's
-/// members in (`en-US, en-GB, id-ID, de-DE, es-ES, fr-FR, ja-JP, it-IT, pt-PT,
-/// ko-KR, zh-CN, zh-TW, tr-TR` \u2014
-/// `smithy_query(query="shape",shape="LanguageCode")`), while the service lists
-/// the same set in this one. It is FIXED text: no member of the request and
-/// nothing in the store varies it, and both activity readers state it alike.
+/// admits, and the order it names them in is the SERVICE's: a value set reaches
+/// the refusal in the order the MODEL declares that enum's members in, because
+/// it is read off the same model-derived schemas the boundary walk checks
+/// against ([`crate::service::validation::declared_enum_values`], reached
+/// through [`declared_enum_value_refusal`]) \u2014 `en-US, en-GB, id-ID, de-DE,
+/// es-ES, fr-FR, ja-JP, it-IT, pt-PT, ko-KR, zh-CN, zh-TW, tr-TR`
+/// (`smithy_query(query="shape",shape="LanguageCode")`) \u2014 while the service
+/// lists the same set in this one. It is FIXED text: no member of the request
+/// and nothing in the store varies it, and both activity readers state it alike.
 ///
 /// It holds exactly the values the model declares for that enum, reordered and
 /// nothing else, which the `activity_plane_refusals` suite pins against
@@ -1112,6 +1121,41 @@ pub fn enum_element_refusal(
     ))
 }
 
+/// The refusal of `value`, submitted at the member `member`, against the value
+/// set the enumerated type that member targets declares — read off the same
+/// model-derived schemas the boundary walk checks against
+/// ([`crate::service::validation::declared_enum_values`]).
+///
+/// THE handler-side entry point for a modelled enum's own re-check
+/// ([`crate::service::validation`]'s rule 8): an operation names the member it
+/// is checking and nothing else, so no handler of this crate carries a value set
+/// of its own and the set a clause names can only be the one the walk in front of
+/// that handler checks against.
+///
+/// `None` means the value is one the enum admits — or that this service's request
+/// shapes describe no one set for that member name, in which case the modelled
+/// constraint is left to the walk, the only layer that then has a set to name.
+pub fn declared_enum_value_refusal(member: &str, value: &str) -> Option<String> {
+    enum_value_refusal(
+        member,
+        value,
+        crate::service::validation::declared_enum_values(member)?,
+    )
+}
+
+/// The sibling of [`declared_enum_value_refusal`] for a LIST member whose
+/// ELEMENTS target an enumerated type: the value set is resolved by the same one
+/// reading of the model (a collection member carries its elements' value set for
+/// the walk as well), and the clause is the one AWS states at the list member
+/// ([`enum_element_refusal`]).
+pub fn declared_enum_element_refusal(member: &str, submitted: &[String]) -> Option<String> {
+    enum_element_refusal(
+        member,
+        submitted,
+        crate::service::validation::declared_enum_values(member)?,
+    )
+}
+
 /// The member a `languageCode` refusal names, as both activity readers' inputs
 /// spell it.
 const LANGUAGE_CODE_MEMBER: &str = "languageCode";
@@ -1122,17 +1166,16 @@ const LANGUAGE_CODE_MEMBER: &str = "languageCode";
 /// The sibling of [`LocalizedText::in_language`], which resolves the codes this
 /// accepts: both activity readers document `languageCode` as the code the
 /// translated text is returned in, so a value outside the modelled
-/// `LanguageCode` enum (`crate::ops::types::LANGUAGE_CODE_VALUES`) names no
-/// language the catalog could be read in and is refused rather than silently
-/// answered in another. An absent code is accepted: the member is optional and
-/// [`DEFAULT_LANGUAGE_CODE`] answers it.
+/// `LanguageCode` enum names no language the catalog could be read in and is
+/// refused rather than silently answered in another. An absent code is accepted:
+/// the member is optional and [`DEFAULT_LANGUAGE_CODE`] answers it.
 ///
 /// `None` means the code is one a reader can answer. `Some(message)` is the
-/// refusal's message, stated through [`enum_value_refusal`] so both readers
-/// refuse in the one wording this service refuses any value outside an
-/// enumerated type in.
+/// refusal's message, stated through [`declared_enum_value_refusal`] so both
+/// readers refuse in the one wording this service refuses any value outside an
+/// enumerated type in, naming the value set that one reading of the model holds.
 pub fn language_code_refusal(language_code: Option<&str>) -> Option<String> {
-    enum_value_refusal(LANGUAGE_CODE_MEMBER, language_code?, LANGUAGE_CODE_VALUES)
+    declared_enum_value_refusal(LANGUAGE_CODE_MEMBER, language_code?)
 }
 
 /// The activity catalog this emulator reports for an account.

@@ -60,6 +60,9 @@ pub(crate) struct Event {
     pub(crate) logical_id: String,
     pub(crate) status: String,
     pub(crate) timestamp: String,
+    /// The `PhysicalResourceId` the record names, and the empty string where it names none —
+    /// a resource whose creation has only been initiated has no identifier yet.
+    pub(crate) physical_id: String,
 }
 
 /// Every event a stack has recorded, newest first as `DescribeStackEvents` answers them.
@@ -74,12 +77,48 @@ pub(crate) async fn events_of(router: &MultiServiceRouter, name_or_id: &str) -> 
         status_code, 200,
         "DescribeStackEvents({name_or_id}) must answer 200, got {status_code} {body}"
     );
-    xml_blocks(&body, "member")
+    events_in(&body)
+}
+
+/// Every event of a stack, newest first, read through EVERY page the service hands out:
+/// `DescribeStackEvents` is `@paginated`, so a log longer than one page is read by following
+/// the `NextToken` it answers with until it answers none.
+///
+/// [`events_of`] is the first page of the same read; a suite asserting what a whole operation
+/// recorded needs them all, and one page walk keeps the two from drifting.
+pub(crate) async fn every_event_of(
+    router: &MultiServiceRouter,
+    name_or_id: &str,
+) -> Vec<Event> {
+    let mut token: Option<String> = None;
+    let mut newest_first: Vec<Event> = Vec::new();
+    loop {
+        let mut members = vec![member("StackName", name_or_id)];
+        if let Some(next) = &token {
+            members.push(member("NextToken", next));
+        }
+        let (status_code, body) = call(router, "DescribeStackEvents", &members).await;
+        assert_eq!(
+            status_code, 200,
+            "DescribeStackEvents({name_or_id}) must answer 200, got {status_code} {body}"
+        );
+        newest_first.extend(events_in(&body));
+        token = xml_text(&body, "NextToken");
+        if token.is_none() {
+            return newest_first;
+        }
+    }
+}
+
+/// The events one `DescribeStackEvents` answer carries, in wire order.
+fn events_in(body: &str) -> Vec<Event> {
+    xml_blocks(body, "member")
         .iter()
         .map(|entry| Event {
             logical_id: element(entry, "LogicalResourceId").unwrap_or_default(),
             status: element(entry, "ResourceStatus").unwrap_or_default(),
             timestamp: element(entry, "Timestamp").unwrap_or_default(),
+            physical_id: element(entry, "PhysicalResourceId").unwrap_or_default(),
         })
         .collect()
 }

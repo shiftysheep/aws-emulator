@@ -106,18 +106,18 @@ pub(super) enum OverrideTarget {
 /// The variable the override namespaces hang off: the call's own context.
 const CONTEXT_VARIABLE: &str = "context";
 /// `$context.requestOverride`, the integration request's parameters.
-const REQUEST_OVERRIDE: &str = "requestOverride";
+pub(super) const REQUEST_OVERRIDE: &str = "requestOverride";
 /// `$context.responseOverride`, the method response's parameters.
-const RESPONSE_OVERRIDE: &str = "responseOverride";
+pub(super) const RESPONSE_OVERRIDE: &str = "responseOverride";
 /// The three locations a parameter of either side travels in, and the status member of a
 /// response, as an override spells them.
-const HEADER_LOCATION: &str = "header";
+pub(super) const HEADER_LOCATION: &str = "header";
 /// See [`HEADER_LOCATION`].
-const QUERY_LOCATION: &str = "querystring";
+pub(super) const QUERY_LOCATION: &str = "querystring";
 /// See [`HEADER_LOCATION`].
-const PATH_LOCATION: &str = "path";
+pub(super) const PATH_LOCATION: &str = "path";
 /// See [`HEADER_LOCATION`].
-const STATUS_MEMBER: &str = "status";
+pub(super) const STATUS_MEMBER: &str = "status";
 
 /// The override `target` names, or `None` for an assignment that names no override at all —
 /// which the caller answers as the member assignment it is.

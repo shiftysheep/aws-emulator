@@ -42,7 +42,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{
-    given_assumed_role_session, given_role_inline_policy, poll_until_active,
+    given_assumed_role_session, given_role_inline_policy, poll_until_active, poll_until_deleted,
     poll_until_vpc_connection_reports, ClusterRequest, ConnectionRequest, Emulator, Reply, ACCOUNT,
     DEFAULT_ACCESS_KEY_ID, REGION,
 };
@@ -216,6 +216,10 @@ async fn a_target_no_document_can_be_attached_to_reaches_no_grant() {
         "case \"a released cluster\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what a cluster this endpoint holds nothing under
+    // answers.
+    poll_until_deleted(&emulator, &released, "a released cluster").await;
 
     // `(case, the endpoint's region, the cluster ARN this endpoint holds nothing
     // under)`.

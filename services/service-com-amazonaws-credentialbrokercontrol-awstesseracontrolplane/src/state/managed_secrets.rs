@@ -52,18 +52,6 @@ pub const MANAGED_SECRET_PREFIX: &str = super::ARN_SERVICE;
 /// recovers the namespace from it.
 const MANAGED_SECRET_NAMESPACE_SEPARATOR: char = '!';
 
-/// How many characters the DISCRIMINATOR that ends a managed secret's name carries,
-/// in lower-case hex.
-///
-/// The name of a secret this service mints for a provider ends in a value of its own
-/// after the provider's name, which Secrets Manager then appends its own six random
-/// characters to — so the name carries TWO values after the provider's own: one this
-/// service mints per provider, and one the secret's owner mints per secret. What is
-/// fixed is that the discriminator is there, is this width, and comes between the
-/// provider's name and Secrets Manager's suffix; the characters themselves are a
-/// per-provider value, which is why nothing reads them back.
-pub const MANAGED_SECRET_DISCRIMINATOR_LEN: usize = 8;
-
 /// The purpose segment of the secret holding an API key provider's key.
 pub const MANAGED_SECRET_API_KEY: &str = "apikey";
 
@@ -110,58 +98,26 @@ pub enum SecretProblem {
 
 /// The name of the secret this service creates for one provider's material: this
 /// service's own namespace, then the path of the resource the secret belongs to — the
-/// pool holding the provider, what the secret holds, the provider's name and the
-/// discriminator minted for that provider. A function of the resource rather than of
-/// anything else the caller sent.
+/// pool holding the provider, what the secret holds, and the provider's name. A
+/// function of the RESOURCE alone, so the name a client derives from the pool id, the
+/// purpose and the provider's name is the name the secret really carries, and the only
+/// per-secret token in it is the one Secrets Manager appends itself.
+///
+/// Nothing of this service's own is appended after the provider's name: a provider's
+/// name is unique within its pool for as long as the provider lives, so the path
+/// already names one provider's secret, and a second secret standing under the same
+/// name is this provider's own.
 ///
 /// Every character of it is one Secrets Manager admits in a secret name (ASCII
 /// letters, digits and `/_+=.@-!`): a `ProviderName` is `^[a-zA-Z0-9_.-]{1,128}$`
 /// (`smithy_query(query="shape", shape="ProviderName")`) and a pool id is
 /// `^[a-z0-9]{1,64}$`, so the whole name stays well inside `CreateSecret`'s own
 /// 1..512 length.
-pub fn managed_secret_name(
-    pool_id: &str,
-    provider_name: &str,
-    purpose: &str,
-    discriminator: &str,
-) -> String {
+pub fn managed_secret_name(pool_id: &str, provider_name: &str, purpose: &str) -> String {
     format!(
         "{MANAGED_SECRET_PREFIX}{MANAGED_SECRET_NAMESPACE_SEPARATOR}{pool_id}/{purpose}/\
-         {provider_name}-{discriminator}"
+         {provider_name}"
     )
-}
-
-/// The discriminator the secrets this service manages for ONE credential provider are
-/// named with: [`MANAGED_SECRET_DISCRIMINATOR_LEN`] characters of `[0-9a-f]`, derived
-/// from the pool the provider belongs to, the provider's name, the store's mint
-/// counter and the instant the provider was created, so two providers created under
-/// the same name in the same pool still get distinct secret names.
-///
-/// Derived rather than drawn from a random source, for the reason every minted
-/// identifier of this service is: a value a response carries has to be reproducible
-/// from what was stored. It names a SECRET's path, never a credential — the material
-/// itself is in Secrets Manager.
-pub fn managed_secret_discriminator(
-    pool_id: &str,
-    provider_name: &str,
-    counter: u64,
-    at: ::std::time::SystemTime,
-) -> String {
-    use ::sha2::{Digest, Sha256};
-
-    let nanos = at
-        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let mut hasher = Sha256::new();
-    hasher.update(pool_id.as_bytes());
-    hasher.update(provider_name.as_bytes());
-    hasher.update(counter.to_be_bytes());
-    hasher.update(nanos.to_be_bytes());
-    ::hex::encode(hasher.finalize())
-        .chars()
-        .take(MANAGED_SECRET_DISCRIMINATOR_LEN)
-        .collect()
 }
 
 /// The value a managed secret is stored with: the JSON document carrying the
@@ -220,17 +176,67 @@ pub async fn store_managed_secret(
                 .as_service_error()
                 .is_some_and(|failure| failure.is_resource_exists_exception()) =>
         {
-            let put = client
-                .put_secret_value()
+            put_managed_secret_value(&client, name, &value).await
+        }
+        // The one state of a secret of this service's OWN that `CreateSecret` will not
+        // take the name back in: the pending deletion left behind by the provider the
+        // name was derived from. The name belongs to the RESOURCE rather than to that
+        // secret ([`managed_secret_name`]), so a resource of that name existing again is
+        // that secret existing again — its owner cancels the deletion it scheduled and
+        // the material goes into it. Whether that IS the state is read from the secret
+        // itself rather than assumed from the refusal, since Secrets Manager answers the
+        // same refusal for conditions of its own; every other one is reported as the
+        // failure it is.
+        Err(error)
+            if error
+                .as_service_error()
+                .is_some_and(|failure| failure.is_invalid_request_exception())
+                && deletion_pending(&client, name).await =>
+        {
+            client
+                .restore_secret()
                 .secret_id(name)
-                .secret_string(&value)
                 .send()
                 .await
                 .map_err(|error| unavailable(&error))?;
-            reported_arn(put.arn, "PutSecretValue")
+            put_managed_secret_value(&client, name, &value).await
         }
         Err(error) => Err(unavailable(&error)),
     }
+}
+
+/// Whether Secrets Manager holds a secret named `name` whose deletion is already
+/// scheduled: `DescribeSecret` reports `DeletedDate`, "the date the secret was deleted"
+/// — stamped only while a deletion is pending — so a secret carrying it is one whose
+/// name is taken by nothing but that pending deletion.
+///
+/// Answered `false` for a secret this service cannot describe at all, so a name it
+/// cannot account for is never taken over.
+async fn deletion_pending(client: &::aws_sdk_secretsmanager::Client, name: &str) -> bool {
+    client
+        .describe_secret()
+        .secret_id(name)
+        .send()
+        .await
+        .is_ok_and(|described| described.deleted_date.is_some())
+}
+
+/// Put `value` into the secret named `name` as a new version, reporting that secret's
+/// ARN: the write that takes over a secret of this service's own that already stands
+/// under the name the provider derives.
+async fn put_managed_secret_value(
+    client: &::aws_sdk_secretsmanager::Client,
+    name: &str,
+    value: &str,
+) -> Result<String, SecretProblem> {
+    let put = client
+        .put_secret_value()
+        .secret_id(name)
+        .secret_string(value)
+        .send()
+        .await
+        .map_err(|error| unavailable(&error))?;
+    reported_arn(put.arn, "PutSecretValue")
 }
 
 /// Delete the secret `secret_arn` names, which is one this service created for a

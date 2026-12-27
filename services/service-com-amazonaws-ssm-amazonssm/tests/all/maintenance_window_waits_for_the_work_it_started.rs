@@ -476,9 +476,10 @@ async fn a_cancel_while_the_work_runs_withholds_the_group_behind_it() {
     let role = window_service_role(&emulator, case, "window-cancel-work-role").await;
     let running = "cancel-work-running";
     let queued = "cancel-work-queued";
-    // A span generous enough that the cancel is issued while the work is still being performed,
-    // however slow the host is: the suite waits for the condition and never for the span.
-    given_runbook(&emulator, case, running, "PT30S").await;
+    // A wait the EXECUTION's own clock does not carry (`automation::OWN_CLOCK_HORIZON`), so the
+    // work is one a client watches: it is still being performed when the cancel lands, however
+    // slow or fast the host is, and the suite waits for the condition and never for the span.
+    given_runbook(&emulator, case, running, "PT10M").await;
     given_runbook(&emulator, case, queued, "PT0S").await;
     let window = window_past_its_first_group(
         &emulator,

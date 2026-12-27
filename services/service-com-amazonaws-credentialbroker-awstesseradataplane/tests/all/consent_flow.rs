@@ -642,7 +642,6 @@ pub(crate) fn hold_provider(
             // derived issuer is driven through the control plane's own create
             // ([`super::control_plane_created_providers`]).
             authorization_server_issuer: None,
-            managed_secret_discriminator: String::new(),
             tags: BTreeMap::new(),
             created_at: now,
             updated_at: now,

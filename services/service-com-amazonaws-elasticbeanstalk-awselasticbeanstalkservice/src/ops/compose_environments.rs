@@ -323,18 +323,13 @@ struct Component {
 /// acts on — two components naming one environment compose one environment.
 fn standing_environment(
     store: &crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    region: &str,
     environment_name: &str,
 ) -> Option<String> {
     store
-        .environment_name_index
-        .get(environment_name)
-        .filter(|environment_id| {
-            store
-                .environments
-                .get(*environment_id)
-                .is_some_and(|environment| !environment.is_terminated())
-        })
-        .cloned()
+        .environment_named(region, environment_name)
+        .filter(|environment| !environment.is_terminated())
+        .map(|environment| environment.environment_id.clone())
 }
 
 /// What every component of one composition is composed under: the Region the
@@ -400,7 +395,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         let mut launched_names: Vec<&str> = Vec::new();
         for component in &components {
             let name = component.environment_name.as_str();
-            if standing_environment(&store, name).is_none() && !launched_names.contains(&name) {
+            if standing_environment(&store, region, name).is_none()
+                && !launched_names.contains(&name)
+            {
                 launched_names.push(name);
             }
         }
@@ -420,7 +417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             // composed rather than before the loop: an environment an earlier
             // component of this same call launched under that name is the one
             // this component then names ([`standing_environment`]).
-            let standing = standing_environment(&store, &component.environment_name);
+            let standing = standing_environment(&store, region, &component.environment_name);
             let composed_already = composed_names.contains(&component.environment_name);
             composed_names.push(component.environment_name.clone());
             match (composed_already, standing) {

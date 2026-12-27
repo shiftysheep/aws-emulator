@@ -21,6 +21,12 @@
 //! container's own layer ([`super::container_filesystem`]). Nothing here is invented for the
 //! report.
 //!
+//! One of those facts is not reported by a utility at all: the Linux CAPABILITY SET the
+//! definition's `linuxParameters.capabilities` gives the container
+//! ([`super::kernel_capabilities::granted_capability_mask`]). A program reads that set out of
+//! its own status file instead ([`super::container_procfs`]), which is where the kernel
+//! publishes it.
+//!
 //! The one setting here that is not only REPORTED is the memory the definition gives the
 //! container ([`ContainerProcess::memory_limit_bytes`]): `ContainerDefinition$memory` is "the
 //! amount (in MiB) of memory to present to the container" and "if your container attempts to
@@ -156,7 +162,7 @@ const DEFAULT_ULIMIT_RESOURCE: char = 'f';
 /// Held beside the session rather than in its variables: these are facts about the process,
 /// not environment a program can change, and a program that asks for one asks the utility
 /// for it.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ContainerProcess {
     /// `ContainerDefinition$user`, as written — `user`, `user:group`, `uid`, `uid:gid`,
     /// `user:gid` or `uid:group` — and `None` for a definition that narrows the process to
@@ -178,6 +184,29 @@ pub struct ContainerProcess {
     /// The MACHINE it runs on: the instruction set of the capacity its task was placed on, as
     /// the program inside the container reads it ([`super::container_machine`]).
     machine: ContainerMachine,
+    /// The Linux CAPABILITY SET the process holds: the default a container runtime provides
+    /// with the definition's `linuxParameters.capabilities` applied
+    /// ([`super::kernel_capabilities::granted_capability_mask`]). It is what the program reads
+    /// back out of its own status file ([`super::container_procfs`]).
+    capabilities: u64,
+}
+
+impl Default for ContainerProcess {
+    /// The process of a container nothing was resolved for: no user, no limits and no machine
+    /// — and the capability set a container runtime gives a container whose definition
+    /// configures none, because that set is what a container holds before anything asks for
+    /// more or fewer.
+    fn default() -> Self {
+        Self {
+            user: None,
+            ulimits: Vec::new(),
+            storage_gib: None,
+            on_fargate: false,
+            memory_limit_bytes: None,
+            machine: ContainerMachine::default(),
+            capabilities: granted_capability_mask(None),
+        }
+    }
 }
 
 impl ContainerProcess {
@@ -232,6 +261,13 @@ impl ContainerProcess {
             // And no machine either, for the same reason: the architecture a container runs on
             // is the one its TASK was placed on ([`ContainerMachine::of`]).
             machine: ContainerMachine::default(),
+            // The capability set this container's definition configures, over the default a
+            // container runtime provides ([`super::kernel_capabilities`]).
+            capabilities: granted_capability_mask(
+                definition
+                    .and_then(|definition| definition.linux_parameters.as_ref())
+                    .and_then(|parameters| parameters.capabilities.as_ref()),
+            ),
         }
     }
 
@@ -313,6 +349,19 @@ impl ContainerProcess {
     /// container's own filesystem are decided against ([`super::container_filesystem`]).
     pub(super) fn user_id(&self) -> Option<i64> {
         self.user_identity()?.0
+    }
+
+    /// The GROUP ID this process is in, read the same way off the half of `user` after the
+    /// separator — and `None` for a half written as a NAME, for the reason [`Self::user_id`]
+    /// gives.
+    pub(super) fn group_id(&self) -> Option<i64> {
+        self.group_identity()?.0
+    }
+
+    /// The Linux CAPABILITY SET this process holds ([`Self::capabilities`]), which is what it
+    /// reads back out of its own status file ([`super::container_procfs`]).
+    pub(super) fn capabilities(&self) -> u64 {
+        self.capabilities
     }
 
     /// The HOME DIRECTORY this process runs with, which the container runtime puts in its

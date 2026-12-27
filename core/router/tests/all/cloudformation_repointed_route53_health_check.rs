@@ -18,7 +18,9 @@
 //!   own tables (`state::endpoint_probe`) behind it;
 //! * that CloudFormation really provisions an `AWS::Route53::HealthCheck` against the live
 //!   service — the create, the id it publishes, the update a changed declaration applies and
-//!   the delete — is pinned by [`crate::cloudformation_provisions_route53_health_checks`];
+//!   the delete — is pinned by the CloudFormation crate's own
+//!   `cloudformation_provisions_route53_health_checks` suite, which links that service and
+//!   Route 53 without this binary paying for either;
 //! * that a checker's probe REACHES an endpoint this emulator serves and reports the answer it
 //!   was served is pinned end to end by
 //!   [`crate::route53_health_check_iam_function_url`] and

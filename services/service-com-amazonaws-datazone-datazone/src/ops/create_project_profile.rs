@@ -196,6 +196,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PROJECT_PROFILE_STATUS_ENABLED,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateProjectProfileErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateProjectProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `status` and a configuration's `deploymentMode` target enum SHAPES, whose member
         // set the request walk does not check, so the members the model declares are
         // checked here rather than taken: a value neither enum declares is bad input, and
@@ -224,27 +247,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateProjectProfileErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateProjectProfileErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
         }
         // The project-profile family exists only in the newer domain version, so a domain
         // created at the older one does not serve this call at all — refused for the

@@ -306,7 +306,11 @@ fn create_request(
             "Prefix": format!("{stream}-main/"),
             "ErrorOutputPrefix": format!("{stream}-err/!{{firehose:error-output-type}}/"),
             "BufferingHints": {
-                "SizeInMBs": 1,
+                // The smallest size a destination whose records Firehose converts is
+                // buffered to: a conversion in force floors `SizeInMBs` at 64 MiB, above
+                // the 1 MiB the member's own range admits. Each case is flushed by its
+                // INTERVAL, so the size this names decides nothing here.
+                "SizeInMBs": crate::conversion_buffer_floor::SIZE_FLOOR,
                 "IntervalInSeconds": BUFFER_INTERVAL_SECONDS,
             },
             "DataFormatConversionConfiguration": {

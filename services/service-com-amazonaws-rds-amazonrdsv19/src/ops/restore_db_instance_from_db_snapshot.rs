@@ -510,11 +510,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `DomainIAMRoleName` is "the name of the IAM role to be used when making API calls to
         // the Directory Service", so the domain join this restore asks for is only performable
-        // under a role that integration can assume
-        // ([`crate::state::check_domain_iam_role_trust`]), asked with nothing stored yet.
-        crate::state::check_domain_iam_role_trust(
+        // under a role that integration can assume, and only where a role is named at all
+        // ([`crate::state::check_domain_join_role`]), asked with nothing stored yet.
+        crate::state::check_domain_join_role(
             ctx,
             &region,
+            input.domain.as_deref(),
             input.domain_iam_role_name.as_deref(),
         )
         .await

@@ -41,7 +41,6 @@
 //!    ahead of any lookup.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::support::{
     age_advanced_prompt_optimization_job, emulator, label, Emulator, Reply, ACCOUNT, REGION,
@@ -561,40 +560,41 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
     let live_id = job_id_of(&live);
 
     // The rows a well-formed `AdvancedPromptOptimizationJobIdentifier` can name no stored job
-    // through, each with the ARN it addresses: a bare id that was never minted (completed to
-    // the ARN of the account and Region the request addresses), an ARN of this Region whose
-    // id was never minted, the live id under another account, and the live id under another
-    // partition.
-    let unknown: Vec<(&str, String, String)> = vec![
+    // through, each with the ARN it addresses and whether a READ of it is refused as an ARN of
+    // another account: a bare id that was never minted (completed to the ARN of the account and
+    // Region the request addresses), an ARN of this Region whose id was never minted, the live
+    // id under another account, and the live id under another partition.
+    let unknown: Vec<(&str, String, String, bool)> = vec![
         (
             "a bare id that was never minted",
             "bbbbbbbbbbbb".to_string(),
             format!(
                 "arn:aws:bedrock:{REGION}:{ACCOUNT}:advanced-prompt-optimization-job/bbbbbbbbbbbb"
             ),
+            false,
         ),
         {
             let arn = format!(
                 "arn:aws:bedrock:{REGION}:{ACCOUNT}:advanced-prompt-optimization-job/cccccccccccc"
             );
-            ("an ARN whose id was never minted", arn.clone(), arn)
+            ("an ARN whose id was never minted", arn.clone(), arn, true)
         },
         {
             let arn = format!(
                 "arn:aws:bedrock:{REGION}:999999999999:advanced-prompt-optimization-job/{live_id}"
             );
-            ("the live id under another account", arn.clone(), arn)
+            ("the live id under another account", arn.clone(), arn, true)
         },
         {
             let arn = format!(
                 "arn:aws-us-gov:bedrock:{REGION}:{ACCOUNT}:advanced-prompt-optimization-job/\
                  {live_id}"
             );
-            ("the live id under another partition", arn.clone(), arn)
+            ("the live id under another partition", arn.clone(), arn, false)
         },
     ];
 
-    for (case, identifier, addressed) in &unknown {
+    for (case, identifier, addressed, another_accounts_arn) in &unknown {
         let reply = batch_delete(&emu, std::slice::from_ref(identifier)).await;
         assert_eq!(
             reply.status, 202,
@@ -606,7 +606,7 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
             reported_errors(&reply),
             vec![(addressed.clone(), "404".to_string())],
             "case {case:?}: the per-job error names the ARN the identifier addresses and the \
-             HTTP status a read of it answers, got {:?}",
+             not-found status this operation reports a job it did not find under, got {:?}",
             reply.body
         );
         assert_eq!(
@@ -623,11 +623,12 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
         );
 
         // And a READ of the same identifier reports the same failure in that operation's own
-        // wording — except for the one that names ANOTHER ACCOUNT, which a read refuses as
-        // the ARN it is, before any lookup: a batch delete reports its identifiers one by one
-        // while a read addresses that single resource (`crate::cross_account_resource_arns`).
+        // wording — except for the ones carrying an ARN this account's endpoint did not issue
+        // (another account's, or an unissued id of this one), which a read refuses as the ARN
+        // it is, before any lookup: a batch delete reports its identifiers one by one while a
+        // read addresses that single resource (`crate::cross_account_resource_arns`).
         let read = get_in_region(&emu, REGION, identifier).await;
-        if bedrock::state::arn_names_another_account(identifier) {
+        if *another_accounts_arn {
             assert_eq!(
                 (read.status, read.error.as_deref()),
                 (403, Some("AccessDeniedException")),
@@ -655,7 +656,7 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
     // each unknown identifier is reported, so a per-job failure fails only its own job.
     let mut sent: Vec<String> = unknown
         .iter()
-        .map(|(_, identifier, _)| identifier.clone())
+        .map(|(_, identifier, _, _)| identifier.clone())
         .collect();
     sent.push(live.clone());
     let mixed = batch_delete(&emu, &sent).await;
@@ -674,7 +675,7 @@ async fn an_identifier_no_stored_job_answers_to_is_reported_per_job() {
         reported_errors(&mixed),
         unknown
             .iter()
-            .map(|(_, _, addressed)| (addressed.clone(), "404".to_string()))
+            .map(|(_, _, addressed, _)| (addressed.clone(), "404".to_string()))
             .collect::<Vec<_>>(),
         "case a mixed batch: every identifier naming no job is reported under errors, got {:?}",
         mixed.body

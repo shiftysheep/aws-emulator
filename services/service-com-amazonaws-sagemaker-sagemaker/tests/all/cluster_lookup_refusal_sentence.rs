@@ -7,16 +7,15 @@
 //! lookup that answered words it in, under the modelled not-found code (`ResourceNotFound`,
 //! HTTP 400, the only error these operations model: smithy_query query="operation"
 //! operation="DescribeCluster,AttachClusterNodeVolume"). WHICH lookup answered is decided by
-//! the FORM the identifier arrived in and by WHAT the operation's subject is: an ARN handed to
-//! an operation addressed to the cluster RESOURCE is resolved by the cluster lookup that states
-//! its own class in front of the condition — `ClusterNotExistsException: Specified cluster not
-//! found`, echoing the ARN nowhere; an operation whose subject is something INSIDE the cluster
-//! — the node inventory, a batch of its nodes, a node's volume attachment — resolves the
-//! identifier only to reach that subject and states the condition alone, leaving the class to
-//! the response's error-code field; and a NAME is resolved in the control plane's own
-//! directory, which answers `Cluster with name <identifier> not found`, the identifier as the
-//! request sent it and no class at all. Neither sentence varies with what else the account
-//! holds, which is the `cluster_directory_refusal_class` suite's table.
+//! the FORM the identifier arrived in, not by what the calling operation's subject is: an ARN
+//! is resolved by the cluster lookup that answers for a cluster addressed by its minted id,
+//! which states its own class in front of the condition — `ClusterNotExistsException:
+//! Specified cluster not found`, echoing the ARN nowhere — whichever operation handed it that
+//! ARN; and a NAME is resolved in the control plane's own directory, which answers `Cluster
+//! with name <identifier> not found`, the identifier as the request sent it and no class at
+//! all. What stays distinct under the one not-found code is the NODE lookup's own sentence.
+//! Neither sentence varies with what else the account holds, which is the
+//! `cluster_directory_refusal_class` suite's table.
 //!
 //! Why it matters on the wire: SageMaker reuses the one code `ResourceNotFound` for every
 //! missing subject, so a client tells "no such cluster" from "no such node" by the MESSAGE. A
@@ -53,34 +52,10 @@ const HELD: &str = "hyperpod-held";
 pub(crate) const ARN_CLUSTER_NOT_FOUND: &str =
     "ClusterNotExistsException: Specified cluster not found";
 
-/// The condition alone, which is the whole message where the cluster is merely a request
-/// PARAMETER of an operation that models no not-found of its own, and the sentence every
-/// operation whose subject is something INSIDE the cluster states for the ARN form
-/// ([`NODE_SCOPED_OPERATIONS`], [`arn_cluster_sentence`]).
+/// The condition alone, which [`ARN_CLUSTER_NOT_FOUND`] ends with, and the whole message where
+/// the cluster is merely a request PARAMETER of an operation that models no not-found of its
+/// own.
 pub(crate) const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
-
-/// The implemented operations whose subject is something INSIDE the cluster: the node
-/// inventory listing, the four node batches and the node-volume attachment. Each resolves the
-/// cluster identifier only to REACH that subject, which is what decides their sentence.
-pub(crate) const NODE_SCOPED_OPERATIONS: &[&str] = &[
-    "ListClusterNodes",
-    "BatchAddClusterNodes",
-    "BatchDeleteClusterNodes",
-    "BatchRebootClusterNodes",
-    "BatchReplaceClusterNodes",
-    "AttachClusterNodeVolume",
-];
-
-/// The sentence `operation` states for an ARN this account holds no cluster for: the condition
-/// alone from every operation whose subject is something inside the cluster, and the ARN
-/// lookup's own class in front of it from the operations addressed to the cluster resource
-/// itself.
-pub(crate) fn arn_cluster_sentence(operation: &str) -> &'static str {
-    match NODE_SCOPED_OPERATIONS.contains(&operation) {
-        true => CLUSTER_NOT_FOUND,
-        false => ARN_CLUSTER_NOT_FOUND,
-    }
-}
 
 /// The sentence the NODE lookup states, which the cluster sentence has to stay distinct from.
 pub(crate) const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
@@ -201,14 +176,7 @@ async fn an_arn_naming_no_cluster_is_refused_the_arn_lookups_sentence() {
 
     for (case, identifier) in rows {
         for (operation, body) in cluster_operations(&identifier) {
-            assert_refused(
-                &emulator,
-                case,
-                operation,
-                &body,
-                arn_cluster_sentence(operation),
-            )
-            .await;
+            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
         }
     }
 
@@ -271,7 +239,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
         (
             "the cluster half",
             json!({ "ClusterArn": &absent_arn, "NodeId": &node.instance_id, "VolumeId": VOLUME }),
-            CLUSTER_NOT_FOUND,
+            ARN_CLUSTER_NOT_FOUND,
         ),
         (
             "the node half, a short instance id",
@@ -290,7 +258,7 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     }
 
     assert_ne!(
-        CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+        ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
         "case the two halves: a caller that cannot tell the sentences apart learns nothing"
     );
 
@@ -309,18 +277,16 @@ async fn the_cluster_and_the_node_halves_are_told_apart_by_their_sentences() {
     );
 }
 
-/// THE RULE for WHOSE subject the cluster is: a class token is part of the MESSAGE only where
-/// the refusing operation's own subject is the cluster RESOURCE, so exactly the operations
-/// addressed to the cluster itself state one; every operation that resolves the same ARN only
-/// to reach something INSIDE the cluster — its node inventory, a batch of its nodes, a node's
-/// volume attachment — states the condition alone and leaves the class to the response's
-/// error-code field.
+/// THE RULE's class token: it belongs to the LOOKUP that answered rather than to the operation
+/// that called it, so every operation handed an ARN this account holds no cluster for states
+/// the one sentence — the class, then the condition — whether the cluster is its own subject
+/// or merely how it reaches a node, a batch of nodes or a node's volume attachment.
 ///
 /// The rows differ along the operation resolving the identifier (every implemented one, both
-/// kinds of subject) and along the ARN the identifier is, so a sentence that followed the
-/// identifier rather than the subject fails here too.
+/// kinds of subject) and along the ARN the identifier is, so a sentence that varied with the
+/// operation fails here.
 #[tokio::test]
-async fn the_class_token_is_stated_only_where_the_cluster_itself_is_the_subject() {
+async fn the_arn_lookups_class_token_stands_in_every_operations_sentence() {
     let emulator = Emulator::new();
     let (held_arn, _nodes) = in_service_cluster(&emulator, HELD, &[("workers", "ml.m5.large", 1)]).await;
 
@@ -338,12 +304,10 @@ async fn the_class_token_is_stated_only_where_the_cluster_itself_is_the_subject(
                  with {refused}"
             );
             let reported = message(&refused);
-            let node_scoped = NODE_SCOPED_OPERATIONS.contains(&operation);
             assert_eq!(
-                reported.contains("ClusterNotExistsException"),
-                !node_scoped,
-                "case {identifier}/{operation}: a class stands in the sentence only where the \
-                 cluster itself is the subject (node-scoped: {node_scoped}), got {reported:?}"
+                reported, ARN_CLUSTER_NOT_FOUND,
+                "case {identifier}/{operation}: expected {ARN_CLUSTER_NOT_FOUND:?}, got \
+                 {reported:?}"
             );
             assert!(
                 reported.ends_with(CLUSTER_NOT_FOUND),

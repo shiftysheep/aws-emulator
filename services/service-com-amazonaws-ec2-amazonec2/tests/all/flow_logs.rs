@@ -1248,6 +1248,11 @@ async fn a_create_is_held_to_the_members_its_resource_and_destination_require() 
     };
     let cases: Vec<RefusalCase> = vec![
         refusal(
+            // "It is required for the other resource types"
+            // (`CreateFlowLogsRequest$TrafficType`): the member is not `@required` on the
+            // request shape, so leaving it out under a resource type that requires it is a
+            // pair of members that cannot be honoured together rather than a parameter the
+            // request forgot.
             "no TrafficType for a VPC",
             vec![
                 param("ResourceType", "VPC"),
@@ -1255,7 +1260,7 @@ async fn a_create_is_held_to_the_members_its_resource_and_destination_require() 
                 param("LogGroupName", "needs-traffic-type"),
                 param("DeliverLogsPermissionArn", DELIVER_LOGS_ROLE_ARN),
             ],
-            "MissingParameter",
+            "InvalidParameter",
         ),
         refusal(
             "no delivery role for a CloudWatch Logs destination",

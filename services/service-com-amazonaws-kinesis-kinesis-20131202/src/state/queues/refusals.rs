@@ -172,8 +172,9 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
     )
 }
 
-/// The sentence the DEAD-LETTER record path states for a receipt handle this queue never ISSUED
-/// that is written as no handle of this service at all.
+/// The sentence a batch of the record surface states for a receipt handle the addressed queue
+/// holds no record under where the operation addresses that queue's DEAD-LETTER records and the
+/// value is written as no handle of this service at all.
 ///
 /// FIXED text, quoting nothing of the request back and carrying no part of this emulator's
 /// state: the sentence states the CLASS of the fault, which a client reads off it and the
@@ -181,8 +182,8 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
 /// reports beside the message is where a batching client reads WHICH entry was rejected
 /// ([`MAX_RECEIPT_HANDLE_LENGTH`] bounds that value ahead of any handler).
 ///
-/// One of the three sentences this surface words that fault with
-/// ([`unresolvable_receipt_handle_message`] selects between them).
+/// It is one of the three sentences every batch of the surface selects between
+/// ([`unresolvable_receipt_handle_message`]), the acknowledgements included.
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
 
 /// The sentence the queue's OWN record path states for the same kind of value: a value written
@@ -217,13 +218,13 @@ fn written_as_a_receipt_handle_token(value: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '='))
 }
 
-/// The sentence a batch entry of the record surface states for a receipt handle this queue never
+/// The sentence a BATCH entry of the record surface states for a receipt handle this queue never
 /// ISSUED — one the service never minted, one a caller mangled and one another queue minted, a
 /// sibling queue of the same stream included, since a handle is issued per delivery out of the
 /// queue that delivered.
 ///
-/// RECORDED: the surface words this ONE fault in three sentences, selected by how the value is
-/// WRITTEN and by which record path the operation addresses, and never by what this emulator
+/// RECORDED: the five batches word this ONE fault in three sentences, selected by how the value
+/// is WRITTEN and by which record path the operation addresses, and never by what this emulator
 /// holds:
 ///
 /// * a value written as one of the tokens a receive hands a handle out as
@@ -234,9 +235,10 @@ fn written_as_a_receipt_handle_token(value: &str) -> bool {
 /// * and on the dead-letter path it is the handle that is not valid
 ///   ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
 ///
-/// THE one owner of the three for every batch operation of the record surface, so none of them
-/// ever words this fault differently from the rest: the same words whichever of the five batch
-/// operations reports the entry and however many entries the batch carried.
+/// THE one owner of the three for every batch operation of the surface — the two acknowledgements,
+/// the two visibility updates and the restore — so none of them ever words this fault differently
+/// from the others: the same words whichever of them reports the entry and however many entries the
+/// batch carried.
 pub fn unresolvable_receipt_handle_message(handle: &str, path: QueueRecordPath) -> String {
     if written_as_a_receipt_handle_token(handle) {
         return receipt_handle_is_not_a_valid_handle_message(handle);
@@ -288,7 +290,9 @@ pub fn receipt_handle_of_the_other_path_message(path: QueueRecordPath) -> String
 ///
 /// `handle` is the value the entry carried and `path` the record path the operation addresses.
 ///
-/// ONE place for both, so the five batch operations of the surface cannot word them differently.
+/// THE one owner of the entry message for all five batch operations — the two acknowledgements,
+/// the two visibility updates and the restore — so no two of them word one entry failure
+/// differently.
 pub fn record_entry_failure_message(
     failure: RecordEntry,
     handle: &str,
@@ -444,10 +448,9 @@ pub fn record_id(stream_arn: &str, shard_id: &str, sequence_number: &str) -> Str
 ///
 /// Handed out as ONE encoded token — the base64 encoding of the identifier the digest folds those
 /// three into. A value a request carries is matched against the handles the queue holds and
-/// against nothing else: how it is WRITTEN selects no record and decides no sentence, so every
-/// value this queue holds no record under earns one sentence
-/// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]); what the handles this queue ISSUED decide is the other
-/// sentence a visibility update states ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]).
+/// against nothing else: how it is WRITTEN selects no record. What the handles this queue ISSUED
+/// decide is the other sentence a visibility update states
+/// ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]).
 pub fn receipt_handle(queue_arn: &str, record_id: &str, deliveries: u64) -> String {
     let seed = format!("{queue_arn}/{record_id}/{deliveries}");
     let digest = <::sha2::Sha256 as ::sha2::Digest>::digest(seed.as_bytes());

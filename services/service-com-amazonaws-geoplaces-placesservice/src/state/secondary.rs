@@ -215,12 +215,16 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
 ///
 /// A related place is reported as the result it hangs off is, so the rendering
 /// travels as one value rather than as four arguments per member.
+///
+/// Every projection that renders a place BESIDE a result reads it — the related
+/// places here and the crossings in [`NearbyIntersections`] — so each of them is
+/// visible to this service's state and to nothing outside it.
 #[derive(Clone, Copy)]
 pub struct PlaceRendering<'a> {
-    features: RequestedFeatures<'a>,
-    political_view: Option<&'a str>,
-    language: ResultLanguage<'a>,
-    naming: AddressNaming<'a>,
+    pub(super) features: RequestedFeatures<'a>,
+    pub(super) political_view: Option<&'a str>,
+    pub(super) language: ResultLanguage<'a>,
+    pub(super) naming: AddressNaming<'a>,
 }
 
 impl<'a> PlaceRendering<'a> {

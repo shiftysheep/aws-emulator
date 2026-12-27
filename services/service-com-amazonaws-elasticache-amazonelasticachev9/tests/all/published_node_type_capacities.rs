@@ -53,7 +53,7 @@ use crate::node_type_scoped_parameter_inventory::published_node_types;
 /// (M4, R4), the fifth (M5, R5), the Arm generations (M6g, R7g) and the
 /// burstable ones (T2, T3) — so the node type a recorded call happens to quote
 /// is one row of many rather than the whole table.
-const PUBLISHED_VALUES: [(&str, &str, &str, &str); 12] = [
+const PUBLISHED_VALUES: [(&str, &str, &str, &str); 14] = [
     ("redis7", "maxmemory", "cache.t2.micro", "581959680"),
     ("redis7", "maxmemory", "cache.m4.large", "6892593152"),
     ("redis7", "maxmemory", "cache.m4.10xlarge", "166047614239"),
@@ -64,7 +64,7 @@ const PUBLISHED_VALUES: [(&str, &str, &str, &str); 12] = [
         "redis7",
         "client-output-buffer-limit-replica-hard-limit",
         "cache.m6g.16xlarge",
-        "22575769190",
+        "22500029235",
     ),
     (
         "redis7",
@@ -86,6 +86,21 @@ const PUBLISHED_VALUES: [(&str, &str, &str, &str); 12] = [
     ),
     ("memcached1.4", "num_threads", "cache.m4.10xlarge", "40"),
     ("memcached1.4", "num_threads", "cache.t3.micro", "2"),
+    // The 12xlarge and 16xlarge general-purpose sizes, whose published cache
+    // size is the published table's own figure for that size rather than one
+    // read off the ladder around it.
+    (
+        "memcached1.6",
+        "max_cache_memory",
+        "cache.m5.12xlarge",
+        "160900",
+    ),
+    (
+        "memcached1.6",
+        "max_cache_memory",
+        "cache.m6g.16xlarge",
+        "214577",
+    ),
 ];
 
 /// Ask for the engine defaults of `family`, the other read that carries a

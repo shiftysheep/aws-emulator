@@ -28,6 +28,16 @@ use crate::ops::types::{
 /// without reaching past this module.
 pub use ::service_common::page_tokens::PageTokenKey;
 
+/// The alarm a practice run's control condition names, resolved against the Amazon
+/// CloudWatch control plane that owns it.
+mod alarm_conditions;
+
+pub use alarm_conditions::{
+    alarm_name_of, alarm_region, resolved_alarms, ResolvedAlarms, CLOUDWATCH_CONDITION_TYPE,
+    INVALID_ALARM_CONDITION_MESSAGE, INVALID_ALARM_CONDITION_REASON,
+    INVALID_CONDITION_IDENTIFIER_MESSAGE, INVALID_CONDITION_IDENTIFIER_REASON,
+};
+
 /// The managed resources the services that OWN them have registered with ARC,
 /// read from the shared registry they write.
 mod published_resources;
@@ -51,9 +61,9 @@ pub use practice_runs::{
 mod practice_run_shifts;
 
 pub use practice_run_shifts::{
-    alarms_in_alarm_state, practice_run_blocker, practice_run_expiry_time,
-    practice_run_unsupported_availability_zone, unsupported_practice_cancel_shift_type,
-    PRACTICE_BLOCKING_ALARMS_RED_MESSAGE,
+    alarms_in_alarm_state, alarms_in_alarm_state_of, practice_run_blocker,
+    practice_run_expiry_time, practice_run_unsupported_availability_zone,
+    unsupported_practice_cancel_shift_type, PRACTICE_BLOCKING_ALARMS_RED_MESSAGE,
     PRACTICE_BLOCKING_ALARMS_RED_REASON, PRACTICE_IN_BLOCKED_DATES_MESSAGE,
     PRACTICE_IN_BLOCKED_DATES_REASON, PRACTICE_IN_BLOCKED_WINDOWS_MESSAGE,
     PRACTICE_IN_BLOCKED_WINDOWS_REASON, PRACTICE_OUTCOME_ALARMS_RED_MESSAGE,
@@ -63,10 +73,23 @@ pub use practice_run_shifts::{
     UNSUPPORTED_PRACTICE_CANCEL_SHIFT_TYPE_REASON,
 };
 
+/// The outcome ARC reports for a practice run, and when a run reaches a terminal one.
+mod practice_run_outcomes;
+
+pub use practice_run_outcomes::{
+    practice_run_end_due, settle_practice_runs, PracticeRunEnd, PRACTICE_RUN_OUTCOME_FAILED,
+    PRACTICE_RUN_OUTCOME_INTERRUPTED, PRACTICE_RUN_OUTCOME_PENDING, PRACTICE_RUN_OUTCOME_SUCCEEDED,
+};
+
 /// The identifier ARC issues for a zonal shift, and the one site that mints one.
 mod shift_ids;
-
 pub use shift_ids::new_zonal_shift_id;
+
+/// Which of a resource's Availability Zones a shift has taken out of rotation, as the
+/// service that OWNS the resource reads it.
+mod shifted_zones;
+
+pub use shifted_zones::{record_shifted_zones, shifted_zones_of};
 
 /// The refusals every zonal-shift mutation answers, each worded once for the class it
 /// refuses.
@@ -551,6 +574,14 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
     /// so every operation of this service sees one and the same answer to what the
     /// clock has already done.
     ///
+    /// A practice run the clock DOES end is one whose 30 minutes went by with nothing
+    /// stopping it, which is the verdict `SUCCEEDED` names ("the outcome alarm specified
+    /// for the practice run configuration does not go into an `ALARM` state during the
+    /// practice run, and the practice run was not interrupted before it completed the
+    /// expected 30 minute zonal shift", `PracticeRunOutcome`) — so the clock writes it with
+    /// the status, and a run an alarm already ended keeps the verdict that end gave it
+    /// ([`practice_run_outcomes::settle_practice_runs`]).
+    ///
     /// The sweep is over the whole map, which [`prune_completed_shifts`] keeps
     /// bounded, so the work one request does under the state lock is bounded too.
     ///
@@ -562,7 +593,13 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
             }
             match practice_run_shifts::renewed_practice_run_expiry(shift, now) {
                 Some(renewed) => shift.expiry_time = renewed,
-                None => shift.status = ZonalShiftStatus::Expired,
+                None => {
+                    shift.status = ZonalShiftStatus::Expired;
+                    if shift.shift_type == ShiftType::PracticeRun {
+                        shift.practice_run_outcome =
+                            Some(PRACTICE_RUN_OUTCOME_SUCCEEDED.to_string());
+                    }
+                }
             }
         }
     }
@@ -715,13 +752,29 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
     pub fn applied_shift(&self, resource_identifier: &str) -> Option<&ZonalShift> {
         self.active_shifts_for_resource(resource_identifier)
             .into_iter()
-            .min_by(|a, b| {
-                a.shift_type
-                    .precedence()
-                    .cmp(&b.shift_type.precedence())
-                    .then(a.start_time.cmp(&b.start_time))
-                    .then(a.zonal_shift_id.cmp(&b.zonal_shift_id))
-            })
+            .min_by(|a, b| applied_before(a, b))
+    }
+
+    /// The shift in effect for a resource AT `now`: [`Self::applied_shift`] read against the
+    /// clock, so a shift whose expiry `now` has passed — one "the expiry time was exceeded" for
+    /// ([`ZonalShiftStatus`]) whether or not anybody has called — holds nothing, and the shift in
+    /// effect is the next one by precedence that has not expired.
+    ///
+    /// It is the reading for a caller that may not WRITE the expiry the clock has made due: the
+    /// operations of this service materialise it first ([`Self::expire_due_shifts`]) and then take
+    /// [`Self::applied_shift`], while a reading made for another service answers out of the store
+    /// as it stands and changes nothing in it ([`shifted_zones`]).
+    ///
+    /// [`shifted_zones`]: crate::state::shifted_zones_of
+    pub fn applied_shift_at(
+        &self,
+        resource_identifier: &str,
+        now: SystemTime,
+    ) -> Option<&ZonalShift> {
+        self.active_shifts_for_resource(resource_identifier)
+            .into_iter()
+            .filter(|shift| shift.expiry_time > now)
+            .min_by(|a, b| applied_before(a, b))
     }
 
     /// `appliedWeights` for a resource deployed in `availability_zones`: 0 for the
@@ -788,6 +841,20 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
             })
             .collect()
     }
+}
+
+/// Which of two shifts in progress for one resource is the one IN EFFECT: the one whose
+/// [`ShiftType::precedence`] rank is lower, ties broken by the earlier start and then by id, so
+/// the answer is stable.
+///
+/// Stated once, so the shift a read reports as `APPLIED`, the weights it moves and the zone it
+/// takes out of rotation for the owning service cannot be decided differently.
+fn applied_before(a: &ZonalShift, b: &ZonalShift) -> std::cmp::Ordering {
+    a.shift_type
+        .precedence()
+        .cmp(&b.shift_type.precedence())
+        .then(a.start_time.cmp(&b.start_time))
+        .then(a.zonal_shift_id.cmp(&b.zonal_shift_id))
 }
 
 /// The ZONE GROUP of the Availability Zones of the Region the resource

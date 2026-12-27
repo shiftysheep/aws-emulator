@@ -29,6 +29,11 @@ pub use delivery_grant::*;
 mod delivery;
 pub use delivery::*;
 
+/// How a delivery this store's clock has already made due is handed over to the destination
+/// bucket's OWN reads, for the consumer that calls the object store and nothing else.
+mod owed_object_deliveries;
+pub use owed_object_deliveries::*;
+
 use crate::ops::types::{
     ReportDefinition, ReportStatus, ResourceNotFoundException, Tag, ValidationException,
 };

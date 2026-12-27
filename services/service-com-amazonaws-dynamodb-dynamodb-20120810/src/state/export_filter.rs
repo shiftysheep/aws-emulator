@@ -233,7 +233,9 @@ fn filter_entry_too_long() -> RequestError {
 }
 
 /// Hold every entry of the criteria's expression attribute map to the length an entry of it
-/// may carry.
+/// may carry — the one rule of a `FilterSpecification` the EXPORT surface settles ahead of the
+/// table it addresses ([`crate::ops::export_table_to_point_in_time`] states where each rule is
+/// asked), because it is settled by reading the entry and names nothing of any table.
 ///
 /// Each entry maps a token to what it stands for, and this surface bounds the entry rather
 /// than one half of it: the KEY is the token an expression writes — "one or more substitution
@@ -252,6 +254,16 @@ fn filter_entry_too_long() -> RequestError {
 ///
 /// A values entry's VALUE is an attribute value rather than a name, and is held to the rules
 /// every value a request carries is held to ([`check_bare_substituted_value`]).
+pub fn check_export_filter_entry_lengths(
+    stated: Option<&FilterSpecification>,
+) -> Result<(), RequestError> {
+    match stated {
+        Some(stated) => check_filter_expression_attribute_map(stated),
+        None => Ok(()),
+    }
+}
+
+/// That bound over the two halves of every entry.
 fn check_filter_expression_attribute_map(
     stated: &FilterSpecification,
 ) -> Result<(), RequestError> {
@@ -277,13 +289,13 @@ fn check_filter_expression_attribute_map(
 /// criteria in: everything about those criteria that the REQUEST alone decides.
 ///
 /// A stage of its own because of WHAT it asks. None of the rules here depends on the
-/// table the criteria are read against, so none of them needs that table in hand: criteria no
-/// table could be exported with are refused as the malformed request they are. The export
+/// table the criteria are read against, so none of them needs that table in hand; the export
 /// nevertheless asks them once the SOURCE TABLE it addresses has been FOUND
 /// (`crate::ops::export_table_to_point_in_time` states why), because that table is what the
-/// operation exports. What the TABLE settles about them — the key schema a key condition binds
-/// to, and the attributes a path may reach inside — is bound to it afterwards
-/// ([`Self::bound_to`]).
+/// operation exports. The one rule asked AHEAD of that lookup is the SIZE of an entry of the
+/// substitution map ([`check_export_filter_entry_lengths`]). What the TABLE settles about the
+/// criteria — the key schema a key condition binds to, and the attributes a path may reach
+/// inside — is bound to it afterwards ([`Self::bound_to`]).
 #[derive(Debug)]
 pub struct StatedExportFilter {
     /// The condition over the items, in the form both reads of this service state it
@@ -328,16 +340,17 @@ impl StatedExportFilter {
     /// The criteria `stated` states, with every rule the REQUEST alone decides asked of them
     /// — in the order a read of the same table asks them in:
     ///
-    /// * each entry of the expression attribute map is inside the length its halves may
-    ///   carry ([`check_filter_expression_attribute_map`]), which is settled first because an
-    ///   entry no expression could write or resolve names nothing whichever expressions were
-    ///   sent beside it;
     /// * the VALUES the criteria compare against, held to the documented rules for their
     ///   types exactly as a value a read compares against is;
     /// * each expression, read by the parser of the member it arrived in — so a text none of
     ///   those languages can read is refused before any item is selected;
     /// * both substitution tables, held to the expressions beside them: every token an
     ///   expression dereferences is defined, and every token defined is referenced.
+    ///
+    /// The SIZE of each entry of the expression attribute map is settled before this, ahead of
+    /// the table the request addressed ([`check_export_filter_entry_lengths`]): an entry no
+    /// expression could write or resolve names nothing whichever expressions were sent beside
+    /// it, and nothing of any table.
     pub fn of(stated: Option<&FilterSpecification>) -> Result<Self, RequestError> {
         let Some(stated) = stated else {
             return Ok(Self::unfiltered());

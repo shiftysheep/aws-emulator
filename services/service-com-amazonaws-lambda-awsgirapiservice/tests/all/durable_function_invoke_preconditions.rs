@@ -10,9 +10,11 @@
 //!    A `DurableExecutionName` names the execution such an invocation starts and makes no
 //!    invocation durable, so a function that is not durable RUNS every invocation it is sent,
 //!    however often one name is reused, and answers no `DurableExecutionArn` for any of them.
-//! 2. **A `DurableExecutionArn` whose function part names a function that is not durable
-//!    addresses no execution**, and the missing resource is the FUNCTION — the same answer a
-//!    handle naming a function nobody created gets.
+//! 2. **A `DurableExecutionArn` addresses no execution of a function that never started one**,
+//!    and WHICH resource is missing follows from whether the handle's function part names a
+//!    function this account holds: a function nobody created is the missing FUNCTION, while one
+//!    this account holds that is not durable has simply started no such execution, so the
+//!    missing resource is the EXECUTION.
 //! 3. **Response streaming is not a way a durable function is invoked**, so an
 //!    `InvokeWithResponseStream` against one is refused before the function is reached.
 //! 4. **A synchronous invocation reports what the execution it started came to**, so one whose
@@ -67,6 +69,10 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The WHOLE sentence the durable-execution API date answers for a function it cannot resolve.
 const FUNCTION_NOT_FOUND: &str = "Function not found";
+
+/// The WHOLE sentence it answers for a handle whose function it DOES hold but which has started
+/// no such execution.
+const EXECUTION_NOT_FOUND: &str = "Durable Execution does not exist";
 
 /// A .zip deployment package holding `source` as the handler's module.
 fn package(source: &str) -> Vec<u8> {
@@ -233,18 +239,23 @@ async fn a_function_that_is_not_durable_runs_every_invocation_and_starts_no_exec
 }
 
 #[tokio::test]
-async fn a_handle_naming_a_function_that_is_not_durable_is_the_not_found_of_the_function() {
+async fn a_handle_naming_a_function_that_started_no_execution_names_the_missing_resource() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let plain = "plain-read-under";
     let absent = "no-such-function-at-all";
     create_runnable_function(&router, &engine, plain, PLAIN_HANDLER, None).await;
 
-    // The rows differ along the function the handle names: one this account HOLDS that is not
-    // a durable function, and one nobody created — the same missing resource either way.
-    let rows: &[(&str, &str)] = &[
-        ("a function this account holds that is not durable", plain),
-        ("a function nobody created", absent),
+    // The rows differ along the function the handle names, and so along WHICH resource the
+    // handle fails to address: one this account HOLDS that is not a durable function, which has
+    // started no such execution, and one nobody created, which is the missing function itself.
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "a function this account holds that is not durable",
+            plain,
+            EXECUTION_NOT_FOUND,
+        ),
+        ("a function nobody created", absent, FUNCTION_NOT_FOUND),
     ];
     // …and along which operation is driven: every read and lifecycle move addressed by a
     // handle that models the not-found.
@@ -256,7 +267,7 @@ async fn a_handle_naming_a_function_that_is_not_durable_is_the_not_found_of_the_
         ("StopDurableExecution", "POST", "/stop", json!({})),
     ];
 
-    for (case, function) in rows {
+    for (case, function, missing) in rows {
         let handle = durable_handle(function, "an-execution", "0123456789abcdef0123456789abcdef");
         for (operation, method, suffix, body) in operations {
             let answered = json_call(
@@ -287,8 +298,8 @@ async fn a_handle_naming_a_function_that_is_not_durable_is_the_not_found_of_the_
                     .get("Message")
                     .or_else(|| reported.get("message"))
                     .and_then(Value::as_str),
-                Some(FUNCTION_NOT_FOUND),
-                "case {operation} on {case:?}: expected the missing function's own sentence, got \
+                Some(*missing),
+                "case {operation} on {case:?}: expected {missing:?}, got \
                  {}",
                 String::from_utf8_lossy(&answered.body)
             );

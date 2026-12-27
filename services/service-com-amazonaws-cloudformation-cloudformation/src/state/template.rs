@@ -3124,6 +3124,23 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // [`crate::state::provisioning::cognito_user_pool`].)
             | COGNITO_IDENTITY_POOL
             | COGNITO_USER_POOL
+            // The three AWS Systems Manager MAINTENANCE WINDOW types are in that same
+            // position: each is identified by the id that service MINTED for it (the window's
+            // `mw-…` and the UUID of a target and of a task, which is what each type's `Ref`
+            // returns — [`identity_is_service_assigned`] names all three), and
+            // `UpdateMaintenanceWindow`, `UpdateMaintenanceWindowTarget` and
+            // `UpdateMaintenanceWindowTask` each take that id together with a new name. So
+            // renaming one is a modification of the resource — the targets and tasks registered
+            // with a window survive it — and never a recreation; the create-only properties of
+            // each are the ones no call of that service takes at all
+            // ([`replacement_properties`]). (A State Manager ASSOCIATION is NOT one of them:
+            // `UpdateAssociation` does carry an `AssociationName`, but that service refuses the
+            // update of an association created for an `InstanceId` outright, so a declaration
+            // stating another name asks for an association this stack can only make by creating
+            // it.)
+            | crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW
+            | crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET
+            | crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TASK
     )
 }
 
@@ -3457,6 +3474,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // `CustomActionArn` every call of that service on an action takes, which is the value its
     // `Ref` returns too.
     CHATBOT_CUSTOM_ACTION,
+    // The AWS Support Authorization SUPPORT PERMIT, publishing the ARN that service stores it
+    // under — the value its `Ref` returns too — and the identifier that ARN carries, both
+    // computed from the `Name` the declaration states. (The status the permit is in and the
+    // instant it was created at are that service's to report, so neither is computed here.)
+    SUPPORTAUTHZ_SUPPORT_PERMIT,
     // The CloudHSM cluster, publishing the ARN built around the id that service mints for it
     // and the read-only values it reports for the cluster.
     CLOUDHSM_CLUSTER,

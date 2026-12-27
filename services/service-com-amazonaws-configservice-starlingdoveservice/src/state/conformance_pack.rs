@@ -68,6 +68,44 @@ pub const CONFORMANCE_PACK_KIND_IS_FIXED_MESSAGE: &str =
 pub const RESOURCE_TYPE_FILTER_REQUIRED_MESSAGE: &str =
     "Resource type filter is mandatory to use resource ID filter";
 
+/// Why the Amazon S3 location a conformance pack's deployment would store the pack's
+/// template at is not one Config can store it at, or `None` for one it can.
+///
+/// `DeliveryS3Bucket` is "the name of the Amazon S3 bucket where Config stores conformance
+/// pack templates" (`PutConformancePackRequest$DeliveryS3Bucket`), so a deployment that
+/// names one stores the template there as part of deploying the pack: a location it cannot
+/// be stored at is a resource of the deployment's that cannot be created, exactly as a
+/// declared Config rule the account could not create is ([`super::unusable_config_rule`]).
+/// A bucket is Amazon S3's own resource, so the only thing that can say it is not there is
+/// that service's own answer ([`super::delivery_bucket_is_absent`]), which is also what
+/// establishes NOTHING where there is no object store to ask — on which no deployment is
+/// failed.
+///
+/// `bucket` is the name the request carried, where it carried one; the member's own
+/// `@length(min: 0)` admits the empty string, which names no bucket at all, so a deployment
+/// carrying it stores the template nowhere and has no location to judge. The key prefix
+/// beside it addresses an object WITHIN that bucket, so it is reached only through the
+/// bucket and is not judged on its own.
+///
+/// The answer is a REASON for a deployment that could not be performed, naming the bucket
+/// the request asked the template to be stored in.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn unusable_conformance_pack_delivery_location(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    bucket: Option<&str>,
+) -> Option<String> {
+    let bucket = bucket.filter(|name| !name.is_empty())?;
+    if !super::delivery_bucket_is_absent(callback, region, bucket).await {
+        return None;
+    }
+    Some(format!(
+        "the conformance pack template cannot be stored in the Amazon S3 bucket {bucket}, \
+         which Amazon S3 does not hold"
+    ))
+}
+
 /// One conformance pack deployed in this account and Region.
 ///
 /// A conformance pack is deployed as a CloudFormation stack, which is why the pack

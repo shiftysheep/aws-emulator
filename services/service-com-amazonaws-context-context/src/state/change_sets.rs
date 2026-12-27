@@ -14,6 +14,11 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::ops::types::ChangeSetSummary;
+
+/// The sequence a change-set page cursor names, so a cursor minted for one
+/// collection cannot be replayed against another.
+const CHANGE_SET_PAGE_TOKEN_PREFIX: &str = "change-sets:";
 
 /// The prefix of a `ChangeSetId`, as the model's own examples write one
 /// (`cs-8e1f3a5c7b9d4e2f6a0c1b3d5e7f9a2b`).
@@ -114,6 +119,28 @@ impl StoredChangeSet {
     pub fn is_published(&self) -> bool {
         self.status == CHANGE_SET_STATUS_PUBLISHED
     }
+
+    /// The record as a listing reports it: "A summary of a change set's latest
+    /// version, as returned by ListChangeSets", which carries the change set's
+    /// metadata and none of its operations.
+    ///
+    /// Every member comes from the stored record, so a listed summary and a
+    /// `GetChangeSet` of the same change set can never disagree.
+    pub fn summary(&self) -> ChangeSetSummary {
+        ChangeSetSummary {
+            id: self.id.clone(),
+            agent_context_id: self.agent_context_id.clone(),
+            status: self.status.clone(),
+            created_at: timestamp(self.created_at),
+            updated_at: timestamp(self.updated_at),
+            access_control: Some(self.access_control.clone()),
+            generated_by: self.generated_by.clone(),
+            // "Absent when AWS Context gave no reason": the activities this service
+            // writes change sets for give none, which is what `GetChangeSet` reports
+            // for the same record.
+            status_reason: None,
+        }
+    }
 }
 
 impl ComAmazonawsContextContextState {
@@ -153,17 +180,79 @@ impl ComAmazonawsContextContextState {
             .filter(|change_set| change_set.agent_context_id == agent_context_id)
             .cloned()
     }
+
+    /// One page of the change-set listing of the agent context `agent_context_id`:
+    /// the summaries of the stored change sets the request's filters admit, at most
+    /// `page_size` of them, and the token the NEXT page resumes after — `None` when
+    /// nothing is left over. The whole answer is `None` when `next_token` is a value
+    /// this store did not mint, which the caller refuses.
+    ///
+    /// The filters are the operation's own: `status` is required, so only the change
+    /// sets standing in it are reported; `accessControl` keeps only the change sets
+    /// carrying the value it names ("If you omit it, every change set in the status
+    /// is listed"); and `generatedBy` keeps only the change sets that activity wrote
+    /// ("If you omit it, change sets from every activity are listed. A change set
+    /// without a `generatedBy` … matches no value").
+    ///
+    /// The order is the operation's own — "Lists an agent context's change sets that
+    /// have the specified `status`, newest first" — so the walk is over when each
+    /// change set was CREATED, the insertion sequence breaking a tie between two
+    /// created in the same instant, which is what makes the order total and so a
+    /// cursor over it sound.
+    pub fn change_set_page(
+        &self,
+        agent_context_id: &str,
+        status: &str,
+        access_control: Option<&str>,
+        generated_by: Option<&str>,
+        next_token: Option<&str>,
+        page_size: usize,
+    ) -> Option<(Vec<ChangeSetSummary>, Option<String>)> {
+        let resume_after = match next_token {
+            None => None,
+            Some(token) => Some(decode_page_cursor(
+                &self.page_token_key,
+                CHANGE_SET_PAGE_TOKEN_PREFIX,
+                token,
+            )?),
+        };
+        let (page, resume_at) = page_of(
+            self.change_sets
+                .values()
+                .filter(|record| record.agent_context_id == agent_context_id)
+                .filter(|record| record.status == status)
+                .filter(|record| {
+                    access_control.is_none_or(|wanted| record.access_control == wanted)
+                })
+                .filter(|record| {
+                    generated_by
+                        .is_none_or(|wanted| record.generated_by.as_deref() == Some(wanted))
+                })
+                .map(|record| (record_cursor(record.created_at, record.seq), record)),
+            resume_after,
+            page_size,
+        );
+        Some((
+            page.iter().map(|record| record.summary()).collect(),
+            resume_at.map(|cursor| {
+                encode_page_cursor(&self.page_token_key, CHANGE_SET_PAGE_TOKEN_PREFIX, cursor)
+            }),
+        ))
+    }
 }
 
-/// The modelled 404 for a change set this agent context does not hold.
+/// The modelled 404 for a change set this account does not hold under the agent
+/// context the request named.
 ///
 /// `ResourceType` carries no value for a change set, so the member every refusal of
 /// this service fills with the kind it addressed is absent here; a change set carries
 /// no ARN in this model either ("The change set's opaque instance ID. Requests take
-/// it as `changeSetId`"), so the sentence names it by the id the request sent.
+/// it as `changeSetId`"), so the sentence names it by the id the request sent, and
+/// spells the kind the way the service's own refusal does — one word, as the shape
+/// `ChangeSetId` and the member `changeSetId` write it.
 pub fn change_set_not_found(change_set_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!("Change set not found: {change_set_id}"),
+        message: format!("ChangeSet not found: {change_set_id}"),
         resource_id: Some(change_set_id.to_string()),
         resource_type: None,
     }

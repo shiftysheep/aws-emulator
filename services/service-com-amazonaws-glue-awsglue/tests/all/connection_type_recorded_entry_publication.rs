@@ -170,15 +170,15 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         case: "that platform's own token endpoint",
         connection_type: "BLACKBAUD",
         key: "TokenUrl",
-        description: Some("Blackbaud Raiser's Edge token URL."),
+        description: Some("Blackbaud's token URL."),
         display_name: None,
         default_value: Some("https://oauth2.sky.blackbaud.com/token"),
-        required: false,
-        property_type: "READ_ONLY",
+        required: true,
+        property_type: "USER_INPUT",
         // A connector whose catalog records no grant of its own admits the modelled set, and
         // the token endpoint every one of them obtains its token at is due of each.
         grants: ALL_MODELLED_GRANTS,
-        validated: false,
+        validated: true,
     },
     Oauth2Row {
         case: "a business-intelligence platform's own account of its token endpoint",

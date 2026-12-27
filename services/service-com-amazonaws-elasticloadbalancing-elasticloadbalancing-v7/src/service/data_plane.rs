@@ -89,6 +89,7 @@ use ::service_common::data_plane_addressing::{
 use ::smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use super::stickiness::{self, Stickiness};
+use super::desync_mitigation;
 use crate::state::{service_state, ListenerEntry, LoadBalancer, STATE_IN_SERVICE};
 
 /// The segment that names THIS service's data plane behind [`EMULATOR_PATH_NAMESPACE`].
@@ -590,6 +591,31 @@ async fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtR
         record.settle_instance_health(&observed, now);
         let record = &*record;
         let listener = listener_addressed(record, resolved.addressed_port, protocols);
+        // What the load balancer's desync mitigation mode makes of this request's framing,
+        // read off the attribute the control plane persisted
+        // ([`super::desync_mitigation`]): a request the mode refuses is answered HERE, on the
+        // listener's own request path, so no connection to a registered instance is made for
+        // it at all.
+        if listener.is_some_and(|listener| {
+            // One `(name, value)` per header field as the wire carried it: a request may carry
+            // a framing field more than once, which is itself part of how it is framed.
+            let headers: Vec<(&str, &str)> = req.headers().iter().collect();
+            desync_mitigation::refuses(
+                record.attributes.desync_mitigation_mode(),
+                &listener.protocol,
+                req.method(),
+                &headers,
+            )
+        }) {
+            ::tracing::info!(
+                load_balancer = %resolved.load_balancer_name,
+                region = %resolved.region,
+                method = %req.method(),
+                status = desync_mitigation::REFUSED_FRAMING_STATUS,
+                "the load balancer answered a request its desync mitigation mode refuses"
+            );
+            return rendered(desync_mitigation::REFUSED_FRAMING_STATUS, None);
+        }
         answered(
             record,
             listener,

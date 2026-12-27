@@ -19,7 +19,8 @@
 //! adds no second copy of it.
 
 use crate::lifecycle::{
-    assert_published_cname, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
+    assert_published_cname, assert_reserved_cname, wait_for_status, wait_for_status_in_region,
+    Emulator, SOLUTION_STACK,
     TEST_REGION,
 };
 
@@ -462,9 +463,17 @@ async fn create_environment_holds_the_same_cname_rule() {
         "case \"another region\": the same prefix names another CNAME there, got {} and body {}",
         elsewhere.status, elsewhere.body
     );
-    wait_for_status(&emulator, "another region", "taken-env-elsewhere", "Ready").await;
+    wait_for_status_in_region(
+        &emulator,
+        "eu-central-1",
+        "another region",
+        "taken-env-elsewhere",
+        "Ready",
+    )
+    .await;
     let published = emulator
-        .call(
+        .call_in_region(
+            "eu-central-1",
             "DescribeEnvironments",
             &[("EnvironmentNames.member.1", "taken-env-elsewhere")],
         )

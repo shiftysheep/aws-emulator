@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{
-    call, create_vault, error_code, router, start_job, string_at, ACCOUNT, PAST_SETTLE, REGION,
+    call, completed_recovery_point, create_vault, error_code, router, start_job, string_at,
+    ACCOUNT, PAST_SETTLE, REGION,
 };
 
 /// The vault every case backs its resources up into and copies into.
@@ -106,9 +107,9 @@ async fn given_copies(router: &MultiServiceRouter, resources: &[&str]) -> Vec<(S
             "setup {resource:?}: StartBackupJob answered {status} {backup}"
         );
         let point = string_at(&backup, "RecoveryPointArn");
-        // A copy reads a recovery point whose backup has finished, so the point is
-        // addressable only once the clock has settled it.
-        std::thread::sleep(PAST_SETTLE);
+        // A copy reads a recovery point whose backup has finished, so the point is looked at
+        // again until the clock has settled it.
+        completed_recovery_point(router, resource, VAULT, &point).await;
         let (status, copy) = call(
             router,
             "PUT",

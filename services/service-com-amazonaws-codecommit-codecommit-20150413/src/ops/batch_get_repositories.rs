@@ -104,7 +104,12 @@ use super::types::*;
 /// 100."): a request of this many names is served and the first one past it is refused.
 /// The limit is not modelled — `RepositoryNameList` declares no `@length` — so it is the
 /// operation's rule rather than a constraint the request boundary can check.
-const MAX_REPOSITORY_NAMES: usize = 25;
+///
+/// `pub(crate)` so the authorization gate in front of every operation
+/// ([`crate::service::identity_authorization`]) bounds the repositories one request can
+/// make it judge by the maxima the operations themselves enforce, rather than by a second
+/// figure of its own.
+pub(crate) const MAX_REPOSITORY_NAMES: usize = 25;
 
 /// The `errorCode` an entry of `errors` carries for a name the account holds no
 /// repository for: the value `BatchGetRepositoriesErrorCodeEnum` declares for that

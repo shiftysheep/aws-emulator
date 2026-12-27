@@ -2,9 +2,9 @@
 
 //! End-to-end coverage of ONE rule about the feature statuses a hosted-zone projection
 //! reports: a projection reports the accelerated-recovery status THIS ZONE is in — the
-//! status an accepted `UpdateHostedZoneFeatures` left, and the OFF status for a zone no
-//! features request has ever touched — and NOTHING for a private zone, which the feature
-//! cannot be configured on at all. The zone's own read
+//! status an accepted `UpdateHostedZoneFeatures` left — and NOTHING for a zone that holds no
+//! setting of the feature: one no features request has ever touched, and a private zone,
+//! which the feature cannot be configured on at all. The zone's own read
 //! and a ROW of the account-wide listing agree about that status; a row carries the slimmer
 //! container Route 53 answers a listing with around it.
 //!
@@ -13,8 +13,8 @@
 //! reported by the same rule wherever a zone is projected — the create, the
 //! single read, the comment update and both listings alike — so no two of those
 //! readers can disagree about the setting the zone holds. The WRITE path reads a zone
-//! nothing configured the same way the read reports it — the feature is off for it — which
-//! is what makes a disable against such a zone a refusal rather than a no-op.
+//! nothing configured as one whose feature is off, which is what makes a disable against
+//! such a zone a refusal rather than a no-op.
 //!
 //! One zone read by one operation is ONE row of that class, so the tables below span it:
 //! the states a zone's accelerated-recovery setting can be in (none at all, both settings
@@ -76,17 +76,15 @@ impl ZoneRow {
     }
 
     /// The status a projection of this row's zone reports while nothing has configured the
-    /// feature on it: the OFF status on a PUBLIC zone, which has the feature and has not
-    /// turned it on, and NOTHING on a private zone, which the feature cannot be configured
-    /// on at all.
+    /// feature on it: NOTHING, on a public zone as on a private one, because the member
+    /// reports a setting the zone holds and such a zone holds none.
     fn fresh_status(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 
     /// The status a single-zone projection must report for this row's zone in `state`: the
-    /// status of the SETTING an accepted update left, the off status while nothing has
-    /// configured the feature, and nothing at all for a private zone, whose updates are
-    /// refused.
+    /// status of the SETTING an accepted update left, and nothing at all for a zone holding
+    /// no setting — a private zone, whose updates are refused, among them.
     fn single_zone_status(&self, state: &HeldState) -> Option<&'static str> {
         if self.private {
             return None;
@@ -146,8 +144,8 @@ struct HeldState {
     /// The settings to ask `UpdateHostedZoneFeatures` for, in order.
     updates: &'static [bool],
     /// The status the zone is IN in this state, which is also the status to wait for before
-    /// the readers are asserted — the off status for a zone nothing configured the feature
-    /// on, which is where every public zone starts.
+    /// the readers are asserted — nothing at all for a zone no update has configured the
+    /// feature on, which is where every zone starts.
     held: Option<&'static str>,
 }
 
@@ -159,7 +157,7 @@ fn settled_states() -> [HeldState; 3] {
         HeldState {
             case: "nothing ever configured the feature",
             updates: &[],
-            held: Some(ACCELERATED_RECOVERY_DISABLED),
+            held: None,
         },
         HeldState {
             case: "an accepted enable that settled",
@@ -236,8 +234,8 @@ async fn seed_zone(
         row.case, created.status, created.body
     );
     let zone_id = bare_zone_id(&created);
-    // A zone is created with the feature off, whatever its config block says, so the
-    // create's own projection reports the off status for a public zone and no status for a
+    // A zone is created holding no setting of the feature, whatever its config block says,
+    // so the create's own projection reports no status of it for a public zone as for a
     // private one.
     assert_single_zone(row.case, "CreateHostedZone", &created, row.fresh_status());
 
@@ -261,9 +259,9 @@ async fn seed_zone(
 #[tokio::test]
 async fn every_reader_reports_only_the_status_the_zone_holds() {
     // The rule: a projection reports the status the zone IS IN for the feature — the status
-    // an accepted update settled on, and the off status while nothing has configured it,
-    // where a public zone starts — the same answer from every reader, because they all
-    // project the same zone, and no status at all for a private zone. The rows cross
+    // an accepted update settled on, and nothing at all while nothing has configured it,
+    // where every zone starts — the same answer from every reader, because they all
+    // project the same zone. The rows cross
     // the states the setting can be settled in (none, on, off) with every zone of the table.
     for state in settled_states() {
         for (index, row) in zone_rows().iter().enumerate() {
@@ -340,11 +338,11 @@ async fn every_reader_reports_only_the_status_the_zone_holds() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_zone_reports_the_off_status_until_a_toggle_and_the_settled_one_after() {
+async fn a_zone_reports_no_status_until_a_toggle_and_the_settled_one_after() {
     // The point of the rule, on ONE zone: its own read and the account-wide listing's
-    // slimmer row report the SAME status at every stop — the off status the zone is created
-    // in, the on status once an accepted enable has settled, and the off status again once
-    // an accepted disable has. The rows span the zones the feature can be
+    // slimmer row report the SAME status at every stop — no status at all while the zone
+    // holds no setting, the on status once an accepted enable has settled, and the off
+    // status once an accepted disable has. The rows span the zones the feature can be
     // configured on.
     let router = router();
     for (index, row) in zone_rows().iter().filter(|row| !row.private).enumerate() {
@@ -374,7 +372,7 @@ async fn a_zone_reports_the_off_status_until_a_toggle_and_the_settled_one_after(
         assert_eq!(
             seen.as_deref(),
             row.fresh_status(),
-            "case {:?}: the listing reports the status the zone is in, and nothing has \
+            "case {:?}: the listing reports the status the zone holds, and nothing has \
              configured the feature on it yet, so expected {:?}, got {seen:?}; body {}",
             row.case,
             row.fresh_status(),

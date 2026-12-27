@@ -183,9 +183,23 @@ async fn listed_keys(router: &MultiServiceRouter) -> Vec<String> {
     keys
 }
 
-/// The LINES of the log file object `key` holds: the object fetched through `GetObject` and
-/// decompressed, which is what a reader of a bucket of flow logs does with one.
+/// The RECORD lines of the log file object `key` holds: the object fetched through `GetObject`
+/// and decompressed, which is what a reader of a bucket of flow logs does with one — without the
+/// HEADER line it opens with, which names the columns of the records under it rather than being
+/// one of them (Amazon VPC User Guide, "Flow log files": a plain-text flow log file carries a
+/// header row, which is why the Athena table over these objects skips a line). The header itself
+/// is asserted in [`the_file_opens_with_a_header_naming_its_columns`].
 async fn object_lines(case: &str, router: &MultiServiceRouter, key: &str) -> Vec<String> {
+    let mut lines = object_file_lines(case, router, key).await;
+    if lines.is_empty() {
+        return lines;
+    }
+    lines.remove(0);
+    lines
+}
+
+/// Every line of that object, the header line included.
+async fn object_file_lines(case: &str, router: &MultiServiceRouter, key: &str) -> Vec<String> {
     let (status, body) = s3(router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
     assert_eq!(
         status,
@@ -715,6 +729,78 @@ async fn an_s3_flow_log_delivers_its_records_as_log_file_objects() {
                 "case {case:?}: expected records of {interface}, got {interfaces:?}"
             );
         }
+    }
+}
+
+/// RULE: the delivered plain-text log file OPENS with a header line naming the columns of the
+/// records under it — the flow log's own `LogFormat` with each `${field-id}` token replaced by
+/// the field it names — so a reader learns the layout of the records from the file itself.
+///
+/// The rows differ along what the rule generalises over: the field set and the field order of
+/// the format the records are written under.
+#[tokio::test]
+async fn the_file_opens_with_a_header_naming_its_columns() {
+    let case = "the header line of a delivered log file";
+    let (router, engine, image_id) = emulator();
+    given_bucket(&router).await;
+    let (vpc_id, subnet_id) = given_network(case, &router).await;
+    let client_group = given_group(case, &router, &vpc_id, "flow-log-header-client").await;
+    let server_group = given_group(case, &router, &vpc_id, "flow-log-header-server").await;
+    admit(case, &router, &server_group, ADMITTED_PORT).await;
+    let (server_id, server_address, _) =
+        launch(case, &router, &image_id, &subnet_id, &server_group).await;
+    let (client_id, _, _) = launch(case, &router, &image_id, &subnet_id, &client_group).await;
+    await_boot(case, &router, &engine, &server_id).await;
+    await_boot(case, &router, &engine, &client_id).await;
+
+    // (case, the `LogFormat` the flow log is created with, the header its files open with)
+    let rows: [(&str, Option<&str>, &str); 2] = [
+        (
+            "the documented default format",
+            None,
+            "version account-id interface-id srcaddr dstaddr srcport dstport protocol packets \
+             bytes start end action log-status",
+        ),
+        (
+            "a custom format of four fields in an order of its own",
+            Some("${action} ${srcaddr} ${dstaddr} ${log-status}"),
+            "action srcaddr dstaddr log-status",
+        ),
+    ];
+    let mut minted: Vec<(&str, &str, String)> = Vec::new();
+    for (row, log_format, header) in rows {
+        let mut params = vec![
+            param("ResourceType", "VPC"),
+            param("ResourceId.1", &vpc_id),
+            param("TrafficType", "ALL"),
+            param("LogDestinationType", "s3"),
+            param("LogDestination", &format!("arn:aws:s3:::{BUCKET}")),
+        ];
+        if let Some(log_format) = log_format {
+            params.push(param("LogFormat", log_format));
+        }
+        let body = ok_body(row, &router, "CreateFlowLogs", &params).await;
+        let flow_log_id = element(&body, "item")
+            .unwrap_or_else(|| panic!("case {row:?}: CreateFlowLogs must mint a flow log: {body}"));
+        minted.push((row, header, flow_log_id));
+    }
+    connect_from_guest(&engine, &client_id, &server_address, ADMITTED_PORT);
+
+    for (row, header, flow_log_id) in &minted {
+        let keys = await_objects(row, &router, flow_log_id).await;
+        let key = keys
+            .first()
+            .unwrap_or_else(|| panic!("case {row:?}: the flow log must deliver an object"));
+        let lines = object_file_lines(row, &router, key).await;
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some(*header),
+            "case {row:?}: expected the file to open with the header {header:?}, got {lines:?}"
+        );
+        assert!(
+            lines.len() > 1,
+            "case {row:?}: expected records under the header, got {lines:?}"
+        );
     }
 }
 

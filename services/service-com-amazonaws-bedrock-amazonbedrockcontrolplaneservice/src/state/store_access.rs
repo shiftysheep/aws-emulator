@@ -130,6 +130,32 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         }
     }
 
+    /// Whether `policy_arn` names a policy id THIS account's service could have ISSUED: the
+    /// id behind the policy's resource type is one of the form this store's mint writes, and
+    /// the mint ordinal it carries ([`minted_id_ordinal`]) is within the count of policies
+    /// this store has minted.
+    ///
+    /// A policy id is MINTED by the service and never chosen by a caller
+    /// ([`Self::mint_automated_reasoning_policy_id`]), so an ordinal this store never reached
+    /// names no policy of this account at any point in its life — neither one it holds nor one
+    /// it has deleted — while every id it DID mint stays readable here after the policy itself
+    /// is gone, which is what keeps a deleted policy's ARN answerable as the policy that is
+    /// missing rather than as one of somebody else's.
+    ///
+    /// The VERSION suffix the ARN may carry is not part of the id, so it is split off first:
+    /// a version addresses a revision of the policy the id names, which is the same policy
+    /// whoever holds it. The reading itself is the one every family whose ARN this service
+    /// mints shares ([`Self::issued_resource_id`], `crate::state::issued_resource_ids`).
+    #[must_use]
+    pub fn issued_automated_reasoning_policy_id(&self, policy_arn: &str) -> bool {
+        let (base_arn, _) = automated_reasoning_policy_arn_parts(policy_arn);
+        ::service_common::arn::resource_id_of_type(
+            base_arn,
+            AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
+        )
+        .is_some_and(|id| self.issued_resource_id(AUTOMATED_REASONING_POLICY_RESOURCE_TYPE, id))
+    }
+
     /// The `ResourceNotFoundException` message an `AutomatedReasoningPolicyArn` that
     /// [`Self::automated_reasoning_policy_revision`] resolves to NOTHING is refused with.
     ///

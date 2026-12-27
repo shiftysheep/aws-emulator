@@ -87,6 +87,11 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # may do to the stream the request names, so both the role's documents and the destination are
 # the owning services' own.
 service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
+# `tests/all/appflow_flow_run_ingestion.rs` mounts Amazon SQS beside this service, Amazon
+# AppFlow (this crate's own dependency) and Amazon S3: the records an ingest cannot key are
+# published to the domain's dead-letter queue, which that queue's owning service holds and
+# serves the reads of.
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

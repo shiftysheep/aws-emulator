@@ -50,7 +50,7 @@ struct Reading {
     spends_millis: u64,
 }
 
-/// The table. Its expectations are computed from the documented reading — a quarter of the
+/// The table. Its expectations are computed from the documented reading — two fifths of the
 /// seconds named, held between the window a watching client samples a hold over
 /// ([`FLOOR_WORK_SPANS`] span of `state::CONTAINER_WORK_SPAN`, 3 s) and [`CAP_PERIODS`]
 /// publish periods of the series the capacity is reported on (`state::PUBLISH_INTERVAL`, 60 s),
@@ -88,36 +88,36 @@ const READINGS: &[Reading] = &[
         spends_millis: 3_000,
     },
     Reading {
-        // Past four times the floor: a quarter of the seconds named decides.
+        // Past the floor's reach: the share of the seconds named decides.
         case: "a wait of eighteen seconds",
         stated_millis: 18_000,
-        spends_millis: 4_500,
+        spends_millis: 7_200,
     },
     Reading {
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 7_500,
+        spends_millis: 12_000,
     },
     Reading {
-        // At the span a container holding no host's capacity is capped at: past this, a client
+        // Past the span a container holding no host's capacity is capped at: here a client
         // reading the host's capacity — which has to wait for a whole period to close before it
         // can read one at all — is given longer.
         case: "a wait of two minutes",
         stated_millis: 120_000,
-        spends_millis: 30_000,
+        spends_millis: 48_000,
     },
     Reading {
         case: "a wait of ten minutes",
         stated_millis: 600_000,
-        spends_millis: 150_000,
+        spends_millis: 240_000,
     },
     Reading {
+        // At the cap: two and a half times the cap in seconds named.
         case: "a wait of fifteen minutes",
         stated_millis: 900_000,
-        spends_millis: 225_000,
+        spends_millis: 300_000,
     },
     Reading {
-        // At the cap: four times the cap in seconds named.
         case: "a wait of half an hour",
         stated_millis: 1_800_000,
         spends_millis: 300_000,
@@ -212,8 +212,9 @@ fn the_hosted_reading_is_bounded_and_never_falls_as_the_wait_grows() {
 #[test]
 fn the_two_readings_agree_until_the_narrower_cap_binds() {
     // Short waits: both readings are the ordered span, so they are the same reading — up to and
-    // including the longest wait neither cap binds, which is four times the narrower of the two.
-    for seconds in [0_u64, 1, 3, 6, 30, 60, 120, 180, 240] {
+    // including the longest wait neither cap binds, which is the wait whose share is exactly the
+    // narrower of the two caps.
+    for seconds in [0_u64, 1, 3, 6, 30, 60, 67] {
         let stated = Duration::from_secs(seconds);
         let hosted = published_period_wait_ceiling(stated);
         let unhosted = wait_ceiling(stated);
@@ -225,7 +226,7 @@ fn the_two_readings_agree_until_the_narrower_cap_binds() {
     }
     // And a wait past that: the hosted reading outlives the other by more than one published
     // period, which is what a client that has to wait for a period to close needs of it.
-    for seconds in [300_u64, 600, 1_700, 3_600] {
+    for seconds in [75_u64, 90, 120, 180, 300, 600, 1_700, 3_600] {
         let stated = Duration::from_secs(seconds);
         let hosted = published_period_wait_ceiling(stated);
         let unhosted = wait_ceiling(stated);

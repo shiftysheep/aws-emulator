@@ -13,6 +13,13 @@
 //!
 //! Read for every registration that carries container definitions through the view that
 //! weighs a container's whole `linuxParameters` ([`super::linux_parameters`]).
+//!
+//! The names are also what the SET a container really holds is assembled from
+//! ([`granted_capability_mask`]): `add` is "the Linux capabilities for the container that have
+//! been added to the default configuration provided by Docker" and `drop` the ones "removed
+//! from" it, so the set is that default with each member applied — and the bit each name stands
+//! for ([`KERNEL_CAPABILITY_BITS`]) is the numbering a program reads its own set back in
+//! ([`super::container_procfs`]).
 
 use crate::ops::types::KernelCapabilities;
 
@@ -59,6 +66,135 @@ pub const KERNEL_CAPABILITY_VALUES: [&str; 38] = [
     "SYSLOG",
     "WAKE_ALARM",
 ];
+
+/// The BIT each of those names stands for in a capability set, as `capabilities(7)` numbers
+/// them — the numbering the kernel writes a set out in, which is what a program reading its own
+/// set back takes a name apart with.
+///
+/// The names are this API's ([`KERNEL_CAPABILITY_VALUES`]) without `ALL`, which stands for the
+/// whole set rather than for one capability; each is paired with the value `CAP_<name>` has in
+/// the kernel's own list, so a bit a reader finds set names the capability its definition
+/// configured and no other.
+pub const KERNEL_CAPABILITY_BITS: [(&str, u32); 37] = [
+    ("CHOWN", 0),
+    ("DAC_OVERRIDE", 1),
+    ("DAC_READ_SEARCH", 2),
+    ("FOWNER", 3),
+    ("FSETID", 4),
+    ("KILL", 5),
+    ("SETGID", 6),
+    ("SETUID", 7),
+    ("SETPCAP", 8),
+    ("LINUX_IMMUTABLE", 9),
+    ("NET_BIND_SERVICE", 10),
+    ("NET_BROADCAST", 11),
+    ("NET_ADMIN", 12),
+    ("NET_RAW", 13),
+    ("IPC_LOCK", 14),
+    ("IPC_OWNER", 15),
+    ("SYS_MODULE", 16),
+    ("SYS_RAWIO", 17),
+    ("SYS_CHROOT", 18),
+    ("SYS_PTRACE", 19),
+    ("SYS_PACCT", 20),
+    ("SYS_ADMIN", 21),
+    ("SYS_BOOT", 22),
+    ("SYS_NICE", 23),
+    ("SYS_RESOURCE", 24),
+    ("SYS_TIME", 25),
+    ("SYS_TTY_CONFIG", 26),
+    ("MKNOD", 27),
+    ("LEASE", 28),
+    ("AUDIT_WRITE", 29),
+    ("AUDIT_CONTROL", 30),
+    ("SETFCAP", 31),
+    ("MAC_OVERRIDE", 32),
+    ("MAC_ADMIN", 33),
+    ("SYSLOG", 34),
+    ("WAKE_ALARM", 35),
+    ("BLOCK_SUSPEND", 36),
+];
+
+/// The value both members spell for the WHOLE set rather than for one capability, which
+/// `add` grants all of and `drop` takes all of away.
+pub const CAPABILITY_ALL: &str = "ALL";
+
+/// The capabilities a container is given before its definition configures anything: `add` is
+/// "the Linux capabilities for the container that have been added to the default configuration
+/// provided by Docker" and `drop` the ones "removed from" it, so the set a container starts
+/// with is that default configuration — the capabilities a container runtime leaves a container
+/// with when nothing asks it for more or fewer.
+pub const DEFAULT_CONTAINER_CAPABILITIES: [&str; 14] = [
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "FSETID",
+    "KILL",
+    "SETGID",
+    "SETUID",
+    "SETPCAP",
+    "NET_BIND_SERVICE",
+    "NET_RAW",
+    "SYS_CHROOT",
+    "MKNOD",
+    "AUDIT_WRITE",
+    "SETFCAP",
+];
+
+/// The bit `name` stands for, and `None` for a name that stands for no single capability —
+/// [`CAPABILITY_ALL`], and a name outside the catalog, which names no capability at all
+/// ([`kernel_capabilities_violation`] is where such a name is refused).
+#[must_use]
+pub fn kernel_capability_bit(name: &str) -> Option<u32> {
+    KERNEL_CAPABILITY_BITS
+        .into_iter()
+        .find(|(capability, _)| *capability == name)
+        .map(|(_, bit)| bit)
+}
+
+/// The set holding every capability this API names, which is what [`CAPABILITY_ALL`] stands
+/// for.
+#[must_use]
+pub fn all_capabilities_mask() -> u64 {
+    KERNEL_CAPABILITY_BITS
+        .into_iter()
+        .fold(0, |mask, (_, bit)| mask | (1_u64 << bit))
+}
+
+/// The set a container `capabilities` configures: the default a container runtime gives one
+/// ([`DEFAULT_CONTAINER_CAPABILITIES`]), with what `drop` names taken out of it and what `add`
+/// names put in.
+///
+/// The members are applied in that order, which is the order the options they map to are
+/// applied in: `--cap-drop ALL` beside `--cap-add <name>` leaves the container with that one
+/// capability, which it could not if the drop were applied last. [`CAPABILITY_ALL`] in either
+/// member stands for every capability the members name ([`all_capabilities_mask`]), and a name
+/// outside the catalog names no capability, so it moves no bit.
+#[must_use]
+pub fn granted_capability_mask(capabilities: Option<&KernelCapabilities>) -> u64 {
+    let mut mask = DEFAULT_CONTAINER_CAPABILITIES
+        .into_iter()
+        .filter_map(kernel_capability_bit)
+        .fold(0_u64, |mask, bit| mask | (1_u64 << bit));
+    let Some(capabilities) = capabilities else {
+        return mask;
+    };
+    for name in capabilities.drop.iter().flatten() {
+        if name == CAPABILITY_ALL {
+            mask = 0;
+        } else if let Some(bit) = kernel_capability_bit(name) {
+            mask &= !(1_u64 << bit);
+        }
+    }
+    for name in capabilities.add.iter().flatten() {
+        if name == CAPABILITY_ALL {
+            mask = all_capabilities_mask();
+        } else if let Some(bit) = kernel_capability_bit(name) {
+            mask |= 1_u64 << bit;
+        }
+    }
+    mask
+}
 
 /// The member that ADDS capabilities to the default set, as the API spells it.
 pub const CAPABILITIES_ADD_MEMBER: &str = "add";
@@ -198,6 +334,115 @@ mod tests {
             assert!(
                 answer.is_none(),
                 "case {case:?}: expected the configuration to be accepted, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: every name the members publish stands for one capability bit — except `ALL`,
+    /// which stands for the whole set — so no name of the catalog is one a set could not be
+    /// read or written with.
+    #[test]
+    fn every_catalog_name_but_all_stands_for_a_bit() {
+        for name in KERNEL_CAPABILITY_VALUES {
+            let bit = kernel_capability_bit(name);
+            if name == CAPABILITY_ALL {
+                assert!(
+                    bit.is_none(),
+                    "case {name:?}: the whole set is no single capability, got {bit:?}"
+                );
+                continue;
+            }
+            assert!(
+                bit.is_some(),
+                "case {name:?}: expected the bit {name} stands for, got none"
+            );
+        }
+        let mut bits: Vec<u32> = KERNEL_CAPABILITY_BITS
+            .into_iter()
+            .map(|(_, bit)| bit)
+            .collect();
+        bits.sort_unstable();
+        bits.dedup();
+        assert_eq!(
+            bits.len(),
+            KERNEL_CAPABILITY_BITS.len(),
+            "two names must not stand for one bit, got {bits:?}"
+        );
+    }
+
+    /// RULE: the set a container holds is the default a container runtime gives one, with what
+    /// `drop` names taken out and what `add` names put in — in that order.
+    ///
+    /// The rows span what the rule generalises over: a container that configures nothing, one
+    /// that adds the capability Fargate allows, one that adds another, one that drops one of
+    /// the default set, one that drops a capability the default set does not hold, both members
+    /// at once, and the whole set in either member.
+    #[test]
+    fn the_set_is_the_default_with_the_members_applied() {
+        /// The bit a name stands for, read through the catalog rather than written out again.
+        fn bit_of(name: &str) -> u64 {
+            1_u64 << kernel_capability_bit(name).expect("a catalog name")
+        }
+        let default = granted_capability_mask(None);
+        // The default configuration a container runtime provides, as a container reports it:
+        // the fourteen capabilities [`DEFAULT_CONTAINER_CAPABILITIES`] names and nothing else.
+        assert_eq!(
+            default, 0x0000_0000_a804_25fb,
+            "expected the runtime's default set, got {default:#018x}"
+        );
+
+        // (case, add, drop, the set the container then holds)
+        let rows: &[(&str, &[&str], &[&str], u64)] = &[
+            ("nothing configured", &[], &[], default),
+            (
+                "the capability Fargate allows",
+                &["SYS_PTRACE"],
+                &[],
+                default | bit_of("SYS_PTRACE"),
+            ),
+            (
+                "another capability",
+                &["NET_ADMIN"],
+                &[],
+                default | bit_of("NET_ADMIN"),
+            ),
+            ("one the default set already holds", &["CHOWN"], &[], default),
+            ("a dropped default", &[], &["MKNOD"], default & !bit_of("MKNOD")),
+            (
+                "a dropped capability the default set never held",
+                &[],
+                &["SYS_PTRACE"],
+                default,
+            ),
+            (
+                "both members at once",
+                &["SYS_PTRACE"],
+                &["NET_RAW"],
+                (default & !bit_of("NET_RAW")) | bit_of("SYS_PTRACE"),
+            ),
+            (
+                "the whole set added",
+                &[CAPABILITY_ALL],
+                &[],
+                all_capabilities_mask(),
+            ),
+            ("the whole set dropped", &[], &[CAPABILITY_ALL], 0),
+            (
+                "the whole set dropped and one put back",
+                &["NET_ADMIN"],
+                &[CAPABILITY_ALL],
+                bit_of("NET_ADMIN"),
+            ),
+            // A name outside the catalog names no capability, so it moves no bit: that
+            // registration is refused by the rule above instead.
+            ("a name no catalog holds", &["CAP_SYS_PTRACE"], &[], default),
+        ];
+        for (case, add, drop, expected) in rows {
+            let configured = capabilities(add, drop);
+            let mask = granted_capability_mask(Some(&configured));
+            assert_eq!(
+                mask, *expected,
+                "case {case:?}: expected {expected:#018x}, got {mask:#018x}"
             );
         }
     }

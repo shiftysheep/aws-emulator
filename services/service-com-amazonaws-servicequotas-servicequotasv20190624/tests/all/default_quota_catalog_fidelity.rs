@@ -386,6 +386,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // name the integrated-service inventory reports for the code.
     ("logs", "Logs"),
     ("monitoring", "CloudWatch"),
+    // `AWS/Usage` publishes Amazon Neptune Analytics' API call counts under the service's
+    // name with no space and no `Amazon` prefix, which is the dimension value the recorded
+    // default-quota listing of `neptune-graph` carries on its rate rows.
+    ("neptune-graph", "NeptuneGraph"),
     ("rds", "RDS"),
     ("redshift-serverless", "RedshiftServerless"),
     ("scheduler", "EventBridge Scheduler"),

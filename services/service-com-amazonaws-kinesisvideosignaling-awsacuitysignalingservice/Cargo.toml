@@ -65,6 +65,10 @@ hex = { workspace = true }
 # states that the harness mounts them.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The Kinesis Video Streams control plane, mounted beside this one in the announced-address
+# harness: a signaling channel is created and its endpoints resolved there, and the ICE call
+# is then addressed at the endpoint that answer named (`tests/all/announced_addresses.rs`).
+service-com-amazonaws-kinesisvideo-kinesisvideo-20170930 = { workspace = true }
 # The client half of the WebSocket tests: a case dials the announced signaling socket over
 # TCP (`tokio/net`) in this process, as a peer handed that address does, and waits a
 # bounded time for a frame (`tokio/time`).

@@ -53,7 +53,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 // The crate's shared test harness: the router, the HTTP call path and the
 // `CreateCluster` request builder every suite here dispatches through.
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT,
+    REGION,
 };
 
 /// The text the tagging operations answer a resource they cannot find with.
@@ -668,6 +669,9 @@ async fn an_arn_naming_no_resource_is_not_found() {
         "expected DeleteCluster to answer 200, got {} {}",
         dropped.status, dropped.body
     );
+    // The delete is asynchronous: the cluster stays resolvable in `DELETING` until
+    // the clock owes its removal, so the absence this row is about is waited for.
+    poll_until_deleted(&emulator.emulator, &deleted, "deleted-cluster").await;
 
     // The rows differ along the resource TYPE in the ARN (every TAGGABLE MSK
     // resource kind, not only the cluster the issue cited), the partition, the

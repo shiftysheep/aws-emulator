@@ -1,17 +1,66 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Where a comment on a comparison is ANCHORED: the `location` a request names, and the
-//! anchor that location resolves to.
+//! Where a comment on a comparison is ANCHORED: the comparison a request may name, the
+//! `location` it names within it, and the anchor that location resolves to.
 //!
 //! A comment is posted against a place in a comparison — a file, and within it a line on
-//! one side — so both readings live together: what makes a named location unusable
-//! ([`CommentLocationProblem`]), the canonical form of one that is usable
+//! one side — so these readings live together: which pairs of commits a comparison may be
+//! named by at all ([`omitted_before_commit_refusal`]), what makes a named location
+//! unusable ([`CommentLocationProblem`]), the canonical form of one that is usable
 //! ([`normalized_comment_location`]), and what makes an anchor unreachable in the
 //! comparison it was named for ([`CommentAnchorProblem`], [`comment_anchor`]). One place
 //! each, so the operation that posts a comment and the operations that read comments back
-//! cannot disagree about which locations a comparison admits.
+//! cannot disagree about which comparisons and which locations this service admits.
 
 use super::*;
+
+/// `InvalidCommitIdException`'s message for a comparison that names only its AFTER
+/// side where that side is not an initial commit.
+///
+/// The template's single slot is that commit id, as the request spelled it — the full
+/// object name, since the member is one the model types `CommitId`. Nothing else of
+/// the request reaches the text, in particular neither the repository nor the member
+/// the id arrived in. The space before the colon is CodeCommit's own.
+pub fn not_initial_commit_message(commit_id: &str) -> String {
+    format!("Commit Id : {commit_id} is not the initial commit in the repository.")
+}
+
+/// Is `commit_id` an INITIAL commit of this repository — one its history starts from,
+/// so there is no earlier version of the tree to compare it against?
+///
+/// A commit is where history starts exactly when it has no parent commit: a repository
+/// records the full ids of the commits each of its commits was built on
+/// ([`Commit::parents`], the model's `ParentList`), and a root commit was built on
+/// none. A commit this repository does not hold starts no history of it.
+pub fn is_initial_commit(repository: &Repository, commit_id: &str) -> bool {
+    repository
+        .commits
+        .get(commit_id)
+        .is_some_and(|commit| commit.parents.is_empty())
+}
+
+/// Why a comparison that names only its AFTER side cannot be served, or `None` where
+/// the pair of sides is one a comment operation admits.
+///
+/// A comparison's BEFORE side is the version it starts from, so a request may leave it
+/// out ONLY where the after side is an initial commit of the repository
+/// ([`is_initial_commit`]) — the one case that has no earlier version and so needs no
+/// before side named. For any other after commit the omission names no comparison at
+/// all, and the refusal is about that commit id: the code the compared-commit comment
+/// operations model for it, worded by [`not_initial_commit_message`]. Both sides are
+/// assumed to be commits this repository holds, since a caller checks that first and
+/// answers its own error for a commit the repository never had.
+///
+/// Returned as the refusal's message rather than taken as a decision, so the rule and
+/// its wording live in one place while each operation raises the error IT models.
+pub fn omitted_before_commit_refusal(
+    repository: &Repository,
+    before_commit_id: Option<&str>,
+    after_commit_id: &str,
+) -> Option<String> {
+    (before_commit_id.is_none() && !is_initial_commit(repository, after_commit_id))
+        .then(|| not_initial_commit_message(after_commit_id))
+}
 
 /// Why the `location` a comment names is not a place in a comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]

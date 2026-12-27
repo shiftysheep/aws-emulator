@@ -114,6 +114,12 @@ rcgen = "0.13"
 # driven end to end with the owner of subnets on the same engine. DEV-ONLY: `src/` reaches
 # EC2 over the in-process callback and names no other service's crate.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The Directory Service DATA plane, mounted beside this one and CloudWatch Logs in
+# `tests/all/log_subscription_forwarded_writes.rs`: the acts a domain controller security log
+# records are the writes that plane performs, so the forwarding is only observable with all
+# three on one engine. DEV-ONLY: `src/` reaches that plane over the in-process callback and
+# names no other service's crate.
+service-com-amazonaws-directoryservicedata-directoryservicedata = { workspace = true }
 
 [lints]
 workspace = true

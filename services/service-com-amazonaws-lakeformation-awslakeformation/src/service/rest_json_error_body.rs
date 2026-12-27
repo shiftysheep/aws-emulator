@@ -38,8 +38,10 @@
 //!
 //! What a SUCCESS body carries is the neighbouring rule in
 //! [`super::served_data_lake_settings_members`], applied at this same protocol seam: the
-//! members a served `DataLakeSettings` carries that this checkout's model declares nowhere.
-//! Every other success is the framework renderer's own, byte for byte.
+//! members a served `DataLakeSettings` carries that this checkout's model declares nowhere —
+//! and its sibling [`super::served_access_decision_members`], for the members a served
+//! `AccessDecision` carries that the model declares nowhere either. Every other success is the
+//! framework renderer's own, byte for byte.
 
 use ::aws_smithy_runtime_api::http::{Request, Response};
 use ::aws_smithy_schema::serde::{SerializableStruct, ShapeDeserializer};
@@ -54,7 +56,8 @@ pub use ::service_common::error_type_locator::without_error_shape_in_body as wit
 /// This service's wire codec: the shared `restJson1` codec that answers a failure with the
 /// error shape's own modelled members ([`ServedErrorBodyRestJson`]), wrapped so that a
 /// SUCCESS carries the unmodelled members the served wire carries
-/// ([`super::served_data_lake_settings_members`]).
+/// ([`super::served_data_lake_settings_members`] and
+/// [`super::served_access_decision_members`]).
 #[derive(Debug)]
 pub struct LakeFormationRestJson {
     inner: ServedErrorBodyRestJson,
@@ -109,7 +112,11 @@ impl ServerProtocol for LakeFormationRestJson {
         let resp = self
             .inner
             .serialize_output(output, output_schema, operation_name, success_status)?;
-        Ok(super::served_data_lake_settings_members::with_served_success_body(
+        let resp = super::served_data_lake_settings_members::with_served_success_body(
+            operation_name,
+            resp,
+        );
+        Ok(super::served_access_decision_members::with_served_success_body(
             operation_name,
             resp,
         ))

@@ -50,7 +50,7 @@ pub fn acm_certificates<Eng: Send + Sync + 'static>(
 /// Whether the certificate `certificate_arn` names can be used to SIGN a message at
 /// `now`, as the service that holds that certificate says.
 ///
-/// FOUR things have to hold of the held record, and each is read off it rather than
+/// THREE things have to hold of the held record, and each is read off it rather than
 /// assumed:
 ///
 /// * the holder has a certificate under that ARN at all — an ARN it has none under names
@@ -62,16 +62,17 @@ pub fn acm_certificates<Eng: Send + Sync + 'static>(
 ///   is the one "protection of email" is asserted by, and a certificate whose Extended Key
 ///   Usage extension names other purposes may not be used for it, while one that carries no
 ///   such extension is restricted to no purpose and so may
-///   ([`certificate_permits_email_protection`]);
-/// * an authority other than its own SUBJECT issued it — a recipient validates an S/MIME
-///   signature by following the signer's certificate up to the authority that issued it, so
-///   a certificate whose issuer field names its own subject, whose chain of trust ends in
-///   itself, is not one a verifiable signature can be prepared out of
-///   ([`::service_com_amazonaws_acm_certificatemanager::state::Certificate::is_self_issued`]).
+///   ([`certificate_permits_email_protection`]).
 ///
 /// Together they are exactly the condition the modelled `FAILED` association status
 /// covers: "the certificate couldn't be prepared for use, or the certificate has
 /// expired".
+///
+/// WHICH authority signed the certificate is NOT among them: the operation takes the ARN
+/// of a certificate the account holds and models nothing about its issuer, so a
+/// certificate whose issuer field names its own subject is prepared exactly like one a
+/// separate authority signed — a key the account holds for an address it has verified is
+/// what the preparation needs.
 ///
 /// `false` for an engine that has no Certificate Manager store at all, since nothing
 /// then vouches for the certificate either.
@@ -95,7 +96,6 @@ pub fn certificate_can_sign<Eng: Send + Sync + 'static>(
                 == ::service_com_amazonaws_acm_certificatemanager::state::STATUS_ISSUED
                 && certificate.not_after.is_none_or(|not_after| now < not_after)
                 && certificate_permits_email_protection(certificate)
-                && !certificate.is_self_issued()
         })
 }
 

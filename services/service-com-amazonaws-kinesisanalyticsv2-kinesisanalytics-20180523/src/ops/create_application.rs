@@ -484,15 +484,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An application always RUNS under a full configuration, so the description is
         // materialised whether or not this request carried one: `describe_configuration`
         // completes whatever the creator supplied with the service's defaults.
+        // Every element this create attaches is addressed by an id naming the version it is
+        // attached at, which for a create is the application's first version.
         let configuration = Some(store.describe_configuration(
             input.application_configuration.as_ref(),
             &input.runtime_environment,
             &application_mode,
+            crate::state::INITIAL_VERSION_ID,
         ));
         let cloud_watch_logging_options = input
             .cloud_watch_logging_options
             .as_deref()
-            .map(|options| store.describe_logging_options(options))
+            .map(|options| {
+                store.describe_logging_options(options, crate::state::INITIAL_VERSION_ID, 0)
+            })
             .unwrap_or_default();
         let conditional_token = store.mint_conditional_token();
 
@@ -507,7 +512,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // configured, and only StartApplication moves it on from there.
             status: crate::state::STATUS_READY.to_string(),
             pending: None,
-            version_id: 1,
+            version_id: crate::state::INITIAL_VERSION_ID,
             // No update has landed on an application this call just created.
             version_updated_from: None,
             create_timestamp: now,

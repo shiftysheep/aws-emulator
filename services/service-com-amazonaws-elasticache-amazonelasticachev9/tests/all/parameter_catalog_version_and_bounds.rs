@@ -62,7 +62,10 @@ const VERSION_ROWS: [(&str, &str, &str); 17] = [
     // A parameter the family's OWN line introduced: the introducing version is
     // already the earliest version of that family it applies to.
     ("redis6.x", "lazyfree-lazy-user-flush", "6.2.6"),
-    ("redis7", "set-max-listpack-entries", "7.2.0"),
+    // A setting the engine introduced ABOVE the Redis OSS 7 line's ceiling: the
+    // Valkey families are the ones whose releases carry it, and they report it
+    // from their own floor.
+    ("valkey7", "set-max-listpack-entries", "7.2.6"),
     ("redis5.0", "cluster-allow-reads-when-down", "5.0.6"),
     ("memcached1.4", "hash_algorithm", "1.4.24"),
 ];
@@ -95,8 +98,8 @@ fn default_group(family: &str) -> String {
 fn line_floor(family: &str) -> &'static str {
     state::FAMILY_LINES
         .iter()
-        .find(|(name, _, _, _)| *name == family)
-        .map(|(_, _, _, floor)| *floor)
+        .find(|(name, _, _)| *name == family)
+        .map(|(_, _, floor)| *floor)
         .unwrap_or_else(|| panic!("case {family}: a published family names its line floor"))
 }
 

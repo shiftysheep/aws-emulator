@@ -310,6 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Read with no state guard held: this awaits another service.
         let trusted_authorities = crate::state::session_secret_material(
+            &*self.engine,
             ctx,
             &request_region,
             input.certificates.as_deref(),
@@ -351,28 +352,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than refused: answer with the session that token already started, so
         // no second session is created. A token carrying a DIFFERENT request is not that
         // earlier request at all, so it is refused rather than starting a second session —
-        // the mismatch this service's `ValidationExceptionReason` names.
+        // the modelled `ConflictException`, because the token already names a session.
         if let Some(token) = input.client_token.as_deref() {
             if let Some(started) = store.code_interpreter_session_for_token(
                 &input.code_interpreter_identifier,
                 token,
             ) {
                 if !started.started_as_asked(&asked) {
-                    let said = crate::state::idempotent_parameter_mismatch_message(
-                        crate::state::CLIENT_TOKEN_MEMBER,
-                    );
+                    // A spent token carrying ANOTHER request is a conflict with the session
+                    // that token already created, not malformed input: the token names an
+                    // existing resource and this request asks that resource to be something
+                    // else, which is the state conflict `ConflictException` (409) is modelled
+                    // for on this operation. The message names the session the token holds,
+                    // read off this service's own state, so the caller can resolve the
+                    // conflict against it.
                     return Err(
-                        StartCodeInterpreterSessionErrorModeled::ValidationException(
-                            ValidationException {
-                                message: said.clone(),
-                                // `ValidationExceptionReason`'s own value for a token
-                                // replayed with other parameters (source: smithy_query
-                                // query="shape" shape="ValidationExceptionReason").
-                                reason: crate::state::IDEMPOTENT_PARAMETER_MISMATCH.to_string(),
-                                field_list: Some(vec![ValidationExceptionField {
-                                    name: crate::state::CLIENT_TOKEN_MEMBER.to_string(),
-                                    message: said,
-                                }]),
+                        StartCodeInterpreterSessionErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(crate::state::client_token_conflict_message(
+                                    &started.session_id,
+                                )),
                             },
                         )
                         .into(),

@@ -564,6 +564,46 @@ pub(crate) fn fargate_parameters(task_definition: &str, subnet: &str) -> Value {
     })
 }
 
+/// The `awsvpcConfiguration` member that decides whether a launched task's interface is
+/// addressed (`smithy_query(query="shape",shape="AwsVpcConfiguration")`: `assignPublicIp` is an
+/// `AssignPublicIp` enum of `ENABLED` and `DISABLED`).
+pub(crate) const ASSIGN_PUBLIC_IP: &str = "AssignPublicIp";
+
+/// ONE Amazon ECS task target, as a client writes it: registered under `id` (which
+/// `PutTargets` keys a target by), naming the cluster `cluster`, running the Fargate revision
+/// `revision` in the subnet `subnet` as the role `role`, and stating `assign` as its
+/// `AssignPublicIp` — `None` leaving that member out of the `awsvpcConfiguration` altogether.
+///
+/// Here beside [`fargate_parameters`] because every suite that drives an ECS target writes the
+/// same target around them, and a second copy of it would drift from this one.
+pub(crate) fn ecs_task_target(
+    id: &str,
+    cluster: &str,
+    revision: &str,
+    role: &str,
+    subnet: &str,
+    assign: Option<&str>,
+) -> Value {
+    let mut parameters = fargate_parameters(revision, subnet);
+    let configuration = parameters["NetworkConfiguration"]["awsvpcConfiguration"]
+        .as_object_mut()
+        .expect("the Fargate parameters carry an awsvpcConfiguration object");
+    match assign {
+        Some(value) => {
+            configuration.insert(ASSIGN_PUBLIC_IP.to_string(), json!(value));
+        }
+        None => {
+            configuration.remove(ASSIGN_PUBLIC_IP);
+        }
+    }
+    json!({
+        "Id": id,
+        "Arn": cluster,
+        "RoleArn": role,
+        "EcsParameters": parameters,
+    })
+}
+
 pub(crate) async fn sns(
     emulator: &Emulator,
     action: &str,

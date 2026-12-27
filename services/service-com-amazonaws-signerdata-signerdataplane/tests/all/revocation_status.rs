@@ -417,6 +417,19 @@ impl Emulator {
         answered(params, self.send(params).await)
     }
 
+    /// The same read, with its request target written in `form`: the ONE way a suite asks
+    /// the identical request in both of the forms a target arrives in ([`UriForm`]).
+    pub(crate) async fn get_in_form(
+        &self,
+        form: UriForm,
+        params: &[(&str, String)],
+    ) -> (u16, Option<String>, Value) {
+        answered(
+            params,
+            revocation_read_in_form(&self.router, form, params).await,
+        )
+    }
+
     /// The same read, with the body parsed as JSON (restJson1).
     pub(crate) async fn get(&self, params: &[(&str, String)]) -> (u16, Value) {
         let (status, body) = self.get_raw(params).await;
@@ -440,12 +453,38 @@ async fn revocation_read(
     router: &MultiServiceRouter,
     params: &[(&str, String)],
 ) -> http::Response<bytes::Bytes> {
+    revocation_read_in_form(router, UriForm::Absolute, params).await
+}
+
+/// The form the request TARGET of one read is written in.
+///
+/// A client puts the ORIGIN form on the wire (the path and query alone) and the listener
+/// hands the server that same target (`vendor/server/src/listeners.rs`), while an SDK
+/// handed an endpoint can send the ABSOLUTE form; both name the one request, so both must
+/// earn the one answer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UriForm {
+    /// `/revocations?…`, what the wire carries.
+    Origin,
+    /// `https://data-signer.<region>.amazonaws.com/revocations?…`.
+    Absolute,
+}
+
+/// [`revocation_read`] with the request target written in `form`.
+pub(crate) async fn revocation_read_in_form(
+    router: &MultiServiceRouter,
+    form: UriForm,
+    params: &[(&str, String)],
+) -> http::Response<bytes::Bytes> {
     let query = params
         .iter()
         .map(|(name, value)| format!("{name}={value}"))
         .collect::<Vec<_>>()
         .join("&");
-    let mut uri = format!("https://data-signer.{REGION}.amazonaws.com/revocations");
+    let mut uri = match form {
+        UriForm::Origin => "/revocations".to_string(),
+        UriForm::Absolute => format!("https://data-signer.{REGION}.amazonaws.com/revocations"),
+    };
     if !query.is_empty() {
         uri.push('?');
         uri.push_str(&query);
@@ -1064,6 +1103,134 @@ async fn a_missing_required_query_parameter_is_a_validation_error() {
             message.contains(name),
             "case omitted=all: the message must name {name}, got {message:?}"
         );
+    }
+}
+
+/// RULE: the path a request addresses is the path of its OWN target, so one `GET
+/// /revocations` earns one answer whether its target arrived in origin form — what a
+/// client puts on the wire — or in absolute form, and a `://` inside a query value is part
+/// of that value (the model puts no `@pattern` on `Arn` or on a `CertificateHash` entry,
+/// and a query string carries `:` and `/` unescaped) rather than the delimiter of an
+/// authority.
+///
+/// The rows differ along what the rule generalises over: WHICH parameter carries a value
+/// spelled as a URL (each of the three the model leaves patternless, and none), WHICH
+/// required parameter the request leaves out (one that routes the request nowhere, and
+/// none), and the URI FORM each is asked in. No row may be answered 501: this endpoint
+/// publishes the route every one of them addresses.
+#[tokio::test]
+async fn one_request_earns_one_answer_in_either_uri_form() {
+    let emulator = Emulator::new();
+    // A value the model admits (`Arn` is `@length(20, 2048)` with no `@pattern`,
+    // `CertificateHash` `@length(1, 2048)` with none either —
+    // smithy_query(query="closure", operation="GetRevocationStatus")) and whose text
+    // carries a scheme delimiter.
+    let url_valued = "https://example.com/signing-profiles/p/v1";
+    let profile = profile_version_arn("uri-form");
+    let job = job_arn("uri-form");
+    let hash = certificate_hash("uri-form");
+    let complete = params(
+        base_instant(),
+        PLATFORM,
+        &profile,
+        &job,
+        std::slice::from_ref(&hash),
+    );
+
+    // (case, the parameter whose value is spelled as a URL, the parameter left out)
+    let rows: [(&str, Option<&str>, Option<&str>); 8] = [
+        ("every parameter supplied, none URL-valued", None, None),
+        (
+            "a URL-valued profileVersionArn, every parameter supplied",
+            Some("profileVersionArn"),
+            None,
+        ),
+        (
+            "a URL-valued profileVersionArn, no signatureTimestamp",
+            Some("profileVersionArn"),
+            Some("signatureTimestamp"),
+        ),
+        (
+            "a URL-valued jobArn, no certificateHashes",
+            Some("jobArn"),
+            Some("certificateHashes"),
+        ),
+        (
+            "a URL-valued certificateHashes entry, no platformId",
+            Some("certificateHashes"),
+            Some("platformId"),
+        ),
+        (
+            "a URL-valued jobArn, no profileVersionArn",
+            Some("jobArn"),
+            Some("profileVersionArn"),
+        ),
+        (
+            "a URL-valued profileVersionArn, no jobArn",
+            Some("profileVersionArn"),
+            Some("jobArn"),
+        ),
+        ("no URL anywhere, no signatureTimestamp", None, Some("signatureTimestamp")),
+    ];
+
+    for (case, url_valued_member, omitted) in rows {
+        let query: Vec<(&str, String)> = complete
+            .iter()
+            .filter(|(name, _)| Some(*name) != omitted)
+            .map(|(name, value)| {
+                if Some(*name) == url_valued_member {
+                    (*name, url_valued.to_string())
+                } else {
+                    (*name, value.clone())
+                }
+            })
+            .collect();
+
+        let origin = emulator.get_in_form(UriForm::Origin, &query).await;
+        let absolute = emulator.get_in_form(UriForm::Absolute, &query).await;
+        assert_eq!(
+            origin, absolute,
+            "case {case:?}: the origin-form target must earn the answer the absolute-form \
+             one earns, got {origin:?} in origin form and {absolute:?} in absolute form"
+        );
+
+        let (status, error_type, body) = origin;
+        assert_ne!(
+            status, 501,
+            "case {case:?}: this endpoint publishes the route the request addresses, so it \
+             is never answered unimplemented, got {error_type:?} with {body}"
+        );
+        match (url_valued_member, omitted) {
+            // Nothing is out of order: the request is served, and reports the records
+            // the control plane holds for identifiers it created none for.
+            (None, None) => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the request to be served, got {status} with {body}"
+                );
+            }
+            // Either a parameter the request left out, or a value that is no AWS Signer
+            // ARN of the kind its member names: both are refusals of the request's own
+            // content, which this route states as a validation error.
+            _ => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with {body}"
+                );
+                let (code, message) = error_of(&body, case);
+                assert_eq!(
+                    code, "ValidationException",
+                    "case {case:?}: expected ValidationException, got {body}"
+                );
+                if let Some(omitted) = omitted {
+                    assert!(
+                        message.contains(omitted),
+                        "case {case:?}: the message must name the parameter the request left \
+                         out, got {message:?}"
+                    );
+                }
+            }
+        }
     }
 }
 

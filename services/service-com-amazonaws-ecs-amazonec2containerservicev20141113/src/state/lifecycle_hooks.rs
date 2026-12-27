@@ -94,6 +94,34 @@ pub fn is_unresolved_hook_status(status: &str) -> bool {
     status == LIFECYCLE_HOOK_AWAITING_ACTION || status == LIFECYCLE_HOOK_IN_PROGRESS
 }
 
+/// The hook stops of the ONE stage a rollout reaches next, taken off `pending` together.
+///
+/// RULE: reaching a lifecycle stage reaches EVERY hook configured at it. "`PAUSE` - Pauses
+/// the deployment at the specified lifecycle stage until you call
+/// `ContinueServiceDeployment` to continue or roll back"
+/// (`smithy_query(query="shape",shape="DeploymentLifecycleHook")`) is stated of each hook, so
+/// a stage carrying several of them holds the rollout at all of them at once — two `PAUSE`
+/// hooks there are two outstanding `hookId`s, each waiting for its own action — rather than
+/// offering one and keeping the next back until the first is resolved. The rollout leaves the
+/// stage only once every hook of it has been resolved
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::act_on_lifecycle_hook`]).
+///
+/// `pending` is ordered by the stage order a rollout travels in
+/// ([`super::lifecycle_hook_stops`]), so the stops of one stage are the leading run of
+/// entries that name it.
+pub(super) fn take_next_stage_hook_stops(
+    pending: &mut Vec<LifecycleHookStop>,
+) -> Vec<LifecycleHookStop> {
+    let Some(stage) = pending.first().map(|stop| stop.stage.clone()) else {
+        return Vec::new();
+    };
+    let reached = pending
+        .iter()
+        .take_while(|stop| stop.stage == stage)
+        .count();
+    pending.drain(..reached).collect()
+}
+
 /// `InvalidParameterException$message` for a `PAUSE` hook configured at a stage that admits
 /// only a function hook.
 ///

@@ -40,6 +40,11 @@ sqlparser = "0.59"
 # RFC 3986 percent-encoding for the `signInUrl` that `mcpServerUrl` carries as its
 # `login_hint` query parameter.
 percent-encoding = "2"
+# Reads a curation policy's `policyDocument` — "the policy's rules, as a Cedar policy
+# document" — with the Cedar language's own parser, so a document this service accepts is
+# one Cedar itself reads as a single static policy and a refusal carries that parser's
+# reason rather than one written here.
+cedar-policy = "4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

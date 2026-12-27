@@ -32,6 +32,8 @@
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
+use ec2::ops::types::NESTED_VIRTUALIZATION_SPECIFICATION_VALUES;
+
 use super::ec2_query::{
     call, element, emulator, error_code, error_message, poll_until_instance_state,
 };
@@ -46,6 +48,12 @@ const IMAGE_ID: &str = "ami-0123456789abcdef0";
 /// The instance type every launch here asks for: one the emulator publishes a topology for, so
 /// the counts the rows ask for come off that published topology.
 const INSTANCE_TYPE: &str = "m5.large";
+
+/// The instance types the whole-range table configures, each one the emulator publishes a
+/// topology for: the type the rest of the suite launches, a size several times its cores, and a
+/// burstable type that publishes a single core — so the rows span ladders of different lengths
+/// rather than one type's.
+const CONFIGURABLE_TYPES: [&str; 3] = [INSTANCE_TYPE, "m5.4xlarge", "t3.micro"];
 
 /// The status every refusal here carries: a fault of the request.
 const REFUSAL: u16 = 400;
@@ -64,15 +72,20 @@ async fn modify(router: &MultiServiceRouter, params: &[(String, String)]) -> (u1
     call(router, REGION, "ModifyInstanceCpuOptions", params).await
 }
 
-/// Launch one instance and answer its id.
+/// Launch one instance of [`INSTANCE_TYPE`] and answer its id.
 async fn launch(router: &MultiServiceRouter) -> String {
+    launch_of(router, INSTANCE_TYPE).await
+}
+
+/// Launch one instance of `instance_type` and answer its id.
+async fn launch_of(router: &MultiServiceRouter, instance_type: &str) -> String {
     let (status, body) = call(
         router,
         REGION,
         "RunInstances",
         &[
             p("ImageId", IMAGE_ID),
-            p("InstanceType", INSTANCE_TYPE),
+            p("InstanceType", instance_type),
             p("MinCount", "1"),
             p("MaxCount", "1"),
         ],
@@ -86,9 +99,19 @@ async fn launch(router: &MultiServiceRouter) -> String {
         .unwrap_or_else(|| panic!("the launch must report the instance it minted: {body}"))
 }
 
-/// Launch one instance and drive it to `stopped`, the state this operation acts from.
+/// Launch one instance of [`INSTANCE_TYPE`] and drive it to `stopped`, the state this operation
+/// acts from.
 async fn stopped_instance(case: &str, router: &MultiServiceRouter) -> String {
-    let instance_id = launch(router).await;
+    stopped_instance_of(case, router, INSTANCE_TYPE).await
+}
+
+/// Launch one instance of `instance_type` and drive it to `stopped`.
+async fn stopped_instance_of(
+    case: &str,
+    router: &MultiServiceRouter,
+    instance_type: &str,
+) -> String {
+    let instance_id = launch_of(router, instance_type).await;
     let (status, body) = call(
         router,
         REGION,
@@ -402,5 +425,126 @@ async fn a_dry_run_reports_the_outcome_and_writes_nothing() {
     assert_eq!(
         after, before,
         "case {case:?}: a dry run must leave the instance exactly as it was, got {after:?}"
+    );
+}
+
+/// RULE 1 over the WHOLE RANGE it generalises over, rather than over one topology: for each of
+/// several instance types, every core count and every threads-per-core count the type publishes
+/// (`VCpuInfo$ValidCores` × `VCpuInfo$ValidThreadsPerCore`, read through
+/// `ec2::state::instance_type_record`) is accepted, committed and reported by a later describe,
+/// each row carrying a word of the nested-virtualization catalog the model declares
+/// (`ec2::ops::types::NESTED_VIRTUALIZATION_SPECIFICATION_VALUES`, every member of it used) — and
+/// one count past the top of the published ladder is refused, so the ladder has a top.
+#[tokio::test]
+async fn every_published_topology_and_catalog_word_is_committed() {
+    let (router, _engine) = emulator();
+    let catalog = NESTED_VIRTUALIZATION_SPECIFICATION_VALUES;
+    assert!(
+        catalog.len() >= 2,
+        "the nested-virtualization catalog must publish both settings, got {catalog:?}"
+    );
+    let mut words_used: Vec<&str> = Vec::new();
+
+    for instance_type in CONFIGURABLE_TYPES {
+        let record = ec2::state::instance_type_record(instance_type).unwrap_or_else(|| {
+            panic!("the emulator must publish a topology for {instance_type}")
+        });
+        let valid_cores = record.valid_cores();
+        let valid_threads = record.valid_threads_per_core();
+        assert!(
+            !valid_cores.is_empty() && !valid_threads.is_empty(),
+            "case {instance_type:?}: the type must publish a topology, got {valid_cores:?} cores \
+             and {valid_threads:?} threads per core"
+        );
+        let instance_id = stopped_instance_of(instance_type, &router, instance_type).await;
+
+        let mut row = 0usize;
+        for cores in &valid_cores {
+            for threads in &valid_threads {
+                let word = catalog[row % catalog.len()];
+                row += 1;
+                if !words_used.contains(&word) {
+                    words_used.push(word);
+                }
+                let case = format!(
+                    "{instance_type} configured with {cores} core(s), {threads} thread(s) per \
+                     core and nested virtualization {word:?}"
+                );
+                let (status, body) = modify(
+                    &router,
+                    &[
+                        p("InstanceId", instance_id.as_str()),
+                        p("CoreCount", cores.to_string()),
+                        p("ThreadsPerCore", threads.to_string()),
+                        p("NestedVirtualization", word),
+                    ],
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected HTTP 200, got {status} with body {body}"
+                );
+                let answered = (
+                    element(&body, "coreCount"),
+                    element(&body, "threadsPerCore"),
+                    element(&body, "nestedVirtualization"),
+                );
+                let expected = (
+                    Some(cores.to_string()),
+                    Some(threads.to_string()),
+                    Some(word.to_string()),
+                );
+                assert_eq!(
+                    answered, expected,
+                    "case {case:?}: expected the answer {expected:?}, got {answered:?} in {body}"
+                );
+                let reported = described_cpu_options(&case, &router, &instance_id).await;
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: the describe must report what was committed, expected \
+                     {expected:?}, got {reported:?}"
+                );
+            }
+        }
+
+        // One core count past the top of the published ladder is outside what the type can be
+        // configured with, so it is refused and the instance keeps the topology the last row
+        // committed.
+        let past_the_top = valid_cores.iter().copied().max().unwrap_or(1) + 1;
+        let case = format!("{instance_type} asked for {past_the_top} cores, past its ladder");
+        let before = described_cpu_options(&case, &router, &instance_id).await;
+        let (status, body) = modify(
+            &router,
+            &[
+                p("InstanceId", instance_id.as_str()),
+                p("CoreCount", past_the_top.to_string()),
+                p("ThreadsPerCore", valid_threads[0].to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, REFUSAL,
+            "case {case:?}: expected HTTP {REFUSAL}, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
+        );
+        let after = described_cpu_options(&case, &router, &instance_id).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused modification must leave the instance as it was, got \
+             {after:?}"
+        );
+    }
+
+    let mut used = words_used.clone();
+    used.sort_unstable();
+    let mut published = catalog.to_vec();
+    published.sort_unstable();
+    assert_eq!(
+        used, published,
+        "the rows must span the whole catalog, expected {published:?}, got {used:?}"
     );
 }

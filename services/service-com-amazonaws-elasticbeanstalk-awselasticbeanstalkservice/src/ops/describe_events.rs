@@ -163,7 +163,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // The Region the call was made in: an environment belongs to the Region
+        // it was created in, so an event ABOUT an environment is reported to the
+        // Region that environment belongs to
+        // (`crate::state::resolve_environment_id`).
+        let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeEventsError::internal_failure("the Elastic Beanstalk store is unavailable")
         })?;
@@ -239,6 +243,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .environment_name
                     .as_ref()
                     .is_none_or(|name| event.subject.environment_name.as_ref() == Some(name))
+            })
+            .filter(|event| {
+                // An event whose subject is an environment of ANOTHER Region is
+                // no part of this Region's log. An event whose environment the
+                // store no longer holds (a retired record) is kept: there is
+                // nothing left to place it in another Region by.
+                event.subject.environment_id.as_ref().is_none_or(|id| {
+                    store
+                        .environments
+                        .get(id)
+                        .is_none_or(|environment| environment.region == region)
+                })
             })
             .filter(|event| {
                 input

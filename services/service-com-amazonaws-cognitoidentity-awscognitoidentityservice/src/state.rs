@@ -3865,9 +3865,10 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
 /// carries, and the ONE non-registered claim such a token states — the principal tags of its
-/// issue — and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
+/// issue — and NOTHING ELSE: as `iss` the issuer AWS documents for this service
 /// ([`OIDC_TOKEN_ISSUER`]), under which this emulator serves the discovery document and the key
-/// set the token's signature is checked against — the
+/// set the token's signature is checked against — which is a constant of the SERVICE and no
+/// input of a mint, so no request and no serving address can reach it — the
 /// identity pool as the audience, the identity as the subject, the `amr` authentication-methods
 /// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
 ///
@@ -3898,7 +3899,6 @@ pub fn open_id_token(
     identity_id: &str,
     authenticated_by: &[String],
     principal_tags: &[(String, String)],
-    issuer: &str,
     issued_at: SystemTime,
     expiration: SystemTime,
 ) -> Option<String> {
@@ -3907,7 +3907,7 @@ pub fn open_id_token(
         .map(|method| ::serde_json::Value::from(method.as_str()))
         .collect();
     let mut claims = ::serde_json::json!({
-        "iss": issuer,
+        "iss": OIDC_TOKEN_ISSUER,
         "aud": identity_pool_id,
         "sub": identity_id,
         "amr": amr,

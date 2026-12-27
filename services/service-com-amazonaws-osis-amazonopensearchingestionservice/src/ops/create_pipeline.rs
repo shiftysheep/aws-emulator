@@ -295,10 +295,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = refused(&state.lock(), &input.pipeline_name) {
             return Err(refusal);
         }
-        // The SOCKET this pipeline's ingestion endpoint is served on, opened with the store
-        // unlocked because opening it awaits: `Pipeline$IngestEndpointUrls` is the address a
-        // client dials, so the port has to be open before this very response publishes it
-        // (`crate::state::ingest_socket`).
+        // The SOCKET this pipeline's ingestion endpoint is ALSO served on, opened with the
+        // store unlocked because opening it awaits: the port has to be open before this very
+        // response answers, so nothing of the pipeline is reported before every address it
+        // answers at is up (`crate::state::ingest_socket`).
         let socket = crate::state::open_ingest_socket(
             &*self.engine,
             ctx.callback().clone(),
@@ -320,20 +320,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounded against the tag ceiling above, so the merged set cannot exceed it.
         let mut tags = Vec::new();
         crate::state::merge_tags(&mut tags, input.tags.unwrap_or_default());
-        // The ingestion endpoint a client POSTs records to: the address of the socket opened
-        // for this pipeline above, resolved once here, so every reporter of this pipeline
-        // answers the one endpoint the ingest plane serves.
+        // The ingestion endpoint a client POSTs records to: the host this service's own form
+        // gives this pipeline, on the port this emulator answers on, resolved once here, so
+        // every reporter of this pipeline answers the one endpoint the ingest plane serves.
         let endpoint = crate::state::ingest_endpoint(
             ctx.parts(),
             ctx.endpoint().as_str(),
             &region,
             &pipeline_name,
             &arn,
-            socket.as_ref().map(crate::state::IngestSocket::authority),
         );
         let record = crate::state::StoredPipeline {
             ingest_endpoint_urls: endpoint.published.clone(),
             ingest_endpoint_host: endpoint.host,
+            // The address the socket opened above answers at, which the plane serves what
+            // arrives there by. It is no part of what the pipeline publishes.
+            ingest_socket_authority: socket
+                .as_ref()
+                .map(|socket| crate::state::IngestSocket::authority(socket).to_string()),
             vpc_endpoints: crate::state::vpc_endpoints_for(&arn, input.vpc_options),
             pipeline_name: pipeline_name.clone(),
             pipeline_arn: arn,

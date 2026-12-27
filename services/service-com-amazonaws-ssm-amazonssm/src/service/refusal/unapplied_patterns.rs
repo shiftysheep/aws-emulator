@@ -131,6 +131,10 @@ const QUOTED_RENDERING_BYTES: usize = 4 * QUOTED_ELEMENTS * BYTES_PER_QUOTED_ELE
 ///
 /// A request that breaks nothing the boundary skipped is handed back exactly as the shared
 /// walk collected it: nothing is reordered for a refusal this seam has nothing to add to.
+///
+/// Only the two WALKS depend on the operation; the pairing below them is the same work for
+/// every operation of this service, so it is one shared body ([`paired_with_their_echoes`])
+/// rather than a copy per operation.
 pub(crate) fn refusing_violations<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -142,11 +146,21 @@ pub(crate) fn refusing_violations<O: Operation>(
         QUOTED_RENDERING_BYTES,
     );
     let unapplied = unapplied_violations::<O>(protocol, req);
+    paired_with_their_echoes(O::INPUT_SCHEMA, walked, unapplied)
+}
+
+/// The violations of one refused request, stated in the order one refusal states its clauses
+/// ([`stated_together`]), each keeping the echo it was collected with.
+fn paired_with_their_echoes(
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    walked: Vec<(Violation, SubmittedEcho)>,
+    unapplied: Vec<Violation>,
+) -> Vec<(Violation, SubmittedEcho)> {
     if unapplied.is_empty() {
         return walked;
     }
     let stated = stated_together(
-        O::INPUT_SCHEMA,
+        input_schema,
         walked
             .iter()
             .map(|(violation, _)| violation.clone())

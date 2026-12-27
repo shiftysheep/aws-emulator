@@ -9,9 +9,9 @@
 //! own key attributes and the key attributes of the TABLE the cursor carries beside them
 //! alike, because that cursor is a key of the index's order as a whole and the sentence names
 //! the index the request addressed. The BASE table's own cursor has no index for such a
-//! sentence to name, so an element of one stated in another type is a mismatch against that
-//! table's key schema and nothing more: "The provided starting key is invalid: The provided
-//! key element does not match the schema".
+//! sentence to name, so an element of one stated in another type leaves the token no key of
+//! that schema and earns the invalid-token sentence alone: "The provided starting key is
+//! invalid".
 //!
 //! A `Query` states the invalid-token refusal, "The provided starting key is invalid" and
 //! that sentence alone, for EVERY token it cannot place in the schema it pages — the mistyped
@@ -40,10 +40,10 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// sentence, which is the whole message.
 const INVALID: &str = "The provided starting key is invalid";
 
-/// That sentence with the TABLE key schema's own mismatch behind it, which is what the read
-/// that details a mismatch states for a mistyped element of a base-table cursor.
-const INVALID_WITH_THE_SCHEMA_MISMATCH: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// The same sentence, which is what a mistyped element of a BASE-TABLE cursor earns: the
+/// table's own order has no index for a sentence to name, and the key schema's own mismatch
+/// clause belongs to a `Key` MEMBER rather than behind this one.
+const INVALID_WITH_THE_SCHEMA_MISMATCH: &str = INVALID;
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a
 /// row both reads state alike.

@@ -99,8 +99,10 @@ pub fn archive_modified_concurrently(archive_name: &str) -> String {
 /// RESOURCE KIND the ARN addresses is the service's own check: a value naming
 /// another kind of this service's resources is refused as the parameter it is,
 /// with no value of the request echoed back ([`parameter_violation`] states the
-/// member). An ARN that DOES address an archive carries a name, and that name is
-/// resolved against the account's archives instead ([`no_such_archive`]).
+/// member). An ARN that DOES address an archive carries a name — whatever text
+/// follows the `archive/` segment — and that name is resolved against the
+/// account's archives instead ([`no_such_archive`]), so this sentence is reserved
+/// for an `EventSourceArn` whose resource type is not an archive.
 pub fn must_be_an_archive_arn(member: &str) -> String {
     parameter_violation(member, "Must contain an archive ARN.")
 }

@@ -12,7 +12,7 @@
 //! request carried, since the expression is what tells a caller what to send.
 //!
 //! The rows span what the rule generalises over: WHICH operation named the definition (the read,
-//! the delete and the write that updates one), HOW the value misses the shape (a character the
+//! the delete and the write that saves one), HOW the value misses the shape (a character the
 //! expression does not admit, no characters at all, a value one past the longest id, and a value
 //! that breaks the characters AND the length at once) and WHERE the length bound falls (64
 //! characters accepted, 65 refused) — beside the values the shape ADMITS, which are answered by the
@@ -42,14 +42,19 @@ const ID_MAX: usize = 64;
 /// The three operations that name a definition by its id, with the request each makes for `id`.
 ///
 /// The WRITE carries the members it requires beside the id, so the id is the only thing a row can
-/// be refused for: "To update a definition, specify its Id." (`PutMetricDataQueryDefinition`).
+/// be refused for; its path names the id, so two rows never ask for one path.
 fn requests_naming(id: &str) -> [(&'static str, Value); 3] {
     [
         ("GetMetricDataQueryDefinition", json!({"Id": id})),
         ("DeleteMetricDataQueryDefinition", json!({"Id": id})),
         (
             "PutMetricDataQueryDefinition",
-            json!({"Id": id, "Path": "definition-id/rule", "Expression": "m1", "Type": "SQL"}),
+            json!({
+                "Id": id,
+                "Path": format!("definition-id/{id}"),
+                "Expression": "m1",
+                "Type": "SQL",
+            }),
         ),
     ]
 }
@@ -110,9 +115,10 @@ async fn an_id_outside_the_shape_is_refused_with_the_one_expression_its_values_m
 async fn an_id_the_shape_admits_is_answered_by_the_operation_itself() {
     // The other side of the bound: a value INSIDE the shape is not refused for its form at all —
     // it is answered by the operation, which for an id no definition is held under is the
-    // not-found of the read and the write, and the success of the idempotent delete
-    // ("This operation is idempotent. If the definition doesn't exist, the operation succeeds
-    // without returning an error.", `DeleteMetricDataQueryDefinition`).
+    // not-found of the read, the success of the idempotent delete ("This operation is idempotent.
+    // If the definition doesn't exist, the operation succeeds without returning an error.",
+    // `DeleteMetricDataQueryDefinition`) and, for the write, the definition it saves under that
+    // very id.
     let rows: [(&str, String); 3] = [
         ("an id of the greatest length", id_of(ID_MAX)),
         ("an id of one character", "a".to_string()),
@@ -124,16 +130,23 @@ async fn an_id_the_shape_admits_is_answered_by_the_operation_itself() {
         for (operation, request) in requests_naming(&id) {
             let case = format!("{case} on {operation}");
             let (status, body) = call(&router, operation, &request).await;
-            let expected = if operation == "DeleteMetricDataQueryDefinition" {
-                200
-            } else {
-                404
+            let expected = match operation {
+                "GetMetricDataQueryDefinition" => 404,
+                _ => 200,
             };
             assert_eq!(
                 status, expected,
                 "case {case:?}: expected HTTP {expected} for an id the shape admits, got {status} \
                  with {body}"
             );
+            if operation == "PutMetricDataQueryDefinition" {
+                assert_eq!(
+                    body.get("Id").and_then(Value::as_str),
+                    Some(id.as_str()),
+                    "case {case:?}: expected the definition saved under the id the write named, \
+                     got {body}"
+                );
+            }
         }
     }
 

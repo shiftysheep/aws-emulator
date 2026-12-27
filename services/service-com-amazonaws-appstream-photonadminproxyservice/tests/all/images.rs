@@ -71,6 +71,27 @@ pub(crate) fn is_sample_image(name: &str) -> bool {
     name.starts_with(SAMPLE_IMAGE_NAME)
 }
 
+/// The text AWS DISPLAYS the sample image under (`SAMPLE_IMAGE_DISPLAY_NAME` in
+/// `src/state/images.rs`): fixed published text, carrying no publication date, which the
+/// catalog states both as that image's description and as its name to display.
+///
+/// Shared with the other suites in this target, so every suite states the published display
+/// text once.
+pub(crate) const SAMPLE_IMAGE_DISPLAY_NAME: &str = "SampleApp Image";
+
+/// The text a published image of this name is displayed under (`Image$DisplayName`, "The
+/// image name to display"): the display text the catalog publishes with the image — an
+/// operating-system base image is published under its own name and displayed by it, and the
+/// sample image under the display text AWS publishes it by.
+///
+/// Shared with the other suites in this target, so every suite states the rule once.
+pub(crate) fn published_display_name(name: &str) -> String {
+    match is_sample_image(name) {
+        true => SAMPLE_IMAGE_DISPLAY_NAME.to_string(),
+        false => name.to_string(),
+    }
+}
+
 /// Every operating system this API models an image platform for
 /// (`smithy_query(query="shape", shape="PlatformType")`, generated as
 /// `PLATFORM_TYPE_VALUES` in `src/ops/types/shared_types.rs`).

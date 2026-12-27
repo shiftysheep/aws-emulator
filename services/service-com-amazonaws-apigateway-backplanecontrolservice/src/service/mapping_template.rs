@@ -187,6 +187,109 @@ impl Overrides {
             }
         }
     }
+
+    /// Take on every statement of `later` this side does not already carry.
+    ///
+    /// The FIRST statement about a parameter is the one kept, which holds across the
+    /// templates of one call as it does inside one template: a request template that stated
+    /// the response's status keeps it when the response template of the same call states
+    /// another, and a parameter only the later template names is carried by it alone.
+    pub fn absorb(&mut self, later: Overrides) {
+        for (name, value) in later.header {
+            self.header.entry(name).or_insert(value);
+        }
+        for (name, value) in later.querystring {
+            self.querystring.entry(name).or_insert(value);
+        }
+        for (name, value) in later.path {
+            self.path.entry(name).or_insert(value);
+        }
+        if let Some(status) = later.status {
+            self.status.get_or_insert(status);
+        }
+    }
+
+    /// The value this side carries for the override member path `member`, or `None` when it
+    /// states nothing for it.
+    ///
+    /// `member` is the path UNDER the namespace, as a reference reading an override back
+    /// writes it: `header.<name>`, `querystring.<name>`, `path.<name>` and the response's
+    /// `status`. A header's name is matched case-insensitively, because an HTTP field name
+    /// is: a template that states `X-Flow` and reads `x-flow` names one parameter.
+    fn stated(&self, member: &str) -> Option<String> {
+        if member == directives::STATUS_MEMBER {
+            return self.status.clone();
+        }
+        let (location, name) = member.split_once('.')?;
+        match location {
+            directives::HEADER_LOCATION => {
+                if let Some(value) = self.header.get(name) {
+                    return Some(value.clone());
+                }
+                self.header
+                    .iter()
+                    .find(|(stated, _)| stated.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.clone())
+            }
+            directives::QUERY_LOCATION => self.querystring.get(name).cloned(),
+            directives::PATH_LOCATION => self.path.get(name).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The `$context` entries this side is READ BACK through, keyed by the member path a
+    /// reference names each by (`<namespace>.header.<name>`, `<namespace>.status`).
+    ///
+    /// What a template states about the call is readable for the REST of the call, not only
+    /// inside the template that stated it: a response template reads an override its request
+    /// template set the same way the request template itself reads one back
+    /// ([`Render::stated_override`]). The entries are carried as context values, because
+    /// that is what a `$context.…` reference resolves against
+    /// ([`TemplateInputs::context`]).
+    fn context_entries(&self, namespace: &str) -> BTreeMap<String, String> {
+        let mut entries = BTreeMap::new();
+        for (location, parameters) in [
+            (directives::HEADER_LOCATION, &self.header),
+            (directives::QUERY_LOCATION, &self.querystring),
+            (directives::PATH_LOCATION, &self.path),
+        ] {
+            for (name, value) in parameters {
+                entries.insert(format!("{namespace}.{location}.{name}"), value.clone());
+            }
+        }
+        if let Some(status) = &self.status {
+            entries.insert(
+                format!("{namespace}.{}", directives::STATUS_MEMBER),
+                status.clone(),
+            );
+        }
+        entries
+    }
+}
+
+/// The `$context` entries the overrides a template ALREADY STATED about this call are read
+/// back through, which a later template of the same call renders against.
+///
+/// A request template's overrides are stated once and read wherever the call goes on to look:
+/// the method response it builds carries them ([`Overrides`] applied by the caller), and a
+/// reference naming one resolves to the value stated for it. Merged into
+/// [`TemplateInputs::context`] by the caller, because the caller is what holds the inputs the
+/// next template renders against.
+#[must_use]
+pub fn override_context(request: &Overrides, response: &Overrides) -> BTreeMap<String, String> {
+    let mut entries = request.context_entries(directives::REQUEST_OVERRIDE);
+    entries.extend(response.context_entries(directives::RESPONSE_OVERRIDE));
+    entries
+}
+
+/// What a template STATED about one call, both sides of it: carried from the template that
+/// stated it to everything the call reaches afterwards.
+#[derive(Debug, Default, Clone)]
+pub struct StatedOverrides {
+    /// What `$context.requestOverride.…` stated about the INTEGRATION REQUEST.
+    pub request: Overrides,
+    /// What `$context.responseOverride.…` stated about the METHOD RESPONSE.
+    pub response: Overrides,
 }
 
 /// Emulator resource guard, NOT an AWS quota: the largest body one template renders to.
@@ -1323,7 +1426,12 @@ fn reference_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Reference, 
 /// agent, and the principal an `AWS_IAM` method's authentication named. API Gateway binds both
 /// for every call, so a key one of them does not carry is an absent value and a reference to
 /// one renders as nothing (see the lookup in [`Render::evaluated_steps`]).
-const CONTEXT_MAP_MEMBERS: [&str; 2] = ["authorizer", "identity"];
+const CONTEXT_MAP_MEMBERS: [&str; 4] = [
+    "authorizer",
+    "identity",
+    directives::REQUEST_OVERRIDE,
+    directives::RESPONSE_OVERRIDE,
+];
 
 /// The MAP the `$context` member path `path` names: every entry of `context` UNDER it, keyed
 /// by the rest of its own member path — or `None` when the context carries no entry under it.
@@ -1525,6 +1633,22 @@ fn unquoted_at(glyphs: &[char], at: usize) -> Option<(::serde_json::Value, usize
 }
 
 impl Render<'_> {
+    /// The value an OVERRIDE this rendering already stated carries for the `$context` member
+    /// path `path`, or `None` when the path names no override or none has been stated for it.
+    ///
+    /// The two override namespaces are not read off the call's context: they are what the
+    /// TEMPLATE states about the request or the response it is building, so the value a
+    /// reference names is the one the directives performed so far put there
+    /// ([`Overrides::stated`]).
+    fn stated_override(&self, path: &str) -> Option<String> {
+        let (namespace, member) = path.split_once('.')?;
+        match namespace {
+            directives::REQUEST_OVERRIDE => self.request.stated(member),
+            directives::RESPONSE_OVERRIDE => self.response.stated(member),
+            _ => None,
+        }
+    }
+
     /// The TEXT `reference` renders to, or the reason this emulator renders none.
     ///
     /// A value renders as the text the language writes it as ([`Render::written`]): a string as
@@ -1782,6 +1906,15 @@ impl Render<'_> {
                     }
                 }
                 let path = named.join(".");
+                // An OVERRIDE this very rendering stated is readable through the same path it
+                // was stated under: "the override values are read back in the template that
+                // set them", which is what lets a template state a parameter and then build
+                // its document from it. The statements of THIS rendering are consulted first,
+                // because a template that states a parameter and then reads it reads what it
+                // just stated rather than what an earlier template of the call stated.
+                if let Some(stated) = self.stated_override(&path) {
+                    return Ok(text(stated));
+                }
                 if let Some(value) = self.inputs.context.get(&path) {
                     return Ok(text(value.clone()));
                 }
@@ -2418,10 +2551,15 @@ fn base64_decoded(text: &str) -> String {
 /// characters need an escape and what each escape is: the QUOTE CHARACTERS that end a string
 /// literal — the double quote and the apostrophe, since the language writes a literal with
 /// either — and the escape character itself, the five escapes the grammar names (`\b`, `\t`,
-/// `\n`, `\f`, `\r`), and every other control character as the `\uXXXX` the grammar spells it
-/// with. The forward slash is escaped too, because a rendering of this is embedded in a
-/// document a script may carry and `</` has to stay inert there. Nothing else is touched: a
-/// template that escapes text and one that writes it put the same characters on the wire.
+/// `\n`, `\f`, `\r`), and every character OUTSIDE the ASCII printable range as the `\uXXXX`
+/// the grammar spells it with, so that the rendering is carried by a source file of any
+/// encoding unchanged — a control character and a character past ASCII alike. The forward
+/// slash is escaped too, because a rendering of this is embedded in a document a script may
+/// carry and `</` has to stay inert there.
+///
+/// A `\uXXXX` escape names a UTF-16 code unit and spells its four hex digits in UPPER case,
+/// so a character outside the basic plane is written as the surrogate PAIR that encodes it —
+/// two escapes — which is the one escaping a JavaScript reader decodes back to the character.
 fn escaped_as_javascript(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
@@ -2435,8 +2573,11 @@ fn escaped_as_javascript(text: &str) -> String {
             '\n' => escaped.push_str("\\n"),
             '\u{c}' => escaped.push_str("\\f"),
             '\r' => escaped.push_str("\\r"),
-            other if other.is_control() => {
-                escaped.push_str(&format!("\\u{:04X}", u32::from(other)));
+            other if other.is_control() || !other.is_ascii() => {
+                let mut units = [0u16; 2];
+                for unit in other.encode_utf16(&mut units) {
+                    escaped.push_str(&format!("\\u{unit:04X}"));
+                }
             }
             other => escaped.push(other),
         }
@@ -3147,7 +3288,9 @@ mod tests {
     }
 
     /// RULE: `$util.escapeJavaScript` replaces exactly the characters a JavaScript string
-    /// literal cannot carry as they stand, each with the escape that grammar names.
+    /// literal cannot carry as they stand, each with the escape that grammar names, and every
+    /// character outside printable ASCII with the upper-case-hex `\uXXXX` escapes of its
+    /// UTF-16 code units.
     #[test]
     fn the_javascript_escape_replaces_what_a_string_literal_cannot_carry() {
         /// (case, the text, its escaping)
@@ -3163,7 +3306,17 @@ mod tests {
             ("a forward slash", "a/b", r"a\/b"),
             ("the named control escapes", "a\tb\nc\rd", r"a\tb\nc\rd"),
             ("a control character the grammar spells", "a\u{1}b", r"a\u0001b"),
-            ("text past ASCII, which needs none", "café", "café"),
+            // Past ASCII the escape names the code unit, in UPPER-case hex.
+            ("a letter past ASCII", "café", r"caf\u00E9"),
+            ("a symbol past ASCII", "€", r"\u20AC"),
+            ("a character outside the Latin scripts", "日", r"\u65E5"),
+            // Outside the basic plane the character is the surrogate PAIR that encodes it.
+            ("a character past the basic plane", "\u{1F600}", r"\uD83D\uDE00"),
+            (
+                "escapes and text past ASCII together",
+                "línea 1\nzwei \"日\" a/b",
+                r#"l\u00EDnea 1\nzwei \"\u65E5\" a\/b"#,
+            ),
             ("nothing at all", "", ""),
         ];
         for (case, text, expected) in rows {
@@ -3432,6 +3585,113 @@ mod tests {
             Some("acme"),
             "case params without a payload: expected acme, got {rendered:?}"
         );
+    }
+
+    /// RULE: a parameter an override STATED is readable for the rest of the call, through the
+    /// same `$context` member path it was stated under — the statements this rendering made,
+    /// and those an earlier template of the same call made and handed on.
+    #[test]
+    fn an_override_is_read_back_through_the_path_it_was_stated_under() {
+        /// (case, the template, the text it renders to)
+        type Row<'a> = (&'a str, &'a str, &'a str);
+        // The rows differ along the side stated (request, response), the location (header,
+        // query string, path) and the one member that is no parameter (the status), along
+        // whether the value was stated as a literal or read off the call, and along a member
+        // no override of this rendering stated at all.
+        let rows: &[Row<'_>] = &[
+            (
+                "a header stated and read back",
+                "#set($context.requestOverride.header.x-flow = 'on')\
+                 $context.requestOverride.header.x-flow",
+                "on",
+            ),
+            (
+                "a query-string parameter stated from the call and read back",
+                "#set($context.requestOverride.querystring.tenant = $input.params('tenant'))\
+                 $context.requestOverride.querystring.tenant",
+                "acme",
+            ),
+            (
+                "a path parameter stated and read back",
+                "#set($context.requestOverride.path.id = 'a1')$context.requestOverride.path.id",
+                "a1",
+            ),
+            (
+                "the response's status stated and read back",
+                "#set($context.responseOverride.status = 418)$context.responseOverride.status",
+                "418",
+            ),
+            (
+                "a response header stated and read back",
+                "#set($context.responseOverride.header.x-lane = 'mapped')\
+                 $context.responseOverride.header.x-lane",
+                "mapped",
+            ),
+            (
+                "a header read back under another case of its name",
+                "#set($context.requestOverride.header.X-Flow = 'on')\
+                 $context.requestOverride.header.x-flow",
+                "on",
+            ),
+            (
+                "a header the first statement decided, read back",
+                "#set($context.requestOverride.header.x-flow = 'first')\
+                 #set($context.requestOverride.header.x-flow = 'second')\
+                 $context.requestOverride.header.x-flow",
+                "first",
+            ),
+            (
+                "a member nothing stated, which reads as nothing",
+                "[$context.requestOverride.header.x-absent]",
+                "[]",
+            ),
+            (
+                "a bound binding of a stated override",
+                "#set($context.requestOverride.header.x-flow = 'on')\
+                 #set($seen = $context.requestOverride.header.x-flow)$seen",
+                "on",
+            ),
+        ];
+        let inputs = inputs();
+        for (case, template, expected) in rows {
+            let actual = rendered(template, &inputs);
+            assert_eq!(
+                actual.as_deref().ok(),
+                Some(*expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // ...and what an EARLIER template of the same call stated, handed on as the context
+        // entries the next template renders against ([`override_context`]).
+        let mut stated = Overrides::default();
+        stated.header.insert("x-flow".to_string(), "on".to_string());
+        stated.status = Some("418".to_string());
+        let mut context = inputs.context.clone();
+        context.extend(override_context(&stated, &stated));
+        let carried = TemplateInputs {
+            context,
+            ..self::inputs()
+        };
+        for (case, template, expected) in [
+            (
+                "the request override an earlier template stated",
+                "$context.requestOverride.header.x-flow",
+                "on",
+            ),
+            (
+                "the response status an earlier template stated",
+                "$context.responseOverride.status",
+                "418",
+            ),
+        ] {
+            let actual = rendered(template, &carried);
+            assert_eq!(
+                actual.as_deref().ok(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: an override directive states the parameter it names, with the value its

@@ -45,19 +45,20 @@ pub const DATA_CHANNEL_SCHEME: &str = "wss";
 /// the path that documented format addresses the channel by.
 pub const DATA_CHANNEL_PATH_PREFIX: &str = "/v1/data-channel/";
 
-/// The ROLE a client opens the channel in, which the announced URL carries as its query.
+/// The query PARAMETER a data-channel URL names the half of the stream with, as the member's
+/// own documented format spells it
+/// (`wss://ssmmessages.region.amazonaws.com/v1/data-channel/session-id?stream=(input|output)`).
+pub const DATA_CHANNEL_STREAM_PARAMETER: &str = "stream";
+
+/// The half of the stream the announced URL opens: the documented format admits `input` and
+/// `output`, and a Session Manager client opens ONE connection on which it sends its
+/// keystrokes, so the half announced for it is the one it writes on.
 ///
-/// A Session Manager client sends its keystrokes and receives the node's output over the ONE
-/// connection it opens, which is the role this names — the query the service itself attaches to
-/// a data-channel URL, and the one reading of it this workspace has: the execute-command channel
-/// of a container announces the same role
+/// This is the SSM data channel's query, not another mechanism's: the execute-command channel
+/// of a container announces a `role` parameter instead
 /// (`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/exec_sessions/data_channel.rs`),
-/// so two channels of the same mechanism cannot drift on what a client is handed.
-///
-/// The member's own documented FORMAT writes a `stream` parameter instead, naming the two halves
-/// of a stream a client could open; what a recorded data-channel URL carries is this role, which
-/// is the query a client dials, so that is what is announced.
-pub const DATA_CHANNEL_ROLE: &str = "publish_subscribe";
+/// which is that API's own documented form and names no half of a stream.
+pub const DATA_CHANNEL_STREAM_INPUT: &str = "input";
 
 /// The socket every session's data channel is served on, and the address it landed on.
 ///
@@ -195,8 +196,8 @@ pub async fn ensure_session_data_channel<Eng: Send + Sync + 'static>(
 /// of this channel's.
 ///
 /// The query is not part of the path a connection names its session in — the announced URL
-/// carries the role it was opened in as one — so a request line carrying one still resolves the
-/// session it addresses.
+/// carries the half of the stream it was opened on as one — so a request line carrying one still
+/// resolves the session it addresses.
 #[must_use]
 pub fn session_id_from_data_channel_path(path: &str) -> Option<&str> {
     let path = path.split('?').next().unwrap_or(path);
@@ -245,15 +246,16 @@ mod tests {
                 Some(session_id),
                 "case {case:?}: expected the session to read back off {path:?}"
             );
-            // The QUERY: the role the client opens that channel in, which is what a data-channel
-            // URL carries — never a value read out of the request or the session. Spelled out
-            // rather than built from the constant, so the test states the role itself.
+            // The QUERY: the half of the stream the client opens, which is what the member's
+            // documented format names a data-channel URL's query with — never a value read out
+            // of the request or the session, and never another mechanism's `role`. Spelled out
+            // rather than built from the constant, so the test states the query itself.
             let (_, query) = path.split_once('?').unwrap_or_else(|| {
                 panic!("case {case:?}: expected the channel's own query, got {url:?}")
             });
             assert_eq!(
-                query, "role=publish_subscribe",
-                "case {case:?}: expected the role the channel is opened in, got {url:?}"
+                query, "stream=input",
+                "case {case:?}: expected the half of the stream the channel opens, got {url:?}"
             );
         }
     }

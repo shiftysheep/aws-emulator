@@ -236,9 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stopping_condition: job.stopping_condition.clone(),
             // "The inference image to use when compiling a model. Specify an image only if the
             // target device is a cloud instance": the container that serves a model compiled for
-            // such a target, and nothing for a job compiled for an edge device or a target
-            // platform (`crate::state::CompilationJob::inference_image`).
-            inference_image: job.inference_image(&region),
+            // such a target, as the create composed it, and nothing for a job compiled for an edge
+            // device or a target platform (`crate::state::CompilationJob::inference_image`).
+            inference_image: job.inference_image.clone(),
             model_package_version_arn: job.model_package_version_arn.clone(),
             creation_time: crate::state::timestamp(job.creation_time),
             last_modified_time: crate::state::timestamp(job.last_modified_time),

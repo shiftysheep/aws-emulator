@@ -280,23 +280,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same rule the create path applies: the certificate a customization names is
         // the one this tenant's viewers terminate TLS under, so it is RESOLVED against the
-        // services that hold certificates — it has to be one CloudFront can present, over the
-        // domains this call BINDS (the names it states; an update that states none binds
-        // none and leaves the tenant's own where its create put them) — and a certificate
-        // CloudFront cannot present is refused BEFORE the account's control of those domains
-        // is judged. Read before this service's store is locked, because it locks the holding
-        // services' stores.
+        // services that hold certificates — over the domains this call BINDS (the names it
+        // states; an update that states none binds none and leaves the tenant's own where its
+        // create put them). The one question is asked here, before this service's store is
+        // locked, because the answer comes from the holding service's own store, and it answers
+        // both things the rules below read ([`crate::state::PresentedCertificate`]).
         let now = SystemTime::now();
-        if let Some(message) = crate::state::unusable_customization_certificate(
+        let presented_certificate = crate::state::presented_customization_certificate(
             &*self.engine,
             input.customizations.as_ref(),
             stated_domain_names.as_deref().unwrap_or_default(),
             now,
-        ) {
-            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
-                message: Some(message.to_string()),
-            })
-            .into());
+        );
+        let unusable_certificate = (presented_certificate
+            == crate::state::PresentedCertificate::Unpresentable)
+            .then_some(crate::state::UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
+
+        // As on the create: a call that asks CloudFront to OBTAIN a certificate is judged on the
+        // certificate it NAMED first, before anything is read of the domains.
+        if input.managed_certificate_request.is_some() {
+            if let Some(message) = unusable_certificate {
+                return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(
+                    InvalidArgument {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
         }
 
         // WHICH web ACL a customization names is RESOLVED against WAF before this service's
@@ -333,10 +343,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let current_connection_group_id = tenant.connection_group_id.clone();
         let current_distribution_id = tenant.distribution_id.clone();
         let current_parameters = tenant.parameters.clone();
-        // Whether the tenant ALREADY holds a certificate, which an update that states no
-        // customizations of its own leaves in place.
-        let held_certificate = tenant.customization_certificate_arn().is_some()
-            || tenant.managed_certificate.is_some();
 
         // "The value of the ETag header that you received when retrieving the distribution
         // tenant to update": the version the update runs under, compared against the STORED
@@ -380,10 +386,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // marked as required in the multi-tenant distribution" is checked against the
         // definitions that distribution really carries, so the rule follows the stored
         // record rather than the request.
-        // The parameter refusal, and — read while the distribution record is in hand —
-        // whether that distribution carries a custom certificate, which is one of the three
-        // places a certificate for this tenant's domains can come from.
-        let (parameters_refusal, distribution_certificate) = {
+        // The parameter refusal, read while the distribution record is in hand.
+        let parameters_refusal = {
             let Some(distribution) = store.distribution(&effective_distribution_id) else {
                 return Err(UpdateDistributionTenantErrorModeled::EntityNotFound(
                     crate::state::distribution_not_found(),
@@ -420,12 +424,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|config| config.parameter_definitions.as_deref())
                 .unwrap_or_default();
-            (
-                crate::state::parameter_refusal(definitions, &effective_parameters),
-                crate::state::names_custom_certificate(
-                    distribution.config.viewer_certificate.as_ref(),
-                ),
-            )
+            crate::state::parameter_refusal(definitions, &effective_parameters)
         };
         if let Some(refusal) = parameters_refusal {
             return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(refusal).into());
@@ -482,11 +481,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A domain is BOUND to a tenant by the call that associates it, and CloudFront binds
-        // one only to a domain the account's control of which it can see proven: either the
-        // call asks CloudFront to validate it (a `ManagedCertificateRequest`) or the domain
-        // already resolves to a CloudFront resource in this account. A domain this tenant
-        // ALREADY holds was admitted when it was bound and stays bound, so the proof is
-        // demanded of the domains this update newly binds.
+        // one only to a domain the account's control of which it can see PROVEN — the same three
+        // proofs the create reads: a certificate the HOLDER issued over that very name, a
+        // `ManagedCertificateRequest` asking CloudFront to validate it, or a name that already
+        // resolves to a CloudFront resource of this account. A domain this tenant ALREADY holds
+        // was admitted when it was bound and stays bound, so this is demanded of the domains
+        // this update newly binds, and the sentence is chosen as the create chooses it.
         let newly_bound: Vec<&str> = effective_domains
             .iter()
             .map(String::as_str)
@@ -497,25 +497,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
         if input.managed_certificate_request.is_none()
+            && !presented_certificate.validates_the_domain()
             && store
                 .unproven_domain(newly_bound.iter().copied())
                 .is_some()
         {
-            // The same split the create makes: with no certificate anywhere the caller is
-            // told the REQUIREMENT it has not met, and with one attached the refusal is about
-            // the DOMAIN that certificate validates nothing for, which states the requirement
-            // the domain has not met. An update stating no customizations of its own leaves
-            // the tenant's certificate as it stands.
-            let names_certificate = match input.customizations.as_ref() {
-                Some(customizations) => customizations.certificate.is_some(),
-                None => held_certificate,
-            } || distribution_certificate;
-            let refusal = if names_certificate {
+            let refusal = if presented_certificate.is_presentable() {
                 crate::state::unvalidated_domain()
             } else {
-                crate::state::missing_certificate_for_domain()
+                crate::state::invalid_domain_name()
             };
             return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(refusal).into());
+        }
+
+        // The certificate the call NAMED, judged on its own where the call asked CloudFront to
+        // obtain none (the other path judged it before the store was locked), exactly as the
+        // create judges it: a tenant cannot be left naming a certificate its viewers could never
+        // be served under. An update stating no customizations of its own names none and leaves
+        // the tenant's certificate as it stands.
+        if let Some(message) = unusable_certificate {
+            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message.to_string()),
+            })
+            .into());
         }
 
         // "An object that contains the CloudFront managed ACM certificate request": a

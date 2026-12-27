@@ -16,6 +16,8 @@ mod iceberg_tables;
 pub(super) mod iceberg_commits;
 /// The records one object of the columnar Parquet format holds.
 pub(super) mod parquet_objects;
+/// The records one object of the columnar ORC format holds.
+pub(super) mod orc_objects;
 /// Whether a column may be read from the leaf a self-describing object stores for it.
 mod stored_types;
 /// The compression one TEXT object at a table's location carries.
@@ -136,6 +138,9 @@ enum Decoder {
     /// One row per record of a Parquet file, whose leaves are the columns
     /// ([`parquet_objects`]).
     Parquet,
+    /// One row per record of an ORC file, whose columns are read the same way
+    /// ([`orc_objects`]).
+    Orc,
 }
 
 /// A column of a catalog table's data that the table does not DECLARE: what Athena reports
@@ -1438,6 +1443,34 @@ impl DataSource {
                     },
                 )?;
             }
+            // An ORC object is the other columnar format, and is read the same way: the file
+            // carries its own schema, so the record's values are taken by NAME out of the
+            // columns the format's own reader decoded.
+            Decoder::Orc => {
+                let limits = parquet_objects::Limits {
+                    records: budget.rows_left,
+                    decoded_bytes: budget.bytes_left,
+                };
+                orc_objects::for_each_record(body, &self.relation, split, limits, |leaves| {
+                    budget.charge_row(&self.relation, width)?;
+                    budget.charge_decoded(
+                        &self.relation,
+                        leaves
+                            .iter()
+                            .filter_map(|leaf| leaf.held.as_ref())
+                            .map(|held| held.cell.size())
+                            .fold(0usize, usize::saturating_add),
+                    )?;
+                    rows.push(self.parquet_row(
+                        &materialised,
+                        metadata,
+                        partition,
+                        leaves,
+                        &held,
+                    )?);
+                    Ok(())
+                })?;
+            }
         }
         Ok(())
     }
@@ -2020,6 +2053,9 @@ pub fn stored_format(table: &glue_state::TableEntry) -> Option<StoredFormat> {
     match decoder_of(&library, input_format.as_deref(), &parameters)? {
         Decoder::Parquet => Some(StoredFormat::Parquet),
         Decoder::Json => Some(StoredFormat::Json),
+        // A table whose objects are ORC files is READ here, but this service's own statements
+        // write no such object, so a write into one is reported rather than performed.
+        Decoder::Orc => None,
         Decoder::Delimited {
             separator,
             quote: None,
@@ -2049,6 +2085,11 @@ fn decoder_of(
     // formats are considered at all.
     if parquet_objects::stores_parquet(library, input_format) {
         return Some(Decoder::Parquet);
+    }
+    // And one whose descriptor names the columnar ORC format holds ORC files, read by the
+    // implementation of THAT format for the same reason ([`orc_objects`]).
+    if orc_objects::stores_orc(library, input_format) {
+        return Some(Decoder::Orc);
     }
     let text_objects = input_format
         .map(str::trim)

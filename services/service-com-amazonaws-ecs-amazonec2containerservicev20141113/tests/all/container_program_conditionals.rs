@@ -229,8 +229,8 @@ const UNPERFORMED: &[Row] = &[
         exit_code: 0,
     },
     Row {
-        case: "a compound command carrying a redirection, a form it does not perform",
-        program: "{ echo hello; } > /collected; exit 33",
+        case: "an arithmetic command, a form it does not perform",
+        program: "(( 1 + 1 )); exit 33",
         exit_code: 0,
     },
 ];

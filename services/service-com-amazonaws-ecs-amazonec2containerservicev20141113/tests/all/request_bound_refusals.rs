@@ -515,7 +515,8 @@ async fn a_service_volume_configuration_names_a_volume_the_revision_configures_a
     // the ROLE it asks Amazon ECS to create the volume as — this account holds no such role —
     // which is the next question after the one under test, so the volume itself was matched.
     let unable_to_assume = format!(
-        "ECS was unable to assume the configured ECS Infrastructure Role '{VOLUME_ROLE}'."
+        "ECS was unable to assume the configured ECS Infrastructure Role '{VOLUME_ROLE}'. Please \
+         verify that the role being passed has the proper trust relationship with Amazon ECS."
     );
     let no_role = "An ECS Infrastructure Role is required for ECS managed EBS volumes. Specify a \
                    roleArn in the managedEBSVolume configuration and try again.";

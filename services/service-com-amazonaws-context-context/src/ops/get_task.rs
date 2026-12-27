@@ -167,17 +167,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
-        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // `agentContextId` accepts a bare id or the full ARN form, and both address
-        // the one stored agent context; a task is held under it, so a request naming
-        // an agent context this account does not hold addresses no task either.
+        // The resource this request addresses is the TASK, and the task is what a miss
+        // is refused about — by the ids the request carried — whether the store misses
+        // the task itself or the agent context it would be held under. The parent
+        // lookup (`agentContextId` in either of the two forms the member accepts)
+        // decides whether a task is reachable, never which resource the refusal names.
         //
         // The lookup settles the store first: "The task runs asynchronously. GetTask
         // returns its status", and every transition — the task's own, and the
@@ -188,15 +189,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(crate::task_output!(GetTaskOutput, &reported));
         }
 
-        if store
-            .settled_agent_context(&input.agent_context_id, now)
-            .is_none()
-        {
-            return Err(GetTaskErrorModeled::ResourceNotFoundException(
-                crate::state::agent_context_not_found(&region, &input.agent_context_id),
-            )
-            .into());
-        }
         Err(GetTaskErrorModeled::ResourceNotFoundException(
             crate::state::task_not_found(&input.agent_context_id, &input.task_id),
         )

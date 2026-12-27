@@ -267,8 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one template states for every message of this call
         // ([`crate::state::send_validation`]). What ONE ENTRY states for itself — the headers
         // of its own message — is read the same way, once the call is known to have a message
-        // to compose at all ([`validate_entry_members`]); the TAGS the call and its entries
-        // state are read once its identities have passed their gate ([`validate_tags`]).
+        // to compose at all ([`validate_entry_members`]); the TAGS the CALL states for every
+        // message it sends are read once its identities have passed their gate
+        // ([`validate_tags`]), and the ones ONE ENTRY replaces them with for its own message
+        // are that destination's own ([`entry_defect`]).
         validate_request(&input, template)?;
 
         // The ATTACHMENTS the one template states are the files every message of this call
@@ -580,9 +582,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|set_name| store.configuration_sets.get(set_name))
                 .is_some_and(|configuration_set| !configuration_set.sending_enabled);
 
-            // The TAGS this call states, the default set and each entry's replacement set:
+            // The TAGS this call states for every message it sends (`DefaultEmailTags`):
             // read here, once the identities of the call have passed their gate
-            // ([`validate_tags`]).
+            // ([`validate_tags`]). What one ENTRY replaces them with for its own message is
+            // that destination's own and is reported in its result ([`entry_defect`]).
             validate_tags(&input)?;
 
             // The template every message of this call is rendered from, read back out of
@@ -1252,7 +1255,9 @@ fn entry_tags(entry: &BulkEmailEntry, default_tags: &[MessageTag]) -> Vec<(Strin
 /// [`validate_entry_members`], once the call is known to have a message to compose, and the
 /// DESTINATION one addresses is read per entry instead ([`entry_defect`]), because a defect
 /// there is reported in that destination's own result rather than failing the call. The TAGS
-/// are read after the identities of the call have passed their gate ([`validate_tags`]). The
+/// the call states for EVERY message are read after the identities of the call have passed
+/// their gate ([`validate_tags`]), and the ones one entry replaces them with are read per
+/// entry beside its destination ([`entry_defect`]). The
 /// ATTACHMENTS the one template states are read beside them, in the handler, because their
 /// defect settles the call on its entries rather than refusing it.
 fn validate_request(
@@ -1303,8 +1308,7 @@ fn validate_request(
 /// Part of the request's own FORM, not of that destination's result: SES is recorded refusing
 /// the whole call for a header it writes itself wherever the request states it, rather than
 /// reporting it as that entry's result. What is read per entry is the DESTINATION it addresses
-/// ([`entry_defect`]), and the TAGS an entry replaces the call's with are read after the
-/// identities of the call have passed their gate ([`validate_tags`]).
+/// and the TAGS it replaces the call's with for its own message ([`entry_defect`]).
 ///
 /// Read BEFORE anything the account holds, as every other reading of the request's form is:
 /// SES is recorded refusing a call whose entry states a header it writes itself with that
@@ -1323,43 +1327,52 @@ fn validate_entry_members(input: &SendBulkEmailInput) -> Result<(), SendBulkEmai
     Ok(())
 }
 
-/// What the TAGS this call states have to be: the set every message of the call carries
-/// (`DefaultEmailTags`) and then the set ONE ENTRY replaces them with for its own message
-/// (`BulkEmailEntry$ReplacementTags`), in the order the request lists the entries.
+/// What the TAGS this call states for EVERY message it sends have to be: `DefaultEmailTags`,
+/// "a list of tags ... to apply to an email that you send", which every message of the call
+/// carries unless its own entry replaces them.
 ///
 /// Read AFTER the sending identity has passed its gate, which is where SES is recorded
 /// reading THIS call's tags: a bulk call whose identities are not verified is refused as an
-/// unverified send even when an entry replaces the call's tags with a set outside the
-/// character set `MessageTag` documents. (A SINGLE send states its tags for the one message
-/// it sends, and its own recording settles them with the rest of the request's form, ahead of
-/// that gate — `crate::ops::send_email`.) A defect is the caller's mistake about the whole
-/// call rather than about one destination, so it refuses the call
+/// unverified send even when the tags it states are outside the character set `MessageTag`
+/// documents. (A SINGLE send states its tags for the one message it sends, and its own
+/// recording settles them with the rest of the request's form, ahead of that gate —
+/// `crate::ops::send_email`.) A defect here is the caller's mistake about the whole call —
+/// every message of it would carry these tags — so it refuses the call
 /// ([`crate::state::send_validation::tags_defect`]).
+///
+/// What ONE ENTRY replaces them with for its own message is that destination's own and is
+/// read per entry instead ([`entry_defect`]), because a defect there stops that entry's
+/// message alone.
 fn validate_tags(input: &SendBulkEmailInput) -> Result<(), SendBulkEmailError> {
     if let Some(defect) = crate::state::send_validation::tags_defect(
         input.default_email_tags.as_deref().unwrap_or_default(),
     ) {
         return Err(bad_request(defect));
     }
-    for entry in &input.bulk_email_entries {
-        if let Some(defect) = crate::state::send_validation::tags_defect(
-            entry.replacement_tags.as_deref().unwrap_or_default(),
-        ) {
-            return Err(bad_request(defect));
-        }
-    }
     Ok(())
 }
 
-/// What is wrong with ONE entry's own destination, or `None` for an entry SES composes a
-/// message for.
+/// What is wrong with ONE entry's own destination or with the tags it states for its own
+/// message, or `None` for an entry SES composes a message for.
 ///
-/// "A description of an error that prevented a message being sent": the destination an entry
-/// addresses is that entry's own, so a defect in it stops that destination's message and no
-/// other — reported as that entry's `INVALID_PARAMETER` result inside a 200 response rather
-/// than failing the call. Read the way a single send reads the same member
-/// ([`crate::state::send_validation`]): the recipients it addresses, how many of them one
-/// message may carry, and each of their addresses.
+/// "A description of an error that prevented a message being sent": what an entry states for
+/// its own message is that entry's own, so a defect in it stops that destination's message
+/// and no other — reported as that entry's `INVALID_PARAMETER` result inside a 200 response
+/// rather than failing the call. Two members are read that way, each the way a single send
+/// reads the same member ([`crate::state::send_validation`]):
+///
+/// * `BulkEmailEntry$Destination` — the recipients it addresses, how many of them one
+///   message may carry, and each of their addresses;
+/// * `BulkEmailEntry$ReplacementTags` — "a list of tags, in the form of name/value pairs, to
+///   apply to an email that you send using the SendBulkTemplatedEmail operation", which
+///   replace the call's own tags for THIS message alone, so a tag outside the form
+///   `MessageTag` states composes no message for this destination and none of the others is
+///   affected ([`crate::state::send_validation::tags_defect`]). The tags the call states for
+///   every message it sends are read as a fault of the REQUEST instead
+///   ([`validate_tags`]).
+///
+/// The destination is read first: an entry addressing nobody has no message for any tag to
+/// be applied to.
 ///
 /// This is read per entry wherever a defect belongs to ONE destination. Whether the call's
 /// own gates weigh that destination's recipients is a different reading
@@ -1378,7 +1391,11 @@ fn entry_defect(entry: &BulkEmailEntry) -> Option<String> {
     if recipients.len() > crate::state::send_validation::MAX_RECIPIENTS_PER_MESSAGE {
         return Some(crate::state::send_validation::too_many_recipients());
     }
-    crate::state::send_validation::recipient_set_defect(&recipients)
+    crate::state::send_validation::recipient_set_defect(&recipients).or_else(|| {
+        crate::state::send_validation::tags_defect(
+            entry.replacement_tags.as_deref().unwrap_or_default(),
+        )
+    })
 }
 
 /// Whether this entry's destination names mailboxes SES is asked to mail at all.

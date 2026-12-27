@@ -4,26 +4,30 @@
 //! end to end over the wire (`awsJson1_1`, `POST /` with `X-Amz-Target: AWSEvents.<Operation>`)
 //! through the real `MultiServiceRouter`.
 //!
-//! The RULE asserted here: a member documented as the ARN of an archive names an archive only
-//! when its resource segment is `archive/<name>` with `<name>` a name an archive can CARRY —
-//! `ArchiveName`'s own grammar, `@length 1..48` over `^[\.\-_A-Za-z0-9]+$`
-//! (`smithy_query(query="shape", shape="ArchiveName")`), written out below rather than
-//! imported so a wrong constant in the implementation cannot make a row pass. A value outside
-//! it names no archive of any account, so it is refused as the PARAMETER it is — a
-//! `ValidationException` (HTTP 400) stating what the member has to contain — rather than used
-//! as a filter that matches nothing, or reported as an archive that happens not to exist. The
-//! modelled `@pattern` of the member admits all of them
+//! The RULE asserted here: a member documented as the ARN of an archive names an archive when
+//! the ARN's resource TYPE is `archive`, and the archive it names is the whole name that
+//! segment carries, whatever text that is. Only a value addressing another resource kind names
+//! no archive of any account, and only that value is refused as the PARAMETER it is — a
+//! `ValidationException` (HTTP 400) stating what the member has to contain. Whether an archive
+//! of that NAME exists is the account's answer, never the ARN's: `ArchiveName`'s grammar,
+//! `@length 1..48` over `^[\.\-_A-Za-z0-9]+$` (`smithy_query(query="shape",
+//! shape="ArchiveName")`, written out below rather than imported so a wrong constant in the
+//! implementation cannot make a row pass), is what a CREATE is held to, so a name outside it
+//! is a name nothing was ever created under — an archive that is not there, which a client
+//! repairs by creating or waiting for it, not an ARN it built wrong. The modelled `@pattern`
+//! of the member admits every row
 //! (`^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:([0-9]{12})?:.+\/.+$` constrains neither the
 //! resource type nor the text after it), which is why this is the service's own check.
 //!
-//! Whether the archive EXISTS is a different question, asked only of a value that names one:
-//! `ListReplays` is a filter and answers an empty page for an archive it finds no replay of,
-//! while `StartReplay` resolves the archive and reports a missing one by name.
+//! The two operations that read such a member read it for different purposes: `ListReplays` is
+//! a FILTER and answers an empty page for an archive it finds no replay of, while `StartReplay`
+//! resolves the archive and reports a missing one by name.
 //!
 //! The rows span the class rather than one case: they differ in the LENGTH of the name (one
 //! character, the published maximum, one past it, and a name padded until the whole value
-//! reaches the member's own 1600-character bound) and in the CHARACTERS it carries (the
-//! published set, a space, a colon), over the two operations that read such a member.
+//! reaches the member's own 1600-character bound), in the CHARACTERS it carries (the published
+//! set, a space, a colon, a slash), and in the resource KIND the ARN addresses (an event bus, a
+//! rule, a replay), over the two operations that read such a member.
 
 use std::sync::Arc;
 
@@ -175,11 +179,13 @@ async fn start_replay(
     .await
 }
 
-/// An `EventSourceArn` names an archive exactly within `ArchiveName`'s grammar: a value
-/// outside it is refused as the parameter it is, by the listing that would have filtered on
-/// it and by the replay that would have resolved it.
+/// An `EventSourceArn` names an archive whenever its resource type is `archive`, and the
+/// archive it names is the whole name that segment carries: the account resolves that name,
+/// so one it holds no archive under is reported as the missing archive it is, while an ARN
+/// of another resource kind is refused as the parameter it is — by the listing that would
+/// have filtered on it and by the replay that would have resolved it.
 #[tokio::test]
-async fn an_event_source_arn_names_an_archive_only_within_the_archive_name_grammar() {
+async fn an_event_source_arn_names_the_archive_its_resource_segment_carries() {
     let emulator = emulator();
     let (bus_arn, archive) = given_archive(&emulator).await;
 
@@ -187,33 +193,65 @@ async fn an_event_source_arn_names_an_archive_only_within_the_archive_name_gramm
     let past_the_bound = "a".repeat(ARCHIVE_NAME_MAX + 1);
     // A name padded until the WHOLE value sits exactly on the member's own length bound, so
     // the `@length` and the loose `@pattern` are both satisfied and what decides the call is
-    // the name the resource segment carries.
+    // the resource segment.
     let prefix = events_arn("archive/");
     let at_the_member_bound = "p".repeat(EVENT_SOURCE_ARN_MAX - prefix.chars().count());
 
-    // (case, the name the `archive/` segment carries, whether it names an archive)
-    let rows: [(&str, &str, bool); 9] = [
-        ("one character", "a", true),
-        ("the published character set", "a.b-c_D9", true),
-        ("the published maximum", at_the_bound.as_str(), true),
+    // (case, the ARN's resource segment, the archive it names — `None` when it names none)
+    let rows: [(&str, String, Option<&str>); 13] = [
+        ("one character", "archive/a".to_string(), Some("a")),
         (
-            "one character past the published maximum",
-            past_the_bound.as_str(),
-            false,
+            "the published character set",
+            "archive/a.b-c_D9".to_string(),
+            Some("a.b-c_D9"),
+        ),
+        (
+            "the published maximum",
+            format!("archive/{at_the_bound}"),
+            Some(at_the_bound.as_str()),
+        ),
+        (
+            "one character past the published maximum, which no create could have minted",
+            format!("archive/{past_the_bound}"),
+            Some(past_the_bound.as_str()),
         ),
         (
             "a name padded until the whole value sits on the member's length bound",
-            at_the_member_bound.as_str(),
-            false,
+            format!("archive/{at_the_member_bound}"),
+            Some(at_the_member_bound.as_str()),
         ),
-        ("a space in the name", "two words", false),
-        ("a colon in the name", "a:b", false),
-        ("a slash in the name, which no archive name carries", "a/b", false),
-        ("the archive's own name", archive.as_str(), true),
+        (
+            "a space in the name",
+            "archive/two words".to_string(),
+            Some("two words"),
+        ),
+        ("a colon in the name", "archive/a:b".to_string(), Some("a:b")),
+        ("a slash in the name", "archive/a/b".to_string(), Some("a/b")),
+        (
+            "an event bus ARN, which names no archive resource",
+            "event-bus/archive-arn-bus".to_string(),
+            None,
+        ),
+        (
+            "a rule ARN, which names no archive resource either",
+            "rule/archive-arn-bus/a-rule".to_string(),
+            None,
+        ),
+        ("a replay ARN", "replay/a-replay".to_string(), None),
+        (
+            "a connection ARN",
+            "connection/a-connection/abc123".to_string(),
+            None,
+        ),
+        (
+            "the archive's own name",
+            format!("archive/{archive}"),
+            Some(archive.as_str()),
+        ),
     ];
 
-    for (index, (case, name, names_an_archive)) in rows.into_iter().enumerate() {
-        let source = events_arn(&format!("archive/{name}"));
+    for (index, (case, resource, names)) in rows.iter().enumerate() {
+        let source = events_arn(resource);
 
         // The listing FILTERS on such a member, so a value that names an archive is a filter
         // (an empty page, no replay having been started) and one that does not is refused.
@@ -223,7 +261,7 @@ async fn an_event_source_arn_names_an_archive_only_within_the_archive_name_gramm
             &json!({ "EventSourceArn": source }),
         )
         .await;
-        if names_an_archive {
+        if names.is_some() {
             assert_eq!(
                 (status, &body["Replays"]),
                 (200, &json!([])),
@@ -247,22 +285,32 @@ async fn an_event_source_arn_names_an_archive_only_within_the_archive_name_gramm
             &bus_arn,
         )
         .await;
-        if name == archive {
+        if *names == Some(archive.as_str()) {
             assert_eq!(
                 status, 200,
                 "case {case:?}: the account's own archive starts a replay, got {status} {body}"
             );
             continue;
         }
-        let expected = if names_an_archive {
-            format!("Parameter EventSourceArn is not valid. Reason: Archive {name} does not exist.")
-        } else {
-            MUST_CONTAIN_AN_ARCHIVE_ARN.to_string()
+        let expected = match names {
+            Some(name) => format!(
+                "Parameter EventSourceArn is not valid. Reason: Archive {name} does not exist."
+            ),
+            None => MUST_CONTAIN_AN_ARCHIVE_ARN.to_string(),
         };
         assert_eq!(
             (status, error_code(&body), message(&body)),
             (400, VALIDATION_EXCEPTION, expected.as_str()),
             "case {case:?}: expected {expected:?}, got {status} {body}"
+        );
+
+        // The refused call left no replay behind, whichever refusal it earned.
+        let name = format!("archive-arn-row-{index}");
+        let (status, body) = call(&emulator, "ListReplays", &json!({ "NamePrefix": name })).await;
+        assert_eq!(
+            (status, &body["Replays"]),
+            (200, &json!([])),
+            "case {case:?}: a refused StartReplay leaves nothing to list, got {status} {body}"
         );
     }
 }

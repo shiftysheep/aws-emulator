@@ -49,6 +49,10 @@ pub mod apis;
 /// lifecycle that service reports.
 pub mod functions;
 
+/// `AWS::Lambda::LayerVersionPermission`, one statement of a layer version's resource-based
+/// policy, which AWS Lambda's own policy calls add, report and remove.
+pub mod layer_version_permissions;
+
 /// `AWS::AppConfig::Deployment`, whose create STARTS a rollout in AWS AppConfig — allocating
 /// the number every later call on it is addressed by — and whose own lifecycle that service
 /// carries through the stages its deployment strategy paces.
@@ -302,6 +306,9 @@ pub fn identifier_property(type_name: &str) -> Option<&'static str> {
         stack_sets::TYPE_NAME => Some(stack_sets::IDENTIFIER_PROPERTY),
         apis::TYPE_NAME => Some(apis::IDENTIFIER_PROPERTY),
         functions::TYPE_NAME => Some(functions::IDENTIFIER_PROPERTY),
+        layer_version_permissions::TYPE_NAME => {
+            Some(layer_version_permissions::IDENTIFIER_PROPERTY)
+        }
         deployments::TYPE_NAME => Some(deployments::IDENTIFIER_PROPERTY),
         _ => None,
     }
@@ -350,6 +357,9 @@ impl Resolution {
             stack_sets::TYPE_NAME => stack_sets::read(ctx, region, identifier).await,
             apis::TYPE_NAME => apis::read(ctx, region, identifier).await,
             functions::TYPE_NAME => functions::read(ctx, region, identifier).await,
+            layer_version_permissions::TYPE_NAME => {
+                layer_version_permissions::read(ctx, region, identifier).await
+            }
             // The rollout's own record, read in the store the calls that made it wrote; see
             // that module's own docs for why its reads are not calls.
             deployments::TYPE_NAME => deployments::read(native.appconfig(), identifier),
@@ -717,6 +727,15 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 functions::TYPE_NAME => {
                     functions::progress(ctx, &work.region, &identifier, &work.operation).await
                 }
+                layer_version_permissions::TYPE_NAME => {
+                    layer_version_permissions::progress(
+                        ctx,
+                        &work.region,
+                        &identifier,
+                        &work.operation,
+                    )
+                    .await
+                }
                 deployments::TYPE_NAME => {
                     deployments::progress(native.appconfig(), &identifier, &work.operation)
                 }
@@ -845,6 +864,29 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 )
                 .await
             }
+            (layer_version_permissions::TYPE_NAME, crate::state::OPERATION_DELETE) => {
+                layer_version_permissions::delete(ctx, &work.region, &identifier)
+                    .await
+                    .map(|()| identifier.clone())
+            }
+            // A grant is not changed in place: every property of one is part of the statement
+            // itself, so the type's provider declares no update handler and a patch of one is
+            // refused before any handler is asked (`crate::state::type_supports_action`) —
+            // this arm is reached only if that gate ever let one through.
+            (layer_version_permissions::TYPE_NAME, crate::state::OPERATION_UPDATE) => {
+                Err(Refusal::invalid(format!(
+                    "{} cannot be updated",
+                    layer_version_permissions::TYPE_NAME
+                )))
+            }
+            (layer_version_permissions::TYPE_NAME, _) => {
+                layer_version_permissions::create(
+                    ctx,
+                    &work.region,
+                    &work.properties.clone().unwrap_or_default(),
+                )
+                .await
+            }
             (deployments::TYPE_NAME, crate::state::OPERATION_DELETE) => {
                 deployments::delete(ctx, native.appconfig(), &work.region, &identifier)
                     .await
@@ -912,6 +954,10 @@ mod tests {
             (stack_sets::TYPE_NAME, stack_sets::IDENTIFIER_PROPERTY),
             (apis::TYPE_NAME, apis::IDENTIFIER_PROPERTY),
             (functions::TYPE_NAME, functions::IDENTIFIER_PROPERTY),
+            (
+                layer_version_permissions::TYPE_NAME,
+                layer_version_permissions::IDENTIFIER_PROPERTY,
+            ),
             (deployments::TYPE_NAME, deployments::IDENTIFIER_PROPERTY),
         ] {
             assert_eq!(

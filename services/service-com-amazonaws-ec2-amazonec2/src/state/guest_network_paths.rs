@@ -166,7 +166,7 @@ pub enum GuestEcho {
 /// emulator's state decides which. It is in that range ([`EPHEMERAL_PORT_RANGE`], and the IANA
 /// dynamic range starts at 49152), so a rule naming a SOURCE port range matches a connection
 /// the way it matches a client's.
-const EPHEMERAL_SOURCE_PORT: u16 = 49_152;
+pub(super) const EPHEMERAL_SOURCE_PORT: u16 = 49_152;
 
 /// The path the kernel publishes the EPHEMERAL PORT RANGE at: "`ip_local_port_range` …
 /// contains two numbers defining the minimum and maximum of the range of port numbers used by
@@ -202,11 +202,6 @@ pub fn published_network_sysctl_files() -> Vec<(String, String)> {
         format!("{low}\t{high}\n"),
     )]
 }
-
-/// The id prefix a VPC endpoint carries, which is what makes a route's gateway target an
-/// endpoint rather than a gateway (`com.amazonaws.ec2#CreateRouteRequest$VpcEndpointId` is
-/// reported on the route as its `GatewayId`).
-const VPC_ENDPOINT_ID_PREFIX: &str = "vpce-";
 
 /// How many connection attempts of ONE program are kept for the store to account.
 ///
@@ -304,6 +299,11 @@ struct ReachableHost {
     /// packets at all: each side's subnet has to hold a route to the other's address, through a
     /// target that is available ([`ComAmazonawsEc2Amazonec2State::route_to_address`]).
     carries_packets: bool,
+    /// The TRANSIT GATEWAY the route from the machine the view belongs to to this host goes
+    /// THROUGH, where that route names one ([`Route$TransitGatewayId`]) — the gateway a packet
+    /// between the two crosses, and so the gateway whose own flow log reports that flow
+    /// ([`super::flow_log_capture`]).
+    transit_gateway_id: Option<String>,
     /// The MTU of the path FROM the machine the view belongs to TO each address this host
     /// answers at ([`ComAmazonawsEc2Amazonec2State::path_mtu_to_address`]), and no entry at all
     /// for an address the sending subnet forwards through nothing.
@@ -431,16 +431,23 @@ pub struct GuestConnectionAttempt {
     /// The interface the packets LEFT.
     pub source_interface_id: String,
     /// The address they left from, and the port the machine's own stack sent them from
-    /// ([`EPHEMERAL_SOURCE_PORT`]).
+    /// ([`EPHEMERAL_SOURCE_PORT`]) — `None` for traffic of a protocol that has no ports.
     pub source_address: String,
-    pub source_port: u16,
+    pub source_port: Option<u16>,
     /// The interface they ARRIVED at, and `None` when nothing carried them to one: an address
     /// no interface of the account answers at, a path with no route, or a packet a firewall
     /// endpoint on the way dropped.
     pub destination_interface_id: Option<String>,
-    /// The address they were sent to, and the port they were sent to it on.
+    /// The address they were sent to, and the port they were sent to it on — `None` for the
+    /// same reason the source port is.
     pub destination_address: String,
-    pub destination_port: u16,
+    pub destination_port: Option<u16>,
+    /// "The IANA protocol number of the traffic" (the `protocol` field of a flow log record):
+    /// the protocol the attempt was carried over.
+    pub protocol: i32,
+    /// The TRANSIT GATEWAY the packets crossed, where the route that carried them named one —
+    /// which is what a flow log of that gateway reports ([`super::flow_log_capture`]).
+    pub transit_gateway_id: Option<String>,
     /// Whether the security groups on the SOURCE interface admitted them out of it.
     pub egress_admitted: bool,
     /// Whether the groups on the DESTINATION interface admitted them in, and `None` when the
@@ -555,7 +562,17 @@ impl GuestNetworkView {
             // own subnet may still FORWARD a packet to it, and the hop that route names is what
             // answers for a packet too large to carry. So the path has an MTU even where nothing
             // at the far end answers an echo, which is what makes the MTU of a path out of the
-            // VPC discoverable at all.
+            // VPC discoverable at all. The echo request's own packets are the flow the interface
+            // they left observed, exactly as a connection to such an address is
+            // ([`Self::connect`]).
+            self.record_flow(
+                host,
+                None,
+                super::ICMP_PROTOCOL_NUMBER,
+                None,
+                None,
+                self.echo_left_the_interface(),
+            );
             return GuestEchoPath {
                 answer: GuestEcho::Unreachable,
                 address: host.to_string(),
@@ -565,15 +582,37 @@ impl GuestNetworkView {
         };
         let address = Self::addressed(reached, host);
         let path_mtu = reached.path_mtu_of_address.get(&address).copied();
-        let answer = if path_mtu.is_none() || !reached.carries_packets {
+        let carried = path_mtu.is_some() && reached.carries_packets;
+        let admitted = carried && self.echo_admitted(reached, &address);
+        let answer = if !carried {
             // Nothing carries the packet: no route of one of the two subnets forwards the
             // address, or the route that matched cannot deliver it.
             GuestEcho::Dropped
-        } else if !self.echo_admitted(reached, &address) {
+        } else if !admitted {
             GuestEcho::Dropped
         } else {
             GuestEcho::Replied
         };
+        // An echo IS a flow of the account's own network — "flow log records … consist of fields
+        // that describe the traffic flow" (`CreateFlowLogs`), whatever protocol carries it — so
+        // it is accounted to the interfaces it crossed exactly as a connection is, carrying the
+        // protocol number of that traffic and no ports, which this protocol has none of.
+        self.record_flow(
+            &address,
+            None,
+            super::ICMP_PROTOCOL_NUMBER,
+            admitted.then(|| reached.interface_at(&address)).flatten(),
+            reached.transit_gateway_id.clone(),
+            PathOutcome {
+                connection: GuestConnection::Dropped,
+                carried,
+                egress_admitted: self
+                    .source_groups
+                    .iter()
+                    .any(|group| group_admits_outbound(group, ECHO_PROTOCOL, ECHO_REQUEST_TYPE)),
+                ingress_admitted: carried.then_some(admitted),
+            },
+        );
         GuestEchoPath {
             answer,
             address,
@@ -716,6 +755,20 @@ impl GuestNetworkView {
         }
     }
 
+    /// The same, for an ECHO to such a destination: the groups on the interface decide whether
+    /// the echo request went out at all, and nothing of the account received it.
+    fn echo_left_the_interface(&self) -> PathOutcome {
+        PathOutcome {
+            connection: GuestConnection::Unreachable,
+            carried: true,
+            egress_admitted: self
+                .source_groups
+                .iter()
+                .any(|group| group_admits_outbound(group, ECHO_PROTOCOL, ECHO_REQUEST_TYPE)),
+            ingress_admitted: None,
+        }
+    }
+
     /// Whether the security groups on the interface the packets leave admit a connection to
     /// `port` out of it.
     fn egress_admitted(&self, port: u16) -> bool {
@@ -783,12 +836,16 @@ impl GuestNetworkView {
         // receives a packet at the one that answers at the destination address, which is the
         // interface whose flow log reports it.
         let address = Self::addressed(reached, host);
-        self.record_attempt(
+        self.record_flow(
             &address,
-            port,
+            Some((EPHEMERAL_SOURCE_PORT, port)),
+            super::TCP_PROTOCOL_NUMBER,
             outcome
                 .ingress_admitted
                 .and(reached.interface_at(&address)),
+            // ... and the TRANSIT GATEWAY the route that carried them named, where it named one:
+            // a flow log of that gateway reports this flow as one the gateway carried.
+            reached.transit_gateway_id.clone(),
             outcome,
         );
         outcome.connection
@@ -806,6 +863,30 @@ impl GuestNetworkView {
         host: &str,
         port: u16,
         destination_interface_id: Option<String>,
+        outcome: PathOutcome,
+    ) {
+        self.record_flow(
+            host,
+            Some((EPHEMERAL_SOURCE_PORT, port)),
+            super::TCP_PROTOCOL_NUMBER,
+            destination_interface_id,
+            None,
+            outcome,
+        );
+    }
+
+    /// Record the flow one attempt of ANY protocol carried, as [`Self::record_attempt`] does for
+    /// a connection: `ports` are the ports it was carried on, and `None` for a protocol that has
+    /// none — an echo among them, which is a flow of the account's network just as a connection
+    /// is and is observed on the same interfaces. `transit_gateway_id` is the gateway the route
+    /// that carried the packets named, where it named one.
+    fn record_flow(
+        &self,
+        host: &str,
+        ports: Option<(u16, u16)>,
+        protocol: i32,
+        destination_interface_id: Option<String>,
+        transit_gateway_id: Option<String>,
         outcome: PathOutcome,
     ) {
         let Some(source_interface_id) = self.source_interface_id.clone() else {
@@ -828,10 +909,12 @@ impl GuestNetworkView {
         attempts.push(GuestConnectionAttempt {
             source_interface_id,
             source_address: self.source_address.clone(),
-            source_port: EPHEMERAL_SOURCE_PORT,
+            source_port: ports.map(|(source, _)| source),
             destination_interface_id,
             destination_address: host.to_string(),
-            destination_port: port,
+            destination_port: ports.map(|(_, destination)| destination),
+            protocol,
+            transit_gateway_id,
             egress_admitted: outcome.egress_admitted,
             ingress_admitted: outcome.ingress_admitted,
         });
@@ -1348,6 +1431,15 @@ impl ComAmazonawsEc2Amazonec2State {
                     && self
                         .route_delivering_to_address(&subnet, &vpc, &source.private_ip)
                         .is_some();
+                // The TRANSIT GATEWAY that route goes through, where it names one: the packets
+                // of this flow cross that gateway, which is what a flow log of the gateway
+                // reports ([`super::flow_log_capture`]). Read off the SAME route the packets
+                // follow, so a flow log of the gateway and a report of the table cannot disagree
+                // about which traffic crossed it.
+                let transit_gateway_id = self
+                    .route_delivering_to_address(&source_subnet, &source_vpc, &instance.private_ip)
+                    .and_then(|(_, route)| route.transit_gateway_id)
+                    .filter(|gateway| !gateway.is_empty());
                 // The MTU of the path to each address this machine answers at, read the one way
                 // this crate asks it ([`Self::path_mtu_to_address`]): which link a packet
                 // crosses is a fact of the address it was sent to, so the private address and
@@ -1383,6 +1475,7 @@ impl ComAmazonawsEc2Amazonec2State {
                     groups: self.interface_groups(instance),
                     endpoints_on_path,
                     carries_packets,
+                    transit_gateway_id,
                     path_mtu_of_address,
                     // What that machine is listening WITH, and the storage its servers serve
                     // out of: both read off the machine's own record, so a request one guest
@@ -1499,16 +1592,16 @@ impl ComAmazonawsEc2Amazonec2State {
             let Some((_, route)) = self.route_to_address(subnet, vpc, address) else {
                 continue;
             };
-            let Some(target) = route.gateway_id.as_deref() else {
+            // Which target is an endpoint is read through the one place this crate asks that
+            // ([`ComAmazonawsEc2Amazonec2State::endpoint_target_of_route`]), so the endpoint a
+            // packet crosses and the one a path analysis reports are the same endpoint.
+            let Some(target) = self.endpoint_target_of_route(&route) else {
                 continue;
             };
-            if !target.starts_with(VPC_ENDPOINT_ID_PREFIX)
-                || !self.vpc_endpoints.contains_key(target)
-                || crossed.iter().any(|held| held == target)
-            {
+            if crossed.iter().any(|held| held == &target) {
                 continue;
             }
-            crossed.push(target.to_string());
+            crossed.push(target);
         }
         crossed
     }
@@ -1785,6 +1878,7 @@ mod tests {
             groups: Vec::new(),
             endpoints_on_path: Vec::new(),
             carries_packets: true,
+            transit_gateway_id: None,
             path_mtu_of_address: BTreeMap::new(),
             servers: BTreeMap::new(),
             files: BTreeMap::new(),

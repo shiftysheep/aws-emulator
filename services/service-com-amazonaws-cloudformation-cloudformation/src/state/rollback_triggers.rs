@@ -286,7 +286,7 @@ impl super::StoredStack {
             self.begin_owed_update_rollback(now, reason);
             return Some(Owes::Revert);
         }
-        self.begin_rollback(now, reason);
+        self.begin_failed_create_unwind(now, reason);
         Some(Owes::Removal {
             resources: self.current_resources(),
             held: self.held_resource_ids(),
@@ -501,16 +501,19 @@ pub(super) async fn settle_triggered_rollbacks(
         stack.schedule_resource_events(&deleted.transitions);
         stack.record_materialised_resources(deleted.resources);
         if let Some(failure) = deleted.failure {
+            // ...in the failed status of the unwind in flight ([`super::failed_status_of`]),
+            // which is the one the create's own `OnFailure` opened.
+            let failed_status = super::failed_status_of(&stack.status);
             // Reported once this teardown has asked about every resource it still can
             // ([`super::StoredStack::hold_teardown_failure`]).
             if !stack.hold_teardown_failure(
                 &deleted.transitions,
                 &deleted.removing,
                 &deleted.refused,
-                super::status::ROLLBACK_FAILED,
+                failed_status,
                 &failure,
             ) {
-                stack.fail_transition(SystemTime::now(), super::status::ROLLBACK_FAILED, failure);
+                stack.fail_transition(SystemTime::now(), failed_status, failure);
             }
         }
     }

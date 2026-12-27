@@ -257,6 +257,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // set the model declares for it and resolved to what the operation documents for
         // a request that names none ([`requested_members`]).
         let request = requested_members(&input)?;
+        // The SIZE of each entry of the criteria's expression attribute map, held to the length
+        // a substitution token may carry ([`crate::state::check_export_filter_entry_lengths`])
+        // — asked HERE, with the other faults of the REQUEST and ahead of every lookup,
+        // because an entry no expression could write or resolve is a fault of the request
+        // alone: it is settled by reading the entry, and names nothing of the table the
+        // request addressed. Every rule that needs the criteria's own LANGUAGES read — an
+        // expression that does not parse, an attribute name of no characters, a token neither
+        // table defines — is asked once the SOURCE TABLE has been found, because that table is
+        // what the operation exports ([`crate::state::StatedExportFilter::of`] below).
+        crate::state::check_export_filter_entry_lengths(input.filter_specification.as_ref())
+            .map_err(bad_request)?;
 
         // WHO this request speaks for, resolved before this service's store is locked: a
         // control-plane call on a table is authorized exactly as a read or a write of its
@@ -276,16 +287,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // request stated them in ([`crate::state::StatedExportFilter`]) — and read HERE,
             // once the table this export addresses has been found: the SOURCE TABLE is what
             // this operation exports, so a request naming a table this account holds none of
-            // is told that and not what else it got wrong, which is why the existence check
-            // above precedes every rule about the criteria (the operation models
-            // `TableNotFoundException` of its own for exactly that request). Everything the
-            // criteria themselves decide is settled before anything else this table is asked,
-            // so a request whose criteria no table could be exported with is the malformed
-            // request it is whatever state that table is in.
+            // is told that and not what else the languages of its criteria would have been
+            // refused for (the operation models `TableNotFoundException` of its own for
+            // exactly that request). What the ENTRIES of its substitution map may be is
+            // settled before the lookup, above, being a fault of the request alone.
+            // Everything the criteria themselves decide is settled before anything else this
+            // table is asked, so a request whose criteria no table could be exported with is
+            // the malformed request it is whatever state that table is in.
             let criteria =
                 crate::state::StatedExportFilter::of(input.filter_specification.as_ref())
-                    .map_err(bad_request)?;
-            // A caller the policies in force do not let export this table is refused
+                    .map_err(bad_request)?;            // A caller the policies in force do not let export this table is refused
             // before any export is recorded.
             if let Some(denial) = crate::state::authorization::control_denial(
                 &caller,

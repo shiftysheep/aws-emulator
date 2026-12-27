@@ -363,7 +363,11 @@ const MAX_PROCESS_NAME_BYTES: usize = 15;
 
 /// The NAME of the program the command line `args` runs: its first word without the directories
 /// in front of it, clipped the way the kernel holds one ([`MAX_PROCESS_NAME_BYTES`]).
-fn process_name(args: &str) -> String {
+///
+/// What `/proc/[pid]/comm` holds for that process, so the status a session publishes about
+/// itself names the program it is running ([`super::container_procfs`]).
+#[must_use]
+pub fn process_name(args: &str) -> String {
     let program = args.split_whitespace().next().unwrap_or_default();
     let name = program.rsplit('/').next().unwrap_or(program);
     let mut clipped = MAX_PROCESS_NAME_BYTES.min(name.len());

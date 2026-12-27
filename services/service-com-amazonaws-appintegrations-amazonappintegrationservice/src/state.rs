@@ -873,10 +873,14 @@ impl EventIntegrationAssociationRecord {
 /// nested configuration the association runs on, so exactly the block belonging to the
 /// named mode has to be there — `ON_DEMAND` runs on an `OnDemandConfiguration`,
 /// `SCHEDULED` on a `ScheduleConfiguration` — and the block belonging to the other mode
-/// is never part of a configuration this service could act on. On top of that an
-/// `OnDemandConfiguration`'s `StartTime` and `EndTime` are documented as "an Unix/epoch
-/// string in milliseconds", so a value that is not one names no instant, and a window
-/// whose end precedes its start names no window.
+/// is never part of a configuration this service could act on. On top of that the TIMES
+/// the named block carries have to name instants: an `OnDemandConfiguration`'s
+/// `StartTime` and `EndTime` are documented as "an Unix/epoch string in milliseconds", so
+/// a value that is not one names no instant, and a window whose end precedes its start
+/// names no window; a `ScheduleConfiguration`'s `FirstExecutionFrom` is judged by the same
+/// rule against the forms ITS documentation names ([`schedule_configuration_problem`]), so
+/// the two halves of one configuration are judged alike rather than one of them going
+/// unread.
 ///
 /// The returned sentence is built from the request (the member and the constraint it
 /// broke), which is what the caller needs to fix it; the operations report it as the
@@ -913,6 +917,9 @@ pub fn execution_configuration_problem(config: &ExecutionConfiguration) -> Optio
             config.execution_mode
         ));
     }
+    if let Some(schedule) = config.schedule_configuration.as_ref() {
+        return schedule_configuration_problem(SCHEDULE_CONFIGURATION_MEMBER, schedule);
+    }
     let on_demand = config.on_demand_configuration.as_ref()?;
     let start = epoch_millis(&on_demand.start_time).ok_or_else(|| {
         format!(
@@ -935,6 +942,75 @@ pub fn execution_configuration_problem(config: &ExecutionConfiguration) -> Optio
         )),
         Some(_) => None,
     }
+}
+
+/// The member an `ExecutionConfiguration` carries its schedule under, which is the name
+/// the refusal of a value inside it reports — `ExecutionConfiguration.ScheduleConfiguration`
+/// on both association write paths (`smithy_query(query="shape",
+/// shape="ExecutionConfiguration")`).
+const SCHEDULE_CONFIGURATION_MEMBER: &str = "ScheduleConfiguration";
+
+/// The member `CreateDataIntegration` carries the SAME `ScheduleConfiguration` shape under
+/// (`smithy_query(query="operation", operation="CreateDataIntegration")`: `ScheduleConfig`),
+/// so the refusal of a value inside it names the member that request actually sent.
+pub const SCHEDULE_CONFIG_MEMBER: &str = "ScheduleConfig";
+
+/// Why `config` is not a `ScheduleConfiguration` this service could act on, or `None`
+/// when it is. `member` is the request member the block arrived under, so the refusal
+/// names what the caller has to fix wherever this shape is sent.
+///
+/// ONE rule for every request that carries a schedule, for the same reason the execution
+/// configuration has one: `FirstExecutionFrom` is documented as "the start date for
+/// objects to import in the first flow run as an Unix/epoch timestamp in milliseconds or
+/// in ISO-8601 format" (`smithy_query(query="shape", shape="ScheduleConfiguration")`), so
+/// a value in NEITHER of those forms names no instant and no schedule can start from it —
+/// exactly what an `OnDemandConfiguration` time that is no epoch time means. A value in
+/// either documented form is accepted ([`names_an_instant`]); the member is optional, so a
+/// schedule that sends none has no start date to judge.
+///
+/// The returned sentence is built from the request (the member and the value it carried),
+/// which is what the caller needs to fix it; the operations report it as the
+/// `InvalidRequestException` ("the request is not valid") they model.
+pub fn schedule_configuration_problem(
+    member: &str,
+    config: &ScheduleConfiguration,
+) -> Option<String> {
+    let first_execution_from = config.first_execution_from.as_deref()?;
+    (!names_an_instant(first_execution_from)).then(|| {
+        format!(
+            "{member}.FirstExecutionFrom must be a Unix/epoch time in milliseconds or an \
+             ISO-8601 timestamp, got {first_execution_from}."
+        )
+    })
+}
+
+/// Whether `value` names an instant in one of the two forms a `FirstExecutionFrom` is
+/// documented to take: an Unix/epoch timestamp in milliseconds, or ISO-8601.
+///
+/// The epoch form is read exactly as the sibling on-demand times are ([`epoch_millis`]),
+/// so one configuration's two halves read a time the same way. The ISO-8601 form is read
+/// through the tree's one reading of a date-time string
+/// ([`service_common::date_time_json::date_time_of`]) — which resolves the `Z` form and
+/// the numeric UTC offset alike — with the two parts ISO-8601 lets a written instant leave
+/// implicit supplied first: a calendar DATE with no time of day is that date's own
+/// midnight, which is what a member documented as a start DATE asks for, and a date-time
+/// with no zone is read as UTC. Text outside both forms names no instant.
+fn names_an_instant(value: &str) -> bool {
+    if epoch_millis(value).is_some() {
+        return true;
+    }
+    let dated: ::std::borrow::Cow<'_, str> = if value.contains('T') {
+        ::std::borrow::Cow::Borrowed(value)
+    } else {
+        ::std::borrow::Cow::Owned(format!("{value}T00:00:00"))
+    };
+    let zoned: ::std::borrow::Cow<'_, str> =
+        if ::service_common::rfc3339::split_utc_offset(&dated).is_some() {
+            dated
+        } else {
+            ::std::borrow::Cow::Owned(format!("{dated}Z"))
+        };
+    ::service_common::date_time_json::date_time_of(&zoned).is_some()
 }
 
 /// The class a failed validation of a data integration association is reported under in
@@ -1130,7 +1206,9 @@ pub fn auth_config_problem(config: &AuthConfig) -> Option<String> {
 }
 
 /// `value` read as the "Unix/epoch string in milliseconds" an `OnDemandConfiguration`
-/// time is documented to be, or `None` when it is not one.
+/// time is documented to be, which is also one of the two forms a
+/// `ScheduleConfiguration`'s `FirstExecutionFrom` takes ([`names_an_instant`]), or `None`
+/// when it is neither.
 fn epoch_millis(value: &str) -> Option<u64> {
     value.parse::<u64>().ok()
 }

@@ -538,6 +538,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // which this type publishes as its one read-only attribute. Its own `ActionName` is
         // only the segment that ARN carries.
         CHATBOT_CUSTOM_ACTION => CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE,
+        // An AWS Support Authorization support permit, identified by the ARN that service
+        // stores it under ("Ref returns the support permit ARN") — one of the two forms its
+        // `supportPermitIdentifier` takes, and the one this type publishes as `Arn`. Its own
+        // `Name` is only the segment that ARN carries.
+        SUPPORTAUTHZ_SUPPORT_PERMIT => SUPPORTAUTHZ_SUPPORT_PERMIT_ARN_ATTRIBUTE,
         // An ARC Region switch plan, identified by the ARN that service minted for it ("Ref
         // returns the plan ARN") — the `arn` every later call of that service on a plan takes.
         // Its own `Name` is only what the plan is called: the ARN carries that name beside a

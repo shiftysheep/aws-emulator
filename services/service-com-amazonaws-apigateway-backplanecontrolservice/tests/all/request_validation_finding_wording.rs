@@ -12,9 +12,10 @@
 //! > the payload carried. The finding names neither the schema document nor where in the
 //! > payload the node sits, and it is the same text whichever side drove the call.
 //!
-//! The rows differ along the rule class the payload breaks — a numeric bound either way, a
-//! required property, a declared type, a string length either way, a regular expression, an
-//! enumerated value, an element count and a distinctness — because the wording is per class.
+//! The rows differ along the rule class the payload breaks — a numeric bound either way,
+//! either EXCLUSIVE numeric bound, a divisor, a required property, a declared type, a string
+//! length either way, a regular expression, an enumerated value, an element count, a
+//! distinctness and a choice of schemas — because the wording is per class.
 //!
 //! The findings are the sentences `service_common`'s one writer of them states
 //! (`service_common::validation_message`), which is where every emulated service that reports
@@ -51,6 +52,29 @@ fn bounded_schema() -> Value {
             "sku": { "type": "string", "pattern": "^[0-9]+$" },
             "unit": { "type": "string", "enum": ["kg", "lb"] },
             "tags": { "type": "array", "maxItems": 2, "uniqueItems": true },
+            // The bounds a schema declares EXCLUSIVE, which the bound's own value breaks.
+            // Draft 4 spells an exclusive bound as a flag ON the bound it makes exclusive,
+            // which is the dialect `CreateModel$schema` documents a model is written in.
+            "over": { "type": "number", "minimum": 10, "exclusiveMinimum": true },
+            "under": { "type": "number", "maximum": 10, "exclusiveMaximum": true },
+            // A count the schema requires to be a multiple of a pack size.
+            "quantity": { "type": "integer", "multipleOf": 6 },
+            // A choice of schemas, which a value matching BOTH branches does not satisfy.
+            "either": {
+                "oneOf": [
+                    { "type": "integer", "minimum": 0 },
+                    { "type": "integer", "maximum": 100 }
+                ],
+            },
+            // ...and a choice of THREE, so the counts a finding states are the choice's own
+            // rather than another choice's.
+            "any_of_three": {
+                "oneOf": [
+                    { "type": "integer", "minimum": 0 },
+                    { "type": "integer", "maximum": 100 },
+                    { "type": "integer" }
+                ],
+            },
         },
     })
 }
@@ -109,6 +133,51 @@ async fn the_validators_finding_words_the_rule_the_payload_broke() {
             "an array carrying the same element twice",
             r#"{"price":10,"tags":["a","a"]}"#,
             "[array must not contain duplicate elements]",
+        ),
+        // An exclusive bound is a rule of its own: the bound's own value breaks it, and the
+        // finding names the bound the value had to clear rather than how far it missed.
+        (
+            "the exclusive minimum's own value",
+            r#"{"price":10,"over":10}"#,
+            "[numeric instance is not strictly greater than the required minimum 10]",
+        ),
+        (
+            "a number below the exclusive minimum",
+            r#"{"price":10,"over":9}"#,
+            "[numeric instance is not strictly greater than the required minimum 10]",
+        ),
+        (
+            "the exclusive maximum's own value",
+            r#"{"price":10,"under":10}"#,
+            "[numeric instance is not strictly lower than the required maximum 10]",
+        ),
+        // A divisor rule is stated as the DIVISION it is decided by.
+        (
+            "a count that is no multiple of the schema's divisor",
+            r#"{"price":10,"quantity":20}"#,
+            "[remainder of division is not zero (20 / 6)]",
+        ),
+        (
+            "another count that is no multiple of it",
+            r#"{"price":10,"quantity":7}"#,
+            "[remainder of division is not zero (7 / 6)]",
+        ),
+        // A CHOICE states its own outcome: how many of the alternatives the value matched, of
+        // how many the schema offers.
+        (
+            "a value matching both branches of a choice",
+            r#"{"price":10,"either":50}"#,
+            "[instance failed to match exactly one schema (matched 2 out of 2)]",
+        ),
+        (
+            "a value matching every branch of a choice of three",
+            r#"{"price":10,"any_of_three":50}"#,
+            "[instance failed to match exactly one schema (matched 3 out of 3)]",
+        ),
+        (
+            "a value matching two branches of a choice of three",
+            r#"{"price":10,"any_of_three":200}"#,
+            "[instance failed to match exactly one schema (matched 2 out of 3)]",
         ),
     ];
 

@@ -216,7 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteApplication
 
         // "You cannot delete an application that has a running environment" —
         // unless "TerminateEnvByForce … running environments will be terminated
-        // before deleting the application".
+        // before deleting the application". The APPLICATION is a record of the
+        // whole account (`CreateApplication$ApplicationName`: "must be unique
+        // within your account"), so the environments this guard is about are
+        // every one of them: a delete that would leave a running environment
+        // behind in any Region is the one the guard refuses, and a forced delete
+        // takes down everything the application holds.
         let running: Vec<String> = store
             .environments
             .values()

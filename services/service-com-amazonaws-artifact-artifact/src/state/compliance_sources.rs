@@ -101,12 +101,6 @@ pub(super) const SOURCES: &[SeedSource] = &[
              Assurance Regulation)",
             "You can obtain corresponding compliance reports under an AWS non-disclosure \
              agreement (NDA) through AWS Artifact.",
-            "The security and compliance of Amazon S3 is assessed by third-party auditors as \
-             part of multiple AWS compliance programs, including the following: System and \
-             Organization Controls (SOC); Payment Card Industry Data Security Standard (PCI \
-             DSS); Federal Risk and Authorization Management Program (FedRAMP); Health \
-             Insurance Portability and Accountability Act (HIPAA); and the Information \
-             Security Registered Assessors Program (IRAP).",
         ],
     },
     // The compliance-validation section each AWS service publishes in its own user guide:

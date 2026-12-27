@@ -15,8 +15,8 @@
 //! `DescribeUserProfile$HomeEfsFileSystemUid` is "the ID of the user's profile in the Amazon
 //! Elastic File System volume", and `UserSettings$AutoMountHomeEFS`'s `DefaultAsDomain` "is
 //! only supported for user profiles" — so every profile of a domain is given its own numeric
-//! identity, while the auto-mount setting is the caller's to state and a profile whose create
-//! named none reports no `UserSettings` at all.
+//! identity, and the auto-mount setting it reports is the one its create stated or, where the
+//! create stated none, the `DefaultAsDomain` value saying the profile follows its domain.
 //!
 //! Every SageMaker call goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, and every
@@ -49,6 +49,11 @@ const EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/service-role/Studio
 const POSIX_UID_FLOOR: u64 = 10_000;
 /// See [`POSIX_UID_FLOOR`].
 const POSIX_UID_CEILING: u64 = 4_000_000;
+
+/// `AutoMountHomeEFS`'s value that says a profile follows its domain
+/// (`smithy_query(query="shape", shape="AutoMountHomeEFS")` gives `Enabled`, `Disabled` and
+/// `DefaultAsDomain`), which is the value a profile whose create named none reports.
+const DEFAULT_AS_DOMAIN: &str = "DefaultAsDomain";
 
 /// SageMaker and Amazon EFS on ONE shared engine, plus an Amazon EFS client over the
 /// router's own in-process callback — the seam a domain's volume is created through.
@@ -297,8 +302,8 @@ async fn a_domains_home_volume_is_a_file_system_amazon_efs_holds() {
 }
 
 /// One row of the user-profile table: what the create carries as `UserSettings`, and the
-/// `AutoMountHomeEFS` the profile therefore reports — `None` where the create named none of
-/// its own, since the service resolves no value for a member the caller did not state.
+/// `AutoMountHomeEFS` the profile therefore reports — `DefaultAsDomain` where the create named
+/// none of its own, the value that says the profile follows its domain.
 struct ProfileRow {
     case: &'static str,
     user_settings: Option<Value>,
@@ -308,8 +313,8 @@ struct ProfileRow {
 /// RULE: every user profile of a domain that has a home volume is allocated its OWN numeric
 /// POSIX identity in it — distinct per profile, stable across reads, inside `EfsUid`'s
 /// modelled shape and below the floor a caller's own `CustomPosixUserConfig$Uid` must be at —
-/// and reports `UserSettings.AutoMountHomeEFS` as the create stated it, and nothing where the
-/// create named no setting of its own.
+/// and reports `UserSettings.AutoMountHomeEFS` as the create stated it, and the value saying it
+/// follows its domain where the create named no setting of its own.
 #[tokio::test]
 async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
     let wired = Wired::new();
@@ -318,14 +323,15 @@ async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
         ProfileRow {
             case: "no settings at all",
             user_settings: None,
-            // `UserSettings` is a caller-supplied input the model gives no default, so a
-            // profile given no settings carries none and the member is absent from the read.
-            auto_mount: None,
+            // The one member SageMaker resolves for a profile: `DefaultAsDomain` "is only
+            // supported for user profiles", and it is what a profile whose create named no
+            // value of its own does — follow its domain.
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         ProfileRow {
             case: "settings without an auto-mount value",
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: None,
+            auto_mount: Some(DEFAULT_AS_DOMAIN),
         },
         ProfileRow {
             // `AutoMountHomeEFS`'s other modelled values
@@ -410,8 +416,9 @@ async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
 
 /// RULE: a profile of a domain that was created with NO home volume still holds its own
 /// POSIX identity — the identity is the profile's and the volume is the domain's, which
-/// "you can enable EFS later by calling UpdateDomain" is why — and reports no `UserSettings`
-/// at all when its create carried none.
+/// "you can enable EFS later by calling UpdateDomain" is why — and still reports the auto-mount
+/// setting it carries, which for a create that named none is the value saying it follows its
+/// domain.
 #[tokio::test]
 async fn a_profile_of_a_domain_without_a_volume_holds_its_own_identity() {
     let wired = Wired::new();
@@ -443,10 +450,14 @@ async fn a_profile_of_a_domain_without_a_volume_holds_its_own_identity() {
         "case {case:?}: a profile holds its own identity whatever its domain's volume is, \
          got {profile}"
     );
-    assert!(
-        profile.get("UserSettings").is_none(),
-        "case {case:?}: a profile whose create named no settings reports none, got \
-         {profile}"
+    assert_eq!(
+        profile
+            .get("UserSettings")
+            .and_then(|settings| settings.get("AutoMountHomeEFS"))
+            .and_then(Value::as_str),
+        Some(DEFAULT_AS_DOMAIN),
+        "case {case:?}: a profile whose create named no auto-mount value follows its domain, \
+         got {profile}"
     );
 }
 

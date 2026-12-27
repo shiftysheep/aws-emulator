@@ -16,11 +16,11 @@
 //!   and "You can have up to 1,000 metric data query definitions in each Region of your account"
 //!   (`PutMetricDataQueryDefinition`), and its ARN carries the Region — so the Region is part of
 //!   the key a definition is held under and not merely part of what it reports;
-//! * a WRITE that carries no `Id` CREATES a definition and mints its identifier
-//!   ([`minted_metric_data_query_definition_id`]), while one that carries an `Id` REPLACES the
-//!   path, the expression and the type of the definition that identifier names and keeps the
-//!   instant it was created at: "An update replaces the path, expression, and type, and keeps
-//!   the creation time.";
+//! * a WRITE is addressed by the `Id` it carries and mints one only when it carries none
+//!   ([`minted_metric_data_query_definition_id`]): the write saves the definition that
+//!   identifier names, creating it when the Region holds none under it and REPLACING the path,
+//!   the expression and the type while keeping the instant it was created at when it does — "An
+//!   update replaces the path, expression, and type, and keeps the creation time.";
 //! * the PATH is the definition's name and is unique in the Region, so it is what the listing is
 //!   ordered by and what a path already taken by another definition is refused for.
 
@@ -100,6 +100,27 @@ const PATH_SEPARATOR: char = '/';
 /// (`PutMetricDataQueryDefinitionInput$Id`, `GetMetricDataQueryDefinitionInput$Id`,
 /// `DeleteMetricDataQueryDefinitionInput$Id` — each targeting `DefinitionId`).
 pub const DEFINITION_ID_MEMBER: &str = "Id";
+
+/// The longest id a definition carries, in characters: `DefinitionId`'s own `@length`
+/// (1..64, `smithy_query(query="shape",shape="DefinitionId")`), which its expression below
+/// states as well.
+pub const MAX_DEFINITION_ID_LEN: usize = 64;
+
+/// Whether `id` is a value a definition can be named by: 1 to [`MAX_DEFINITION_ID_LEN`]
+/// letters, digits and hyphens, which is what `DefinitionId` admits
+/// ([`DEFINITION_ID_PATTERN`]).
+///
+/// The modelled constraint asked of a value that did NOT arrive on that member — the id read
+/// out of the resource part of an ARN — so an ARN carrying something no definition could be
+/// called names no definition rather than naming one that happens to be absent.
+#[must_use]
+pub fn is_metric_data_query_definition_id(id: &str) -> bool {
+    let length = id.chars().count();
+    (1..=MAX_DEFINITION_ID_LEN).contains(&length)
+        && id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
 
 /// The expression a definition's id has to match, exactly as the model declares it
 /// (`DefinitionId`'s `@pattern`, `smithy_query(query="shape",shape="DefinitionId")`) — anchors
@@ -207,8 +228,9 @@ pub struct StoredMetricDataQueryDefinition {
     /// The definition as its reader reports it.
     pub definition: GetMetricDataQueryDefinitionOutput,
     /// The tags the definition carries: "Tags are applied only when the request creates a
-    /// definition, that is, when you omit Id." (`PutMetricDataQueryDefinitionInput$Tags`), so an
-    /// update leaves this set exactly as the create left it.
+    /// definition" (`PutMetricDataQueryDefinitionInput$Tags`), so a write that replaces a
+    /// definition that already exists leaves this set exactly as the write that created it left
+    /// it, and `TagResource` / `UntagResource` are what change it afterwards.
     pub tags: Vec<Tag>,
 }
 
@@ -241,8 +263,8 @@ impl StoredMetricDataQueryDefinition {
 /// when it asks for a definition to be created.
 #[derive(Debug, Clone, Copy)]
 pub struct MetricDataQueryDefinitionWrite<'a> {
-    /// The id of the definition to update, or `None` to create one: "The ID of the metric data
-    /// query definition to update. Omit this parameter to create a definition."
+    /// The id the write addresses the definition by, or `None` to have one minted: "The ID of
+    /// the metric data query definition to update. Omit this parameter to create a definition."
     /// (`PutMetricDataQueryDefinitionInput$Id`).
     pub id: Option<&'a str>,
     /// The path the definition takes.
@@ -251,7 +273,8 @@ pub struct MetricDataQueryDefinitionWrite<'a> {
     pub expression: &'a str,
     /// The language the expression is in.
     pub query_type: &'a str,
-    /// The tags a CREATE applies; an update applies none.
+    /// The tags a write that CREATES the definition applies; one that replaces an existing
+    /// definition applies none.
     pub tags: &'a [Tag],
 }
 
@@ -259,9 +282,6 @@ pub struct MetricDataQueryDefinitionWrite<'a> {
 /// through the error its own model declares for that class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricDataQueryDefinitionRefusal {
-    /// The write named an `Id` this Region holds no definition under: there is nothing to
-    /// update.
-    NoSuchDefinition,
     /// The path the write asked for is already used by ANOTHER definition of this Region.
     PathAlreadyUsed,
     /// The Region already holds every definition it can hold
@@ -306,12 +326,17 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// a read of it reports it.
     ///
     /// The one write of this resource, so a create and an update cannot disagree about what a
-    /// definition is: a write carrying no `Id` mints one and stamps both instants, a write
-    /// carrying an `Id` replaces the path, the expression and the type of that definition,
-    /// stamps `UpdatedAt` and keeps `CreatedAt` and the tags — "An update replaces the path,
-    /// expression, and type, and keeps the creation time."
-    /// (`PutMetricDataQueryDefinition`). A path another definition of the Region already uses is
-    /// refused whichever of the two the write is, since the path is unique in the Region.
+    /// definition is. The `Id` the write carries ADDRESSES the definition it saves and the write
+    /// mints one only when it carries none: a write that addresses a definition this Region
+    /// already holds replaces its path, its expression and its type, stamps `UpdatedAt` and keeps
+    /// `CreatedAt` and the tags — "An update replaces the path, expression, and type, and keeps
+    /// the creation time." (`PutMetricDataQueryDefinition`) — while a write addressing a
+    /// definition the Region holds none of saves it under that identifier, stamping both
+    /// instants, which is what makes the operation `@idempotent`
+    /// (`smithy_query(query="operation",operation="PutMetricDataQueryDefinition")`): repeating
+    /// one request leaves the Region holding the same one definition rather than a second one.
+    /// A path another definition of the Region already uses is refused whichever of the two the
+    /// write is, since the path is unique in the Region.
     pub fn put_metric_data_query_definition(
         &mut self,
         region: &str,
@@ -335,11 +360,10 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         }
 
         let now = to_timestamp(now_secs);
-        if let Some(id) = write.id {
-            let stored = self
-                .metric_data_query_definitions
+        if let Some(stored) = write.id.and_then(|id| {
+            self.metric_data_query_definitions
                 .get_mut(&metric_data_query_definition_key(region, id))
-                .ok_or(MetricDataQueryDefinitionRefusal::NoSuchDefinition)?;
+        }) {
             stored.definition.path = write.path.to_string();
             stored.definition.expression = write.expression.to_string();
             stored.definition.r#type = write.query_type.to_string();
@@ -360,19 +384,26 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
             return Err(MetricDataQueryDefinitionRefusal::StoreAtCapacity);
         }
 
-        // The minted id names a definition that does not exist yet. Minted again in the
-        // vanishingly unlikely case that it names one already, so a create can never replace a
-        // definition a caller never named.
-        let mut key = metric_data_query_definition_key(
-            region,
-            &minted_metric_data_query_definition_id(),
-        );
-        while self.metric_data_query_definitions.contains_key(&key) {
-            key = metric_data_query_definition_key(
-                region,
-                &minted_metric_data_query_definition_id(),
-            );
-        }
+        // The definition is saved under the id the write addressed it by, and under a minted one
+        // when it addressed none. A minted id names a definition that does not exist yet: minted
+        // again in the vanishingly unlikely case that it names one already, so a create can never
+        // replace a definition a caller never named.
+        let key = match write.id {
+            Some(id) => metric_data_query_definition_key(region, id),
+            None => {
+                let mut minted = metric_data_query_definition_key(
+                    region,
+                    &minted_metric_data_query_definition_id(),
+                );
+                while self.metric_data_query_definitions.contains_key(&minted) {
+                    minted = metric_data_query_definition_key(
+                        region,
+                        &minted_metric_data_query_definition_id(),
+                    );
+                }
+                minted
+            }
+        };
         let definition = GetMetricDataQueryDefinitionOutput {
             id: key.id.clone(),
             arn: metric_data_query_definition_arn(region, &key.id),

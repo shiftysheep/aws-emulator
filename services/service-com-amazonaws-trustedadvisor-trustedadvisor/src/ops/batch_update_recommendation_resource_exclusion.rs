@@ -27,7 +27,12 @@
 //! top-level error, so the remaining entries still apply: an ARN naming no
 //! stored resource and an ARN whose recommendation is `priority` each come back
 //! as one error entry, named by the modelled error shape the same refusal would
-//! use on a single-resource operation.
+//! use on a single-resource operation. An entry whose identifier resolves to no
+//! stored entry — the entry's own ARN, or the ARN of the recommendation that
+//! owns the resource it named — states the sentence the single-resource
+//! operations state for that same kind of absent entry
+//! ([`crate::state::missing_resource_message`]), naming the identifier whose
+//! lookup failed.
 //!
 //! An entry naming a recommendation resource owned by ANOTHER account is a
 //! different matter: each entry's `arn` carries its owning account
@@ -116,8 +121,10 @@ use crate::service::validation;
 /// The crate's one home for the sentence this service refuses an identifier
 /// with when the store holds no entry under it, worded from the stored entry's
 /// own noun — here as this batch's per-entry message rather than as the modelled
-/// exception shape.
-use crate::state::{missing_resource_message, ResourceEntry};
+/// exception shape. BOTH of this handler's lookups are worded by it: the entry's
+/// own ARN resolving to no [`ResourceEntry`], and that resource's owning ARN
+/// resolving to no [`RecommendationEntry`].
+use crate::state::{missing_resource_message, RecommendationEntry, ResourceEntry};
 
 /// Every recommendation-resource ARN the entry list names more than once, in the
 /// order in which each one first repeats.
@@ -340,7 +347,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The type of the recommendation that owns this resource. A resource
             // whose recommendation is not stored belongs to nothing this
-            // operation can update, so it is refused like an unknown ARN.
+            // operation can update, so it is refused like an unknown ARN: the
+            // same sentence, worded by the same helper from the kind of entry
+            // THIS lookup was for and from the identifier it failed on — the
+            // owning recommendation's ARN, not the entry's own, which named a
+            // resource the store does hold.
             let owning_type = store
                 .recommendations
                 .get(&resource.recommendation_arn)
@@ -350,9 +361,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     errors.push(entry_error(
                         &exclusion.arn,
                         "ResourceNotFoundException",
-                        format!(
-                            "the recommendation that owns {} is not stored",
-                            exclusion.arn
+                        missing_resource_message::<RecommendationEntry>(
+                            &resource.recommendation_arn,
                         ),
                     ));
                     continue;

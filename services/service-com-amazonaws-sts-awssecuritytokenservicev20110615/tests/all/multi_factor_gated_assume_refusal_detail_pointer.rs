@@ -42,7 +42,9 @@
 //! The rows differ along what the rule generalises over: WHICH multi-factor claim the clause
 //! compares and under WHICH operator (a boolean either way, a presence test, a numeric comparison
 //! of the age), WHICH action of the mint the narrowed grant is about (the assume itself, the
-//! separate grant of carrying session tags), and WHICH credential signs the refused request (the
+//! separate grant of carrying session tags, the separate grant of setting the session's source
+//! identity), WHOM the trust document names as the principal it grants to (the account's root,
+//! or the signing principal itself), and WHICH credential signs the refused request (the
 //! long-term key of a user the account holds a device for, the long-term key of a user it holds
 //! none for, the account's own published credential, which it holds no user record of at all, and
 //! a role session, which answers the claim).
@@ -83,11 +85,22 @@ const UNENROLLED_USER: &str = "MfaPointerUnenrolled";
 /// The virtual MFA device enrolled for [`ENROLLED_USER`].
 const ENROLLED_DEVICE: &str = "mfa-pointer-device";
 
-/// The two actions a mint has to be allowed to perform here: the assume itself, and the separate
+/// The three actions a mint has to be allowed to perform here: the assume itself, the separate
 /// grant of carrying session tags ("an administrator must grant you the permissions necessary to
-/// pass session tags", `AssumeRole`).
+/// pass session tags", `AssumeRole`), and the separate grant of setting the session's source
+/// identity ("you can use the `sts:SourceIdentity` condition key in a role trust policy",
+/// `AssumeRoleRequest$SourceIdentity`).
 const ASSUME: &str = "sts:AssumeRole";
 const TAG_SESSION: &str = "sts:TagSession";
+const SET_SOURCE_IDENTITY: &str = "sts:SetSourceIdentity";
+
+/// Every action of the mint, so the grant a row does NOT narrow is granted outright whichever
+/// one it narrows.
+const MINT_ACTIONS: &[&str] = &[ASSUME, TAG_SESSION, SET_SOURCE_IDENTITY];
+
+/// The source identity the rows about the source-identity grant set
+/// (`AssumeRoleRequest$SourceIdentity`, length 2-256, pattern `^[\w+=,.@-]*$`).
+const ORIGIN_IDENTITY: &str = "mfa-pointer-origin";
 
 /// The session tag the row about the tagging grant sets.
 const TAG_KEY: &str = "team";
@@ -138,11 +151,23 @@ struct Row {
     case: &'static str,
     /// The clause the grant of [`Row::narrowed`] is narrowed by.
     condition: String,
-    /// Which action of the mint that narrowed grant is about; the other one is granted outright.
+    /// Which action of the mint that narrowed grant is about; the others are granted outright.
     narrowed: &'static str,
     extra: Vec<(&'static str, String)>,
     signer: Signer,
+    /// Whom the trust document names as the principal it grants to.
+    grantee: Grantee,
     expect: Expect,
+}
+
+/// Whom a row's trust document names as the principal of its statements: the one dimension of
+/// HOW the withheld grant reaches the calling credential at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grantee {
+    /// The account's root, which every principal of this account is covered by.
+    AccountRoot,
+    /// The signing principal's own ARN, which is how a trust document reaches one caller alone.
+    TheSignerItself,
 }
 
 /// One trust-policy statement: `actions` granted to `principal`, under `condition` where one is
@@ -171,17 +196,17 @@ fn document(statements: &[String]) -> String {
 }
 
 /// The trust policy a row's role carries: the grant of `narrowed` under the row's clause, and
-/// the other action of the mint granted outright, both to the account's root — which every
-/// principal of this account is covered by.
-fn trust(root: &str, narrowed: &str, condition: &str) -> String {
-    let other = if narrowed == ASSUME {
-        TAG_SESSION
-    } else {
-        ASSUME
-    };
+/// every OTHER action of the mint granted outright, all to `grantee` — so what the row is
+/// refused by is its clause and never a grant the document never made.
+fn trust(grantee: &str, narrowed: &str, condition: &str) -> String {
+    let others: Vec<&str> = MINT_ACTIONS
+        .iter()
+        .copied()
+        .filter(|action| *action != narrowed)
+        .collect();
     document(&[
-        statement(root, &[narrowed], Some(condition)),
-        statement(root, &[other], None),
+        statement(grantee, &[narrowed], Some(condition)),
+        statement(grantee, &others, None),
     ])
 }
 
@@ -204,6 +229,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The same boolean demanding the claim answer `false`: a credential carrying no value
@@ -214,6 +240,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The PRESENCE test, which demands the claim be in the request context at all.
@@ -223,6 +250,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The OTHER multi-factor claim, compared numerically: how long ago the challenge
@@ -234,6 +262,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The separate grant of CARRYING SESSION TAGS under the same demand: the assume itself
@@ -249,6 +278,7 @@ fn rows() -> Vec<Row> {
                 ("Tags.member.1.Value", TAG_VALUE.to_string()),
             ],
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::PointsAtItsDetail(TAG_SESSION),
         },
         // THE LINE ITSELF: the identical clause, the identical class of credential, refused to a
@@ -260,6 +290,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::UnenrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::SentenceAlone(ASSUME),
         },
         // ... the same, over the other multi-factor claim, so the line is drawn by the enrolment
@@ -270,6 +301,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::UnenrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::SentenceAlone(ASSUME),
         },
         // ... and the same for the credential the account PUBLISHES, which it holds no user
@@ -280,6 +312,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::AccountCredential,
+            grantee: Grantee::AccountRoot,
             expect: Expect::SentenceAlone(ASSUME),
         },
         // ... and the tagging grant on that same side of the line, so the action a refusal names
@@ -293,6 +326,7 @@ fn rows() -> Vec<Row> {
                 ("Tags.member.1.Value", TAG_VALUE.to_string()),
             ],
             signer: Signer::UnenrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::SentenceAlone(TAG_SESSION),
         },
         // THE OTHER SIDE OF THE LINE: the identical clause refused to a credential that ANSWERS
@@ -305,6 +339,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::RoleSession,
+            grantee: Grantee::AccountRoot,
             expect: Expect::SentenceAlone(ASSUME),
         },
         // ... and a grant narrowed by a clause over something the REQUEST carries rather than
@@ -318,7 +353,46 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: vec![("ExternalId", PRESENTED_EXTERNAL_ID.to_string())],
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::SentenceAlone(ASSUME),
+        },
+        // The same demand written against the signing user's OWN ARN rather than against the
+        // account's root: how the document reaches this caller is not what the line is drawn by,
+        // so a grant narrowed to one named principal is refused alike and points at its detail.
+        Row {
+            case: "the assume demanded of a challenge by a document naming the enrolled user \
+                   itself",
+            condition: challenge_demanded(),
+            narrowed: ASSUME,
+            extra: Vec::new(),
+            signer: Signer::EnrolledUserKey,
+            grantee: Grantee::TheSignerItself,
+            expect: Expect::PointsAtItsDetail(ASSUME),
+        },
+        // The THIRD grant of the mint under the same demand: setting the session's source
+        // identity. The assume itself is admitted and the refusal is that grant's, so the
+        // refusal the pointer closes names whichever action of the mint the clause put out of
+        // reach.
+        Row {
+            case: "the source-identity grant demanded of a challenge the enrolled user's key \
+                   does not present",
+            condition: challenge_demanded(),
+            narrowed: SET_SOURCE_IDENTITY,
+            extra: vec![("SourceIdentity", ORIGIN_IDENTITY.to_string())],
+            signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
+            expect: Expect::PointsAtItsDetail(SET_SOURCE_IDENTITY),
+        },
+        // ... and that same grant on the other side of the line, so the action a refusal names
+        // does not move it there either.
+        Row {
+            case: "the source-identity grant demanded of a user the account holds no device for",
+            condition: challenge_demanded(),
+            narrowed: SET_SOURCE_IDENTITY,
+            extra: vec![("SourceIdentity", ORIGIN_IDENTITY.to_string())],
+            signer: Signer::UnenrolledUserKey,
+            grantee: Grantee::AccountRoot,
+            expect: Expect::SentenceAlone(SET_SOURCE_IDENTITY),
         },
         // The control: the same claim demanded ABSENT, which the long-term key satisfies by
         // carrying no value for it — so the rows above are refused by the clause and not by the
@@ -329,6 +403,7 @@ fn rows() -> Vec<Row> {
             narrowed: ASSUME,
             extra: Vec::new(),
             signer: Signer::EnrolledUserKey,
+            grantee: Grantee::AccountRoot,
             expect: Expect::Minted,
         },
     ]
@@ -423,6 +498,18 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
     let mut demanded_role: Option<String> = None;
     for (index, row) in rows().into_iter().enumerate() {
         let role_name = format!("MfaPointer{index}");
+        let (signing_key, principal) = match row.signer {
+            Signer::EnrolledUserKey => (enrolled_key.as_str(), enrolled_arn.as_str()),
+            Signer::UnenrolledUserKey => (unenrolled_key.as_str(), unenrolled_arn.as_str()),
+            Signer::AccountCredential => (ACCOUNT_KEY, account_arn.as_str()),
+            Signer::RoleSession => (session_key.as_str(), session_arn.as_str()),
+        };
+        // Whom the document grants to, which decides how the withheld grant reaches this caller:
+        // the account's root, or the signing principal itself.
+        let grantee = match row.grantee {
+            Grantee::AccountRoot => root.as_str(),
+            Grantee::TheSignerItself => principal,
+        };
         let created = iam_fixture(
             &router,
             ACCOUNT_KEY,
@@ -432,7 +519,7 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
                 ("RoleName", role_name.clone()),
                 (
                     "AssumeRolePolicyDocument",
-                    trust(&root, row.narrowed, &row.condition),
+                    trust(grantee, row.narrowed, &row.condition),
                 ),
             ],
         )
@@ -440,18 +527,13 @@ async fn an_assume_refused_for_want_of_a_multi_factor_challenge_points_at_its_de
         let role_arn = member(row.case, &created, "Arn");
         if row.signer == Signer::EnrolledUserKey
             && row.narrowed == ASSUME
+            && row.grantee == Grantee::AccountRoot
             && row.condition == challenge_demanded()
         {
             // The role the closing control assumes with a live pass code: the very document the
             // first row was refused on.
             demanded_role = Some(role_arn.clone());
         }
-        let (signing_key, principal) = match row.signer {
-            Signer::EnrolledUserKey => (enrolled_key.as_str(), enrolled_arn.as_str()),
-            Signer::UnenrolledUserKey => (unenrolled_key.as_str(), unenrolled_arn.as_str()),
-            Signer::AccountCredential => (ACCOUNT_KEY, account_arn.as_str()),
-            Signer::RoleSession => (session_key.as_str(), session_arn.as_str()),
-        };
 
         let mut params = vec![
             ("RoleArn", role_arn.clone()),

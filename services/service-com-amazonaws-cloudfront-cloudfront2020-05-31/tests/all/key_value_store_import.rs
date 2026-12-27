@@ -15,15 +15,17 @@
 //!
 //! 1. a create carrying an `ImportSource` loads every pair of the named JSON object into the
 //!    new store, so a later `GetKey` over the store's ARN serves each of them, `ListKeys`
-//!    enumerates exactly them, and a key the document does not hold is still not found;
+//!    enumerates exactly them, the store's own `DescribeKeyValueStore` counts exactly them —
+//!    `ItemCount` the pairs and `TotalSizeInBytes` the BYTES of their keys and values — and a
+//!    key the document does not hold is still not found;
 //! 2. a store created from an import is a store like any other: it reports the identity the
 //!    create minted, and the CLOCK — not a later call — owes it `READY`;
 //! 3. a create whose import source could not be READ is refused and stores nothing, so no
 //!    store ever reports an import that never happened;
 //! 4. "In your account, the key value store names must be unique": a re-import under a name
 //!    that is taken is refused with `EntityAlreadyExists` and the store holding that name
-//!    keeps its own pairs, while the same document imported into a NEW name loads into that
-//!    store.
+//!    keeps its own pairs — and the count, the byte size and the version token it answered for
+//!    them — while the same document imported into a NEW name loads into that store.
 //!
 //! The table rows differ along everything these rules generalise over: which published form
 //! the document is written in (the `data` list and the bare object of pairs), how many pairs
@@ -162,6 +164,30 @@ impl Emulator {
         (status, body)
     }
 
+    /// `DescribeKeyValueStore` over the store `kvs_arn`: the status, the payload, and the
+    /// `ETag` that service answers in the response HEADER the model binds it to
+    /// (`smithy_query(query="operation",operation="DescribeKeyValueStore")` of the data
+    /// plane's model: `ETag` is `@httpHeader("ETag")` and required).
+    async fn describe_store(&self, kvs_arn: &str) -> (u16, serde_json::Value, String) {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("/key-value-stores/{}", segment(kvs_arn)))
+            .header("host", DATA_PLANE_HOST)
+            .body(bytes::Bytes::new())
+            .expect("the data plane request is well formed");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let raw = String::from_utf8_lossy(response.body()).to_string();
+        let body = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        (status, body, etag)
+    }
+
     /// `GetKey` over the store `kvs_arn`.
     async fn get_key(&self, kvs_arn: &str, key: &str) -> (u16, serde_json::Value) {
         self.data_plane(
@@ -262,6 +288,16 @@ impl Import {
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect()
+    }
+
+    /// `TotalSizeInBytes` the store must report once this document is loaded: the summed BYTE
+    /// length of every imported key and value — bytes, not characters, which is what a row
+    /// whose text lies outside ASCII distinguishes.
+    fn expected_bytes(&self) -> i64 {
+        self.pairs
+            .iter()
+            .map(|(key, value)| (key.len() + value.len()) as i64)
+            .sum()
     }
 }
 
@@ -413,6 +449,43 @@ async fn an_import_source_loads_every_pair_of_its_document_into_the_new_store() 
              {listed:?}"
         );
 
+        // RULE 1, from the store's OWN describe: the store the import filled counts exactly the
+        // document's pairs and their key and value bytes, under the ARN the create minted.
+        let (status, described, etag) = emulator.describe_store(&arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected DescribeKeyValueStore to answer 200, got {status} {described}"
+        );
+        let counted = described["ItemCount"].as_i64().unwrap_or_default();
+        assert_eq!(
+            counted,
+            expected.len() as i64,
+            "case {case}: expected the store to report {} pairs, got {counted} in {described}",
+            expected.len()
+        );
+        let sized = described["TotalSizeInBytes"].as_i64().unwrap_or_default();
+        assert_eq!(
+            sized,
+            import.expected_bytes(),
+            "case {case}: expected the store to report {} bytes of key and value data, got \
+             {sized} in {described}",
+            import.expected_bytes()
+        );
+        let reported_arn = described["KvsARN"].as_str().unwrap_or_default();
+        assert_eq!(
+            reported_arn, arn,
+            "case {case}: expected the describe to answer the store's own ARN, got {described}"
+        );
+        assert!(
+            described["Created"].is_number() || described["Created"].is_string(),
+            "case {case}: expected the describe to answer when the store was created, got \
+             {described}"
+        );
+        assert!(
+            !etag.is_empty(),
+            "case {case}: expected the describe to answer an ETag header, got {etag:?}"
+        );
+
         // A key the document does not hold was not imported either.
         let (status, body) = emulator.get_key(&arn, "never-imported").await;
         assert_eq!(
@@ -548,6 +621,15 @@ async fn a_re_import_under_a_taken_name_is_refused_and_keeps_the_stores_pairs() 
         .await;
     let arn = created_arn(&created, first.case);
 
+    // What the store reports BEFORE the refused re-import, so what it reports after is
+    // compared against the store's own earlier answer rather than against a literal.
+    let (status, before, etag_before) = emulator.describe_store(&arn).await;
+    assert_eq!(
+        status, 200,
+        "case {}: expected DescribeKeyValueStore to answer 200, got {status} {before}",
+        first.case
+    );
+
     let repeat = emulator
         .create(&request_xml(first.name, &source_arn(replacement.key)))
         .await;
@@ -570,6 +652,29 @@ async fn a_re_import_under_a_taken_name_is_refused_and_keeps_the_stores_pairs() 
         listed,
         first.expected(),
         "case {}: the refused re-import must leave the store's pairs alone, got {listed:?}",
+        first.case
+    );
+
+    // Nothing of the store moved: the refused create wrote no pair into it, so its own count,
+    // its byte size and the version token a caller's `If-Match` is checked against are the ones
+    // it answered before.
+    let (status, after, etag_after) = emulator.describe_store(&arn).await;
+    assert_eq!(
+        status, 200,
+        "case {}: expected DescribeKeyValueStore to answer 200, got {status} {after}",
+        first.case
+    );
+    for member in ["ItemCount", "TotalSizeInBytes"] {
+        assert_eq!(
+            after[member], before[member],
+            "case {}: the refused re-import must leave {member} alone, got {after} after {before}",
+            first.case
+        );
+    }
+    assert_eq!(
+        etag_after, etag_before,
+        "case {}: the refused re-import must leave the store's ETag alone, got {etag_after:?} \
+         after {etag_before:?}",
         first.case
     );
 

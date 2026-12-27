@@ -147,8 +147,10 @@ async fn a_comment_write_judges_each_side_against_the_repository_it_names() {
     //  `None` for a comparison the repository holds).
     let cases: &[(&str, Which, Option<Which>, Option<Which>)] = &[
         (
-            "the repository's own tip alone",
-            Which::OwnTip,
+            // A comparison may name no before side only on the repository's
+            // INITIAL commit, which is the commit its first write created.
+            "the repository's own initial commit alone",
+            Which::OwnBase,
             None,
             None,
         ),
@@ -222,33 +224,51 @@ async fn a_comment_write_judges_each_side_against_the_repository_it_names() {
         );
     }
 
-    // Only the served writes were stored: the comparison the repository holds carries
-    // one comment per served row, and the other repository carries none at all.
-    let here = ok(
+    // Only the served writes were stored: the comparisons the repository holds carry
+    // one comment per served row between them, and the other repository carries none at
+    // all.
+    /// How many comments a read of one comparison reports.
+    async fn comments_on(router: &MultiServiceRouter, body: Value) -> usize {
+        let read = ok(router, "GetCommentsForComparedCommit", &body).await;
+        read.get("commentsForComparedCommitData")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.get("comments").and_then(Value::as_array))
+                    .map(Vec::len)
+                    .sum::<usize>()
+            })
+            .unwrap_or_default()
+    }
+    let on_initial = comments_on(
         &router,
-        "GetCommentsForComparedCommit",
-        &json!({ "repositoryName": addressed.name, "afterCommitId": addressed.tip }),
+        json!({ "repositoryName": addressed.name, "afterCommitId": addressed.base }),
     )
     .await;
-    let posted: usize = here
-        .get("commentsForComparedCommitData")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.get("comments").and_then(Value::as_array))
-                .map(Vec::len)
-                .sum()
-        })
-        .unwrap_or_default();
+    let on_pair = comments_on(
+        &router,
+        json!({
+            "repositoryName": addressed.name,
+            "beforeCommitId": addressed.base,
+            "afterCommitId": addressed.tip,
+        }),
+    )
+    .await;
+    let posted = on_initial + on_pair;
     assert_eq!(
         posted, served,
-        "expected the {served} served writes to be the only stored comments, got {here}"
+        "expected the {served} served writes to be the only stored comments, got {on_initial} on \
+         the initial commit and {on_pair} on the pair"
     );
     let there = ok(
         &router,
         "GetCommentsForComparedCommit",
-        &json!({ "repositoryName": elsewhere.name, "afterCommitId": elsewhere.tip }),
+        &json!({
+            "repositoryName": elsewhere.name,
+            "beforeCommitId": elsewhere.base,
+            "afterCommitId": elsewhere.tip,
+        }),
     )
     .await;
     assert_eq!(
@@ -285,8 +305,10 @@ async fn a_comment_read_judges_each_side_against_the_repository_it_names() {
     }
     let cases: &[Case] = &[
         Case {
-            label: "the repository's own tip alone",
-            after: Which::OwnTip,
+            // A comparison may name no before side only on the repository's INITIAL
+            // commit, which is the commit its first write created.
+            label: "the repository's own initial commit alone",
+            after: Which::OwnBase,
             before: None,
             refusal: None,
         },

@@ -22,8 +22,7 @@
 //!
 //! So neither half is lost to a buffer whose window is longer than the shortest one
 //! `IntervalInSeconds` admits: a destination configured with a long interval and a size its
-//! records never reach still writes both once that interval has elapsed, and one whose records
-//! cross its size inside a long interval writes both as soon as they do.
+//! records never reach still writes both once that interval has elapsed.
 //!
 //! Firehose, Amazon S3 and Glue are mounted on ONE shared engine, exactly as the router mounts
 //! them: the bound table is created through Glue's own wire, the records are put through
@@ -49,23 +48,23 @@ use crate::parquet_serializer_parameters::await_active;
 /// object under `Prefix` a file a Parquet reader reads rather than the records' own JSON.
 const PARQUET_MAGIC: &[u8] = b"PAR1";
 
-/// The longest wait `IntervalInSeconds` admits, in seconds — its published maximum
-/// (`smithy_query(query="shape", shape="IntervalInSeconds")`: range 0..900). A row configured
-/// with it is flushed by its SIZE condition or not at all while a case runs.
-const LONGEST_INTERVAL: i64 = 900;
-
 /// The largest `SizeInMBs` the member admits (`smithy_query(query="shape",
 /// shape="SizeInMBs")`: range 1..128), which a row's records never reach.
 const LARGEST_SIZE_IN_MIB: i64 = 128;
 
-/// A `SizeInMBs` far above what a row of small records holds, inside the same published range.
-const UNREACHED_SIZE_IN_MIB: i64 = 64;
+/// A `SizeInMBs` far above what a row of small records holds, inside the same published
+/// range — and the smallest size a CONVERTING destination may be configured with, which is
+/// why every row here is flushed by its interval: a conversion in force floors `SizeInMBs` at
+/// 64 MiB (`crate::conversion_buffer_floor`), so no buffer a case of this suite could put
+/// across its size is one AWS admits here. The size condition of the same pair is asserted
+/// over a destination that converts nothing, in `crate::buffering_hints`.
+const UNREACHED_SIZE_IN_MIB: i64 = crate::conversion_buffer_floor::SIZE_FLOOR;
 
 /// The columns of the bound Glue table, as `(Name, Type)`. The types are Hive's own data type
 /// names, which is what a Glue column's `Type` carries (`Column$Type`: "the data type of the
-/// Column"): a scalar string, a scalar `int`, a string column the filler of a size-crossing
-/// row is carried in, and one column that NESTS, so a record can contradict the schema deep
-/// inside it rather than at the top level.
+/// Column"): a scalar string, a scalar `int`, a string column a row's filler is carried in,
+/// and one column that NESTS, so a record can contradict the schema deep inside it rather
+/// than at the top level.
 const COLUMNS: &[(&str, &str)] = &[
     ("marker", "string"),
     ("n", "int"),
@@ -90,7 +89,7 @@ struct FlushRow {
     /// How many records that convert against [`COLUMNS`] are put.
     conforming: usize,
     /// How many filler bytes each of those records carries in its `pad` column, which is what
-    /// makes a row's buffer cross its `SizeInMBs`.
+    /// makes a row's buffer a large one.
     filler: usize,
     /// How many records carrying a value the bound column does not hold — a string where the
     /// nested `qty` column declares an `int` — are put.
@@ -101,17 +100,16 @@ struct FlushRow {
 
 /// The flush cases.
 ///
-/// The rows differ along what the rule generalises over: WHICH of the destination's two
-/// buffering conditions fires (the shortest interval its member admits, a longer interval
-/// under a size the buffer never reaches, and a size the records cross inside the longest
-/// interval the member admits), and WHICH records the one flush holds (both failure classes
-/// beside the records that convert, several of one class, only failures, and no failure at
-/// all).
+/// The rows differ along what the rule generalises over: WHICH window the destination's
+/// buffering conditions leave (the shortest interval its member admits, a longer interval
+/// under a size the buffer never reaches, and the longest interval under the largest size the
+/// member admits), and WHICH records the one flush holds (both failure classes beside the
+/// records that convert, several of one class, only failures, and no failure at all).
 fn flush_rows() -> Vec<FlushRow> {
     vec![
         FlushRow {
             case: "the shortest interval the member admits, one record of each class",
-            hints: (1, 0),
+            hints: (UNREACHED_SIZE_IN_MIB, 0),
             conforming: 1,
             filler: 0,
             malformed: 1,
@@ -126,8 +124,8 @@ fn flush_rows() -> Vec<FlushRow> {
             unparseable: 1,
         },
         FlushRow {
-            case: "records crossing SizeInMBs inside the longest interval the member admits",
-            hints: (1, LONGEST_INTERVAL),
+            case: "the largest size the member admits, with records carrying filler",
+            hints: (LARGEST_SIZE_IN_MIB, SHORT_INTERVAL),
             conforming: 2,
             filler: BIG_RECORD_BYTES,
             malformed: 1,
@@ -135,7 +133,7 @@ fn flush_rows() -> Vec<FlushRow> {
         },
         FlushRow {
             case: "a flush no record of which is parseable JSON",
-            hints: (1, 0),
+            hints: (UNREACHED_SIZE_IN_MIB, 0),
             conforming: 0,
             filler: 0,
             malformed: 0,
@@ -151,7 +149,7 @@ fn flush_rows() -> Vec<FlushRow> {
         },
         FlushRow {
             case: "a flush every record of which converts",
-            hints: (1, 0),
+            hints: (UNREACHED_SIZE_IN_MIB, 0),
             conforming: 3,
             filler: 0,
             malformed: 0,

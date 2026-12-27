@@ -465,6 +465,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised by the NEXT request, so the cluster this call answers with is still
         // the CREATING one it stored.
 
+        // The scheduler endpoints this cluster will publish once it is ACTIVE are served on
+        // sockets of this emulator's own, at the very addresses those endpoints report
+        // (`crate::state::scheduler_plane`): PCS stands a cluster's daemons up while it is
+        // CREATING, so the create is what opens them, and a client that waits for ACTIVE and
+        // then connects to an endpoint reaches a plane that accepts the connection rather
+        // than an address nothing answers at.
+        crate::state::scheduler_plane::ensure_cluster_planes(&*self.engine, &store, &id).await;
+
         // PCS generates the cluster's Slurm keys and keeps each in an Amazon Web Services
         // Secrets Manager secret, which is what the cluster reports them by
         // (`slurmConfiguration.authKey`, `slurmConfiguration.jwtAuth.jwtKey`). The secrets

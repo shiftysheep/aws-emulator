@@ -63,15 +63,18 @@ fn list(document: &Value, member: &str) -> Vec<String> {
 
 /// The REST integrations this suite reads: the one whose name carries a hyphen, the one whose
 /// product is published under the token's own spelling, and connectors from across the rest of
-/// the published set, so the table spans the class rather than one row of it.
+/// the published set, so the table spans the class rather than one row of it. Every row is a
+/// connector the catalog records no published detail of its own for, which is what makes the
+/// shared credential key the one it answers; a connector whose own catalog the service records
+/// is read in `connection_type_provider_api_connectors.rs` instead.
 const REST_INTEGRATIONS: &[&str] = &[
     "AMPLITUDE-EXPERIMENT",
     "LEMON-SQUEEZY",
     "KLAVIYO",
     "PAGERDUTY",
     "TRELLO",
-    "VWO",
-    "ZOHOBOOKS",
+    "STATUSPAGE",
+    "WEBEX",
     "ZUORA",
 ];
 

@@ -62,7 +62,7 @@ pub mod channel_refusal;
 /// does not.
 pub mod error_type_header;
 /// Where a failure of this endpoint names its error shape, and which shape each layer names
-/// there.
+/// there — always one this model declares.
 pub mod error_type_locator;
 /// What the body of a failure this endpoint answers carries, and where it names its error
 /// shape.
@@ -150,8 +150,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
     ///
     /// Each operation is ALSO constructed into [`Self::front_door`], through the shared
     /// wrapping loop (`service_common::front_door::FrontDoorTable`), so a body this
-    /// endpoint's validator refuses is answered by that module's own wording — asked about
-    /// the violations this endpoint APPLIES ([`body_rejection::applied_body_wording`]) — and
+    /// endpoint's validator refuses is answered by that module's own sentence — asked about
+    /// the violations this endpoint APPLIES ([`body_rejection::applied_body_wording`]), and
+    /// announced under the shape this model declares for an invalid input value — and
     /// a request whose violations are all requirements it does not apply reaches
     /// [`Relaxed`] behind the door and is served. Both tables hold one operation per
     /// modelled name; the wrapped one is what [`Service::override_operation`] answers from,
@@ -227,10 +228,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // authorization answer, not the authentication one.
         //
         // A value outside a member's modelled `@length`, or outside an enumerated type's
-        // value set, is refused by the layer AHEAD of this service — the front door each
-        // operation is served behind ([`body_rejection`]) — so what reaches this seam is a
-        // refusal that door left to the layers behind it: a member the request omits, or a
-        // body the codec itself could not read.
+        // value set, is refused by the layer AHEAD of this service — the shared validator each
+        // operation is served behind ([`body_rejection`]) — which announces it under this same
+        // modelled code with its own fixed sentence, so what reaches this seam is a refusal
+        // that layer left to the ones behind it: a member the request omits, or a body the
+        // codec itself could not read.
         //
         // Those keep this service's modelled wording, worded over the violations it APPLIES
         // alone, so a refusal never states a requirement this service does not apply

@@ -39,7 +39,9 @@
 //!   define asks for a value of a type that does not exist, so it is REFUSED
 //!   rather than run ([`Translated::Refused`], [`super::data_types`]): the
 //!   engine would read an unknown type name as an affinity and answer a value of
-//!   a type the warehouse cannot hold;
+//!   a type the warehouse cannot hold; and a statement declaring a CHARACTER
+//!   type wider than that type's published maximum names no type either, so it
+//!   is refused the same way ([`super::character_width::undeclarable`]);
 //! * `LOCK` asks for a lock on tables in a mode ([`Translated::Lock`]): the
 //!   relations it names are resolved — a `LOCK` on a table that does not exist
 //!   is an error on the real service too — and a lock taken inside an open
@@ -64,7 +66,11 @@
 //! * a TYPED DATE OR TIME LITERAL is the instant it denotes, and the `+` or `-`
 //!   of an instant and an `INTERVAL` is that instant shifted by the span, which
 //!   the engine has neither the types nor the arithmetic for
-//!   ([`interval_spans`]).
+//!   ([`interval_spans`]);
+//! * a `CREATE TABLE` declaring the KEYS of this dialect is handed to the engine
+//!   without them ([`super::table_constraints`]): a `PRIMARY KEY`, a `UNIQUE`
+//!   and a `FOREIGN KEY` are catalogued by this warehouse and enforced by none
+//!   of it, where the engine enforces all three.
 //!
 //! Nothing else is rewritten. A statement the parser cannot read, and one no
 //! rewrite applies to, is handed to the engine EXACTLY as the caller wrote it:
@@ -281,9 +287,12 @@ pub fn translate(
     }
     // A statement naming a TYPE the warehouse does not define names no type at
     // all: the warehouse refuses it instead of running it, because no value of
-    // such a type can be produced ([`super::data_types`]).
-    if let Some(undefined) = undefined_type(statement) {
-        return Translated::Refused(super::data_types::undefined_type_message(&undefined));
+    // such a type can be produced ([`super::data_types`]). A statement naming a
+    // CHARACTER type wider than that type's own maximum names no type either,
+    // and is refused the same way
+    // ([`super::character_width::undeclarable`]).
+    if let Some(refused) = refused_type(statement) {
+        return Translated::Refused(refused);
     }
     // A statement that CREATES a temporary relation is renamed first, so the
     // walk below does not read the name it creates as a reference to a relation
@@ -306,7 +315,12 @@ pub fn translate(
     // relation it creates, alters or drops is held under the same engine name a
     // reference to it resolves to.
     let merged = merge_named_relations(statement, &rewriter);
-    rewriter.changed = created.is_some() || named || named_session || merged;
+    // And a `CREATE TABLE` that declares the keys of this dialect is handed to
+    // the engine WITHOUT them: this warehouse catalogues a `PRIMARY KEY`, a
+    // `UNIQUE` and a `FOREIGN KEY` without enforcing any of them, where the
+    // engine enforces all three ([`super::table_constraints`]).
+    let unconstrained = super::table_constraints::without_declared_constraints(statement);
+    rewriter.changed = created.is_some() || named || named_session || merged || unconstrained;
     let _walked = statement.visit(&mut rewriter);
     // The relations are named as the ENGINE holds them from here on, which is
     // what the join planning below reads their declarations under.
@@ -422,23 +436,67 @@ fn defined_relations(statement: &mut Statement) -> Vec<&mut ObjectName> {
     }
 }
 
-/// The type a statement CASTS to that the warehouse does not define, as the
-/// statement wrote it, or `None` when every type it casts to is one the
-/// warehouse has ([`super::data_types`]).
+/// The TYPE a statement names that the warehouse cannot produce a value of, as
+/// the warehouse refuses it, or `None` when every type it names is one it has.
 ///
-/// The target of a cast is where a statement asks for a value OF a type, which
-/// is what the engine would otherwise answer with a value of a type the
-/// warehouse cannot hold; a type named in a column declaration is the engine's
-/// to take (see that module's scope).
-fn undefined_type(statement: &Statement) -> Option<String> {
-    let mut types = CastTypes { undefined: None };
+/// Two conditions, read in ONE walk of the statement, because both are facts
+/// about the types it names: a type the warehouse does not define at all
+/// ([`super::data_types`]) and a CHARACTER type named with a length past that
+/// type's own maximum ([`super::character_width::undeclarable`]). A statement
+/// that names both is refused for the first, which is the stronger statement
+/// about it: there is no such type to have a length.
+///
+/// Every place a statement NAMES a type is read: the target of a cast, which is
+/// where it asks for a value OF a type, and — for the maximum, which is part of
+/// the type — the columns a `CREATE TABLE` declares and the column an `ALTER
+/// TABLE` adds. (Which type a column may be DECLARED with otherwise is the
+/// engine's to take; see that module's scope.)
+fn refused_type(statement: &Statement) -> Option<String> {
+    let mut types = CastTypes {
+        undefined: None,
+        undeclarable: None,
+    };
     let _walked = statement.visit(&mut types);
-    types.undefined
+    if let Some(undefined) = types.undefined {
+        return Some(super::data_types::undefined_type_message(&undefined));
+    }
+    if let Some(undeclarable) = types.undeclarable {
+        return Some(undeclarable);
+    }
+    declared_types(statement)
+        .iter()
+        .find_map(|named| super::character_width::undeclarable(named))
 }
 
-/// The first type a statement CASTS to that the warehouse does not define.
+/// The types a DDL statement DECLARES a column with: the columns a `CREATE
+/// TABLE` declares and the column an `ALTER TABLE` adds, as the statement wrote
+/// them. Empty for every other statement, which declares none.
+fn declared_types(statement: &Statement) -> Vec<String> {
+    match statement {
+        Statement::CreateTable(create) => create
+            .columns
+            .iter()
+            .map(|column| column.data_type.to_string())
+            .collect(),
+        Statement::AlterTable { operations, .. } => operations
+            .iter()
+            .filter_map(|operation| match operation {
+                sqlparser::ast::AlterTableOperation::AddColumn { column_def, .. } => {
+                    Some(column_def.data_type.to_string())
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What a walk of a statement's CASTS found about the types they name: the first
+/// the warehouse does not define, and the first character type named wider than
+/// that type's maximum.
 struct CastTypes {
     undefined: Option<String>,
+    undeclarable: Option<String>,
 }
 
 impl Visitor for CastTypes {
@@ -449,6 +507,9 @@ impl Visitor for CastTypes {
             return ControlFlow::Continue(());
         };
         let written = data_type.to_string();
+        if self.undeclarable.is_none() {
+            self.undeclarable = super::character_width::undeclarable(&written);
+        }
         if super::data_types::defines(&written) {
             return ControlFlow::Continue(());
         }
@@ -683,6 +744,43 @@ fn constructed_warehouse_value(expr: &Expr) -> Option<Expr> {
         } => constructor(warehouse_type(data_type)?, &inner.to_string()),
         _ => None,
     }
+}
+
+/// The catalogue type whose value is a RELATION of the database: `regclass`
+/// takes a relation's name on the way in and holds that relation's own object
+/// id, which is what every `oid` column of the catalogue carries.
+///
+/// Source: the `pg_catalog` of the PostgreSQL release Amazon Redshift is derived
+/// from, whose `regclass` is the type a client writes
+/// `'<relation>'::regclass` for. It is one of the catalogue types this
+/// warehouse's type system defines ([`super::data_types`]).
+const RELATION_TYPE: &str = "regclass";
+
+/// The call that RESOLVES the relation a cast to `regclass` names, or `None` for
+/// every other expression.
+///
+/// The engine has no such type: it would read the name as an affinity and answer
+/// the name's own numeric value, which is the id of no relation at all. So the
+/// cast is re-spelled as the call that resolves a relation name against the
+/// catalog ([`super::system_tables::bind_regclass`]), exactly as a cast to a
+/// warehouse type the engine does not carry is re-spelled as that type's
+/// constructor.
+fn resolved_relation(expr: &Expr) -> Option<Expr> {
+    let Expr::Cast {
+        data_type,
+        expr: inner,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    if !data_type.to_string().trim().eq_ignore_ascii_case(RELATION_TYPE) {
+        return None;
+    }
+    constructor(
+        super::system_tables::REGCLASS_FUNCTION,
+        &inner.to_string(),
+    )
 }
 
 /// The functions of this dialect whose FIRST argument is a DATE PART keyword
@@ -1062,6 +1160,14 @@ impl VisitorMut for Rewriter<'_> {
         // parsed: see [`respell_typed_literals`].)
         if let Some(rewritten) = constructed_warehouse_value(expr) {
             *expr = rewritten;
+            self.changed = true;
+            return ControlFlow::Continue(());
+        }
+        // A cast to the catalogue type whose value is a RELATION resolves that
+        // relation's own object id against the catalog, which no affinity of the
+        // engine's can answer ([`resolved_relation`]).
+        if let Some(resolved) = resolved_relation(expr) {
+            *expr = resolved;
             self.changed = true;
             return ControlFlow::Continue(());
         }

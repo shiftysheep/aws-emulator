@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The PROCFS a container's program reads its own filesystems out of: the MOUNT TABLE at
-//! `/proc/mounts` and the BLOCK DEVICES at `/proc/partitions`.
+//! The PROCFS a container's program reads its own filesystems and its own PROCESS out of: the
+//! MOUNT TABLE at `/proc/mounts`, the BLOCK DEVICES at `/proc/partitions` and the process's own
+//! STATUS at `/proc/self/status`.
 //!
 //! # The rule this module implements
 //!
@@ -13,6 +14,18 @@
 //! major and minor numbers of each partition as well as the number of 1024-byte blocks and
 //! the partition name" (`proc(5)`). So the two files EXIST for every running container, and
 //! what they hold is this container's own mount table rather than a listing of anything else.
+//!
+//! The same filesystem is where a program reads what its own PROCESS is: "/proc/[pid]/status
+//! provides much of the information in /proc/[pid]/stat and /proc/[pid]/statm in a format
+//! that's easier for humans to parse", reached at `/proc/self`, which "resolves to the
+//! process's own /proc/[pid] directory" (`proc(5)`). Among its rows are the CAPABILITY SETS
+//! the process holds — `CapInh`, `CapPrm`, `CapEff`, `CapBnd` and `CapAmb`, each a hexadecimal
+//! mask of the bits `capabilities(7)` numbers — so a program that asks what its container may
+//! do reads it there, and what it finds is the set the container's own
+//! `linuxParameters.capabilities` configured
+//! ([`super::kernel_capabilities::granted_capability_mask`]) rather than anything of the host.
+//! That file is published per SESSION ([`process_status_file`]), because what `/proc/self`
+//! names is the process doing the reading.
 //!
 //! The rows are not invented for the report: they are the mounts the container's filesystem
 //! really resolves paths through ([`super::container_filesystem`]), so a path a program
@@ -56,6 +69,13 @@ pub const PROC_MOUNTS_PATH: &str = "/proc/mounts";
 /// numbers of each partition as well as the number of 1024-byte blocks and the partition
 /// name" (`proc(5)`).
 pub const PROC_PARTITIONS_PATH: &str = "/proc/partitions";
+
+/// Where the kernel publishes the STATUS of the process reading it: "/proc/[pid]/status
+/// provides much of the information in /proc/[pid]/stat and /proc/[pid]/statm in a format
+/// that's easier for humans to parse" (`proc(5)`), reached through `/proc/self`, "when a
+/// process accesses this magic symbolic link, it resolves to the process's own /proc/[pid]
+/// directory".
+pub const PROC_SELF_STATUS_PATH: &str = "/proc/self/status";
 
 /// The filesystem a container's ROOT is: the union mount the container runtime's storage
 /// driver assembles out of the image's layers and the container's own writable one, which is
@@ -210,6 +230,115 @@ pub fn published_proc_files(mounts: &[ProcMount]) -> Vec<(&'static str, String)>
         (PROC_MOUNTS_PATH, mount_table(mounts, &devices)),
         (PROC_PARTITIONS_PATH, partition_table(&devices)),
     ]
+}
+
+/// What the kernel publishes about ONE process of a container — the process a session of it IS,
+/// which is what `/proc/self` resolves to for the program that reads it.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessStatus {
+    /// `Name`: "command run by this process", which `/proc/[pid]/comm` holds — the program's
+    /// own name without the path in front of it. Empty for a session this emulator holds no
+    /// command line for, whose status then carries no such row rather than an empty one.
+    pub name: String,
+    /// `Pid`, which is also this process's `Tgid`: the id its namespace holds it under
+    /// ([`super::container_pid_namespace`]), and `None` for a session whose namespace was
+    /// already full, which holds no process id to report.
+    pub pid: Option<i64>,
+    /// `PPid`: the process that started it, which for a container's own first process is
+    /// outside its namespace ([`super::container_pid_namespace::OUTSIDE_PARENT_PID`]).
+    pub parent_pid: i64,
+    /// The `Uid` the process acts as, and `None` for a container whose `user` names the user by
+    /// NAME — whose id is in the image's own user database, which this emulator holds none of
+    /// ([`super::container_process`]).
+    pub user_id: Option<i64>,
+    /// Its `Gid`, read the same way and absent for the same reason.
+    pub group_id: Option<i64>,
+    /// The capability SET its container holds — the default a container runtime provides with
+    /// the container's `linuxParameters.capabilities` applied
+    /// ([`super::kernel_capabilities::granted_capability_mask`]) — which is what the `CapPrm`,
+    /// `CapEff` and `CapBnd` lines carry.
+    pub capabilities: u64,
+}
+
+/// `/proc/self/status` for `status`, as the whole file a program reads.
+///
+/// The fields are the kernel's own, each written as the name, a colon, a tab and the value
+/// (`proc(5)`), and each carries what this emulator really holds about the process: the program
+/// it is running, the id its namespace holds it under and the capability set its container was
+/// given. The ids are written four times over, as the kernel writes them — "real, effective,
+/// saved set, and filesystem UIDs" — because a container's process is created with the one user
+/// and changes none of them, and a field about a process this emulator holds no value for is
+/// written at all rather than invented: `TracerPid` is zero because nothing traces it, and the
+/// INHERITABLE and AMBIENT sets are empty because a container runtime grants a container's
+/// capabilities as its permitted, effective and bounding sets and leaves those two empty.
+#[must_use]
+pub fn process_status_file(status: &ProcessStatus) -> String {
+    let mut written = String::new();
+    if !status.name.is_empty() {
+        written.push_str(&status_row("Name", &status.name));
+    }
+    written.push_str(&status_row("State", PROCESS_STATE_RUNNING));
+    if let Some(pid) = status.pid {
+        // A thread group of one thread, which is what a process of this session is: the group
+        // leader's id is the process's own.
+        written.push_str(&status_row("Tgid", &pid.to_string()));
+        written.push_str(&status_row("Pid", &pid.to_string()));
+    }
+    written.push_str(&status_row("PPid", &status.parent_pid.to_string()));
+    written.push_str(&status_row("TracerPid", &UNTRACED_PROCESS.to_string()));
+    if let Some(user_id) = status.user_id {
+        written.push_str(&status_row("Uid", &identity_row(user_id)));
+    }
+    if let Some(group_id) = status.group_id {
+        written.push_str(&status_row("Gid", &identity_row(group_id)));
+    }
+    written.push_str(&status_row("Threads", &SINGLE_THREADED.to_string()));
+    for (field, mask) in [
+        ("CapInh", EMPTY_CAPABILITY_SET),
+        ("CapPrm", status.capabilities),
+        ("CapEff", status.capabilities),
+        ("CapBnd", status.capabilities),
+        ("CapAmb", EMPTY_CAPABILITY_SET),
+    ] {
+        written.push_str(&status_row(field, &capability_set(mask)));
+    }
+    written
+}
+
+/// What `State` says about a process that is RUNNING, in the two parts the kernel writes it in:
+/// the letter and the word behind it.
+const PROCESS_STATE_RUNNING: &str = "R (running)";
+
+/// `TracerPid` of a process nothing is tracing: "the PID of the process tracing this process (0
+/// if not being traced)" (`proc(5)`), which is every process of this emulator — it attaches a
+/// debugger to none.
+const UNTRACED_PROCESS: i64 = 0;
+
+/// `Threads` of a process that is one thread: every session this emulator performs is one
+/// sequence of commands, so the thread group it is holds the one thread.
+const SINGLE_THREADED: i64 = 1;
+
+/// A capability set holding NOTHING, which is what the inheritable and the ambient sets of a
+/// container's process are (see [`process_status_file`]).
+const EMPTY_CAPABILITY_SET: u64 = 0;
+
+/// ONE row of the status file: the field name, a colon and a tab, then the value — the layout
+/// the kernel writes every row of it in, which is what a program splitting a row on whitespace
+/// reads the value out of.
+fn status_row(field: &str, value: &str) -> String {
+    format!("{field}:\t{value}\n")
+}
+
+/// How the status file writes the four ids of one identity — "real, effective, saved set, and
+/// filesystem UIDs" (`proc(5)`) — for a process that holds one id as all four.
+fn identity_row(id: i64) -> String {
+    format!("{id}\t{id}\t{id}\t{id}")
+}
+
+/// How a capability set is written: the sixteen lower-case hexadecimal digits of the mask, which
+/// is the form every `Cap` row of the status file carries.
+fn capability_set(mask: u64) -> String {
+    format!("{mask:016x}")
 }
 
 /// The block devices `mounts` are backed by, in the order the container declared the mounts
@@ -489,5 +618,117 @@ mod tests {
             0,
             "a device of no blocks holds no filesystem"
         );
+    }
+
+    /// RULE: `/proc/self/status` carries the kernel's own rows about the process reading it —
+    /// the program it runs, the id its namespace holds it under, the user it acts as — and its
+    /// CAPABILITY SETS as hexadecimal masks, with the container's own set in `CapPrm`, `CapEff`
+    /// and `CapBnd` and nothing in the inheritable and ambient ones.
+    #[test]
+    fn the_status_file_carries_the_processs_own_rows_and_its_capability_sets() {
+        use super::super::kernel_capabilities::{granted_capability_mask, kernel_capability_bit};
+        use crate::ops::types::KernelCapabilities;
+
+        /// The rows of a status file, as a program splitting each on whitespace reads them.
+        fn rows(written: &str) -> Vec<(String, String)> {
+            written
+                .lines()
+                .filter_map(|line| line.split_once(":\t"))
+                .map(|(field, value)| (field.to_string(), value.to_string()))
+                .collect()
+        }
+
+        // (case, the capabilities the container configured, whether CapEff holds SYS_PTRACE)
+        let rows_of_capabilities: &[(&str, Option<KernelCapabilities>, bool)] = &[
+            ("a container that configures none", None, false),
+            (
+                "one that adds the capability Fargate allows",
+                Some(KernelCapabilities {
+                    add: Some(vec!["SYS_PTRACE".to_string()]),
+                    drop: None,
+                }),
+                true,
+            ),
+            (
+                "one that adds another capability",
+                Some(KernelCapabilities {
+                    add: Some(vec!["NET_ADMIN".to_string()]),
+                    drop: None,
+                }),
+                false,
+            ),
+        ];
+        let ptrace = 1_u64 << kernel_capability_bit("SYS_PTRACE").expect("a catalog name");
+        for (case, capabilities, holds_ptrace) in rows_of_capabilities {
+            let mask = granted_capability_mask(capabilities.as_ref());
+            let written = process_status_file(&ProcessStatus {
+                name: "sh".to_string(),
+                pid: Some(1),
+                parent_pid: 0,
+                user_id: Some(0),
+                group_id: Some(0),
+                capabilities: mask,
+            });
+            let fields = rows(&written);
+            let value_of = |field: &str| {
+                fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, value)| value.clone())
+            };
+            for (field, expected) in [
+                ("Name", "sh".to_string()),
+                ("State", "R (running)".to_string()),
+                ("Tgid", "1".to_string()),
+                ("Pid", "1".to_string()),
+                ("PPid", "0".to_string()),
+                ("TracerPid", "0".to_string()),
+                ("Uid", "0\t0\t0\t0".to_string()),
+                ("Gid", "0\t0\t0\t0".to_string()),
+                ("Threads", "1".to_string()),
+                ("CapInh", "0000000000000000".to_string()),
+                ("CapPrm", format!("{mask:016x}")),
+                ("CapEff", format!("{mask:016x}")),
+                ("CapBnd", format!("{mask:016x}")),
+                ("CapAmb", "0000000000000000".to_string()),
+            ] {
+                let got = value_of(field);
+                assert_eq!(
+                    got.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected {field} to carry {expected:?}, got {got:?} in \
+                     {written:?}"
+                );
+            }
+            // Which is what a program asking whether it may trace reads out of that mask.
+            let effective: u64 = value_of("CapEff")
+                .and_then(|value| u64::from_str_radix(&value, 16).ok())
+                .unwrap_or_else(|| panic!("case {case:?}: expected a mask, got {written:?}"));
+            assert_eq!(
+                effective & ptrace != 0,
+                *holds_ptrace,
+                "case {case:?}: expected CAP_SYS_PTRACE in the effective set == {holds_ptrace}, \
+                 got {effective:#018x}"
+            );
+        }
+
+        // A session whose namespace holds no id for it reports none rather than one that stands
+        // for nothing, and a container whose user is named by NAME reports no ids either.
+        let unknown = process_status_file(&ProcessStatus {
+            name: "sh".to_string(),
+            pid: None,
+            parent_pid: 0,
+            user_id: None,
+            group_id: None,
+            capabilities: 0,
+        });
+        for absent in ["Pid:", "Tgid:", "Uid:", "Gid:"] {
+            assert!(
+                !unknown
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{absent}\t"))),
+                "case \"nothing known of the process\": expected no {absent} row, got {unknown:?}"
+            );
+        }
     }
 }

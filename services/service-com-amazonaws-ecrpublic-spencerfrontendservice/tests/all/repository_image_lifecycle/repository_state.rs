@@ -120,28 +120,28 @@ async fn registry() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
         let created_sequence = store.repositories_created;
         let arn = store.repository_arn(PREMIUM_REPOSITORY);
         let registry_id = store.registry_id.clone();
-        store.repositories.insert(
-            PREMIUM_REPOSITORY.to_string(),
-            StoredRepository {
-                name: PREMIUM_REPOSITORY.to_string(),
-                arn,
-                registry_id,
-                repository_type: PREMIUM.to_string(),
-                state: Some(DRAFT.to_string()),
-                created_at: SystemTime::now(),
-                created_sequence,
-                catalog_data: RepositoryCatalogData::default(),
-                tags: BTreeMap::new(),
-                policy_text: None,
-                images: BTreeMap::new(),
-                tag_index: BTreeMap::new(),
-                layers: BTreeMap::new(),
-                // In no association with a repository of the other tier: nothing in this
-                // suite reads one.
-                associated_repository: None,
-                logo: None,
-            },
-        );
+        store.insert_repository(StoredRepository {
+            name: PREMIUM_REPOSITORY.to_string(),
+            arn,
+            registry_id,
+            repository_type: PREMIUM.to_string(),
+            state: Some(DRAFT.to_string()),
+            // Sold under one Marketplace product, as a premium repository is; which
+            // products they are is nothing this suite reads.
+            marketplace_products: vec!["prod-fixture".to_string()],
+            created_at: SystemTime::now(),
+            created_sequence,
+            catalog_data: RepositoryCatalogData::default(),
+            tags: BTreeMap::new(),
+            policy_text: None,
+            images: BTreeMap::new(),
+            tag_index: BTreeMap::new(),
+            layers: BTreeMap::new(),
+            // In no association with a repository of the other tier: nothing in this
+            // suite reads one.
+            associated_repository: None,
+            logo: None,
+        });
     }
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);

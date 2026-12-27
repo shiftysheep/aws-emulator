@@ -11,7 +11,21 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#GetInstanceTypesFromInstanceRequirementsRequest")]
+// `skip_validation` on the two REQUIREMENT LISTS this read takes: this operation previews
+// which instance types a set of attributes names, and the recorded traffic has EC2 ADMITTING
+// requirement sets outside the lists' published `@length` maximums — three architecture types
+// and more — and answering 200 with the instance types they match, which is an EMPTY
+// `instanceTypeSet` where they match none. A refusal at the boundary answers a different
+// decision than the one the service takes ("the response does not consider capacity … you can
+// use the response to preview the instance types", `GetInstanceTypesFromInstanceRequirements`),
+// so the MATCH is what decides here: an architecture or virtualization the catalog publishes
+// for no instance type selects nothing. `skip_validation` drops only these two members'
+// constraint traits; every other member of the input — the page size's `@range` included — is
+// still judged at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#GetInstanceTypesFromInstanceRequirementsRequest",
+    skip_validation = ["ArchitectureTypes", "VirtualizationTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetInstanceTypesFromInstanceRequirementsInput {
     pub dry_run: Option<bool>,

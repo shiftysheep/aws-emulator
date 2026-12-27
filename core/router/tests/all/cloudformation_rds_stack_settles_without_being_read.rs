@@ -32,6 +32,14 @@
 //! readiness is that service's own and whose identities the stack's OUTPUTS publish — and the
 //! started binary, which no row there drives.
 //!
+//! The started-binary leg carries one step further than the in-process rows: once that stack has
+//! settled, the DECISION a client deployed it to make is taken over the same front door — a manual
+//! snapshot of the declared instance, and `StartExportTask` refused on the call for a destination
+//! the object store holds no bucket under, recording no task. A deploy that settles while the call
+//! behind it is unreachable there leaves the client exactly where an unsettled stack does, and no
+//! other suite crosses that front door for this chain
+//! ([`crate::cfn_rds_export_estate_on_a_started_emulator`] is the husk of the one that did).
+//!
 //! The rows differ along what the rule generalises over: WHICH Amazon RDS resources the
 //! template declares and how deep the chain to them runs — a standalone DB instance at the end
 //! of a four-level chain of the estate an exported snapshot needs, and an Aurora DB cluster with
@@ -63,7 +71,7 @@ use crate::started_emulator::LOOK_INTERVAL;
 use crate::cloudformation_completed_stack_output_values::{
     cloudformation, reported_failures, ACCOUNT, CREATE_COMPLETE, REGION, SETTLE_DEADLINE,
 };
-use crate::query_wire::{element, opt_element, outputs_of};
+use crate::query_wire::{element, opt_element, outputs_of, unescape};
 
 /// How long the wait on the OWNING service's own answer is given, and how often it looks again:
 /// the deadline is far beyond every span this emulator gives these transitions, so a loaded host
@@ -80,6 +88,25 @@ const OWNER_POLL: Duration = Duration::from_millis(50);
 /// whether the reads drive the deployment — not how fast the host is.
 const READ_INTERVAL: Duration = Duration::from_secs(5);
 const READS_ALLOWED: usize = 2;
+
+/// What Amazon RDS answers for an export whose destination it cannot find: the `httpError` of the
+/// `InvalidS3BucketFault` `StartExportTask` models, and the `awsQueryError` code that fault
+/// carries (`smithy_query(query="operation", operation="StartExportTask")`).
+const INVALID_BUCKET_STATUS: u16 = 400;
+const INVALID_BUCKET_CODE: &str = "InvalidS3BucketFault";
+
+/// `DBSnapshot$Status` — the status a snapshot that has been taken reports.
+const SNAPSHOT_AVAILABLE: &str = "available";
+
+/// The sentence Amazon RDS refuses an export whose destination it cannot find with, built from the
+/// name the REQUEST carried: the two sentences are fixed and the bucket name is the only part that
+/// varies.
+fn invalid_bucket_sentence(bucket: &str) -> String {
+    format!(
+        "The S3 bucket {bucket} isn't valid. Either it isn't located in the current AWS Region or \
+         it doesn't exist."
+    )
+}
 
 /// Which Amazon RDS resources a row's template declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -513,6 +540,106 @@ fn a_started_emulator_settles_an_rds_stack_without_being_read() {
             ),
         }
     }
+
+    // ...and the DECISION that follows the deploy is reached over that same front door, which is
+    // what a client polling this stack is waiting to make: a manual snapshot of the declared
+    // instance settles, and exporting it to a destination the object store holds no bucket under
+    // is decided ON THE CALL — the modelled fault, its sentence for the bucket the request named,
+    // and no task behind it.
+    //
+    // The REFUSED leg only: what an export to a destination that IS held does, and what the
+    // export role has to be allowed to do on it, is [`crate::cfn_custom_resource_rds_export_settles`]'
+    // and the CloudFormation crate's own `rds_s3_export_estate_stack`'s. A destination that cannot
+    // be found is answered about the DESTINATION whatever the role's grants are scoped to, so this
+    // row's role needing none of them is not what decides it.
+    let snapshot = format!("{}-snapshot", STARTED.instance);
+    let (status, body) = emulator.form_call(
+        "rds",
+        "2014-10-31",
+        "CreateDBSnapshot",
+        &[
+            ("DBSnapshotIdentifier", &snapshot),
+            ("DBInstanceIdentifier", STARTED.instance),
+        ],
+    );
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateDBSnapshot must be accepted for the deployed instance, got {status} \
+         with {body}"
+    );
+    let giving_up_at = Instant::now() + SETTLE_DEADLINE;
+    let snapshot_arn = loop {
+        let (status, body) = emulator.form_call(
+            "rds",
+            "2014-10-31",
+            "DescribeDBSnapshots",
+            &[("DBSnapshotIdentifier", &snapshot)],
+        );
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeDBSnapshots must be served, got {status} with {body}"
+        );
+        let reported = element(&body, "Status");
+        if reported == SNAPSHOT_AVAILABLE {
+            break element(&body, "DBSnapshotArn");
+        }
+        assert!(
+            Instant::now() < giving_up_at,
+            "case {case:?}: expected the snapshot to settle at {SNAPSHOT_AVAILABLE:?}, last read \
+             {reported:?} in {body}"
+        );
+        std::thread::sleep(LOOK_INTERVAL);
+    };
+    assert!(
+        !snapshot_arn.is_empty(),
+        "case {case:?}: expected the settled snapshot to report its ARN"
+    );
+
+    let absent_bucket = format!("{}-nowhere", STARTED.stack);
+    let (status, refused) = emulator.form_call(
+        "rds",
+        "2014-10-31",
+        "StartExportTask",
+        &[
+            ("ExportTaskIdentifier", &absent_bucket),
+            ("SourceArn", &snapshot_arn),
+            ("S3BucketName", &absent_bucket),
+            (
+                "IamRoleArn",
+                &outputs.get("ExportRoleArn").cloned().unwrap_or_default(),
+            ),
+            (
+                "KmsKeyId",
+                &outputs.get("ExportKmsKeyArn").cloned().unwrap_or_default(),
+            ),
+        ],
+    );
+    assert_eq!(
+        status, INVALID_BUCKET_STATUS,
+        "case {case:?}: expected the export to a destination nobody holds to be refused, got \
+         {status} with {refused}"
+    );
+    assert_eq!(
+        element(&refused, "Code"),
+        INVALID_BUCKET_CODE,
+        "case {case:?}: expected the fault that reports an impossible destination, got {refused}"
+    );
+    assert_eq!(
+        unescape(&element(&refused, "Message")),
+        invalid_bucket_sentence(&absent_bucket),
+        "case {case:?}: expected the sentence that fault carries for the bucket the request named, \
+         got {refused}"
+    );
+    let (status, read) = emulator.form_call(
+        "rds",
+        "2014-10-31",
+        "DescribeExportTasks",
+        &[("ExportTaskIdentifier", &absent_bucket)],
+    );
+    assert!(
+        status != 200 || !read.contains("<ExportTaskIdentifier>"),
+        "case {case:?}: expected a refused export to record no task, got {status} with {read}"
+    );
 }
 
 // Two worker threads: a declared Aurora cluster brings its own data plane up in this process, so

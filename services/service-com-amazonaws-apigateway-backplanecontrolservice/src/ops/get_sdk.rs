@@ -1469,21 +1469,23 @@ fn ruby_entry(target: ClientTarget<'_>, names: &RubyNames) -> String {
 ///
 /// The version is READ from the gem's own [`RUBY_VERSION_FILE`] rather than written into the
 /// spec, so the one place a generated gem states its version is that file, and re-stamping a
-/// gem is editing one line.
+/// gem is editing one line. The path is written as Ruby writes a path BESIDE the file doing
+/// the reading — `../<file>` expanded against `__FILE__`, whose last segment the `..` cancels
+/// — which is the idiom a gemspec reads a sibling file with.
 fn ruby_gemspec(target: ClientTarget<'_>, names: &RubyNames) -> String {
     format!(
         "# frozen_string_literal: true\n\
          \n\
-         Gem::Specification.new do |s|\n\
-         \x20 s.name = \"{gem}\"\n\
-         \x20 s.summary = \"{summary}\"\n\
-         \x20 s.version = \
-         File.read(File.expand_path(\"{RUBY_VERSION_FILE}\", __dir__)).strip\n\
-         \x20 s.authors = [\"Amazon API Gateway\"]\n\
-         \x20 s.require_paths = [\"lib\"]\n\
-         \x20 s.files = [\"{RUBY_VERSION_FILE}\", \"README.md\", \"{library}\", \
+         Gem::Specification.new do |spec|\n\
+         \x20 spec.name = \"{gem}\"\n\
+         \x20 spec.summary = \"{summary}\"\n\
+         \x20 spec.version = \
+         File.read(File.expand_path(\"../{RUBY_VERSION_FILE}\", __FILE__)).strip\n\
+         \x20 spec.authors = [\"Amazon API Gateway\"]\n\
+         \x20 spec.require_paths = [\"lib\"]\n\
+         \x20 spec.files = [\"{RUBY_VERSION_FILE}\", \"README.md\", \"{library}\", \
          \"{client}\"]\n\
-         \x20 s.metadata = {{\n\
+         \x20 spec.metadata = {{\n\
          \x20   \"generated_from\" => \"{description}\",\n\
          \x20   \"rest_api_id\" => \"{api_id}\",\n\
          \x20   \"stage\" => \"{stage}\",\n\

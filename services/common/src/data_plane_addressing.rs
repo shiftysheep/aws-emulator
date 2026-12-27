@@ -158,7 +158,21 @@ pub fn addressed_authority<'a>(uri: &'a str, host_header: Option<&'a str>) -> Op
 /// whose path or query carries `://` of its own (a callback or redirect parameter is the
 /// ordinary case) names no authority at all, and the request's `Host` is what it addressed:
 /// a value a caller wrote inside its own path cannot become the host a plane resolves.
-fn absolute_form_authority(uri: &str) -> Option<&str> {
+pub(crate) fn absolute_form_authority(uri: &str) -> Option<&str> {
+    absolute_form_authority_and_rest(uri)
+        .map(|(authority, _rest)| authority)
+        .filter(|authority| !authority.is_empty())
+}
+
+/// [`absolute_form_authority`] with what FOLLOWS the authority in the target — its path, query
+/// and fragment, empty for a target that states none — beside it.
+///
+/// The ONE statement of what an absolute-form target is, so the host a target addressed and
+/// the PATH a routing seam reads off it ([`crate::uri_path`], the other caller) cannot come to
+/// disagree about which `://` delimits an authority. An authority the target states as EMPTY
+/// (`https:///path`) is one here and none to [`absolute_form_authority`], which answers the
+/// host a request addressed: such a target names no host, and still states its path.
+pub(crate) fn absolute_form_authority_and_rest(uri: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = uri.split_once("://")?;
     let mut characters = scheme.chars();
     let names_a_scheme = characters
@@ -168,8 +182,8 @@ fn absolute_form_authority(uri: &str) -> Option<&str> {
     if !names_a_scheme {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    (!authority.is_empty()).then_some(authority)
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    Some(rest.split_at(authority_end))
 }
 
 /// [`addressed_authority`] over an ALREADY PARSED request target, for a caller holding the

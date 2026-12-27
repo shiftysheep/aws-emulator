@@ -23,8 +23,8 @@
 //! * `ActionState$entityUrl` is the action type's published `entityUrlTemplate` with its
 //!   placeholders resolved for the read \u2014 every `{Config:<property>}` reference replaced
 //!   by the action's configuration value for that property, and the console and Region the
-//!   template names resolved to the endpoint this emulator answers the read on and the
-//!   Region read for \u2014 and
+//!   template names resolved to the management console of the partition the Region read for
+//!   belongs to and that Region \u2014 and
 //!   is absent for an action type that publishes no template;
 //! * retrying a stage runs its failed action AGAIN, and each ATTEMPT is an action
 //!   execution of its own: the history holds one record per attempt, each under its own
@@ -666,9 +666,9 @@ async fn a_missing_branch_fails_with_the_providers_configuration_error_sentence(
 
 /// RULE: `ActionState$entityUrl` names the resource the action's type publishes a deep
 /// link to (`ActionTypeSettings$entityUrlTemplate`) with every `{Config:<property>}`
-/// reference replaced by the action's configuration value for that property, published on
-/// the base this environment announces for itself; an action type that publishes no template
-/// reports no URL at all.
+/// reference replaced by the action's configuration value for that property, on the
+/// management console of the partition the Region read for belongs to; an action type that
+/// publishes no template reports no URL at all.
 ///
 /// The template is read back from `ListActionTypes` rather than written out here, so the
 /// assertion is that the state resolves the PUBLISHED template for the action rather than
@@ -730,15 +730,12 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         // console is read in and the action's configuration are all substitution points a
         // reader fills in, and the listing publishes all three as they stand. The link an
         // action's state reports is that same published page with all three resolved for
-        // this read — the Region every call of this suite is signed for is `us-east-1`, and
-        // the base is the one this emulator announces for itself: these calls reach it at a
-        // host of AWS's own on an emulator served at no port, so that base is the one such
-        // an emulator has.
+        // this read — the Region every call of this suite is signed for is `us-east-1`, whose
+        // partition is administered through the commercial console.
         let resolved = crate::reported_action_links::reported_from(
             &template,
             &json!({"RepositoryName": repository, "BranchName": branch}),
             "us-east-1",
-            smithy_server_runtime::UNSERVED_URL_BASE,
         );
         assert!(
             !resolved.contains("{Config:")

@@ -340,10 +340,13 @@ async fn given_role(router: &MultiServiceRouter) -> String {
         "Version": "2012-10-17",
         "Statement": [{
             "Effect": "Allow",
+            // Delivery to a bucket takes the bucket read beside the object write: the record
+            // is written as an object INSIDE the bucket, and the bucket itself is addressed to
+            // do it, so the configure-time gate holds the role to both.
             "Action": KINESIS_READS
                 .iter()
                 .copied()
-                .chain(["s3:PutObject"])
+                .chain(["s3:ListBucket", "s3:PutObject"])
                 .collect::<Vec<&str>>(),
             // The stream and the bucket are made after the role, so the grant names the
             // ACTIONS the poller makes rather than the resources of this one run.

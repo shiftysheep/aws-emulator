@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataProductRevision
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataProductRevision`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataProductRevision::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the NEXT revision of a data product this emulator stores: the metadata the
+//! request carries becomes a new, higher-numbered revision of that product, the revisions
+//! already recorded are left as they are (`GetDataProduct` still reads each of them back by
+//! number and `ListDataProductRevisions` still lists them), and the product's identity — its
+//! id, domain and owning project — is untouched, because `CreateDataProductRevisionInput`
+//! names none of them.
+//!
+//! A revision describes the product's metadata AS OF that revision — the input carries the
+//! whole of it, not a patch — so `name`, `description`, `glossaryTerms`, `items` and
+//! `formsInput` are taken from the request and a member the request left out is absent at
+//! this revision. `createdBy`/`createdAt` are the CALLER's principal and this instant, while
+//! `firstRevisionCreatedBy`/`firstRevisionCreatedAt` keep pointing at the revision
+//! `CreateDataProduct` recorded. The status is the terminal `CREATED`: a revision's metadata
+//! is stored by the call that records it, so it owes the clock no transition.
+//!
+//! The prerequisites the model documents are checked against the store: the domain must be
+//! accessible and available, the original product must exist in it, and the caller must hold
+//! a permission on the domain it belongs to. `items` and `formsInput` are read by the same
+//! rules `CreateDataProduct` applies ([`crate::state::absent_data_product_item`] and
+//! [`crate::state::stored_forms`]), and the product's name stays unique within the domain.
 //!
 //! ## Shape of an operation
 //!
@@ -189,18 +201,238 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataProductRevision` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataProductRevisionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataProductRevision"))
+        use crate::state::{
+            absent_data_product_item, caller_user_id, name_conflict_message, now_ms,
+            stored_data_product_items, stored_forms, DataProductRevisionRecord, ResourceKind,
+            API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_STATUS_CREATED, DOMAIN_STATUS_AVAILABLE,
+            MAX_DATA_PRODUCT_REVISIONS,
+        };
+        let _ = ctx;
+
+        // The forms the new revision carries, read by the rule `crate::state::stored_forms`
+        // states — including the refusal of one `formName` named twice. A rule about the
+        // request's own shape, so it is answered before anything is looked up in the store.
+        let forms = stored_forms("formsInput", input.forms_input.unwrap_or_default()).map_err(
+            |message| {
+                CreateDataProductRevisionErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+            },
+        )?;
+        let items = stored_data_product_items(input.items.unwrap_or_default());
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDataProductRevisionErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a caller
+        // holds none on an identifier this store serves no domain for, and the request is
+        // denied before any resource lookup — including the idempotency replay below —
+        // rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateDataProductRevisionErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; the status it carries is what decides whether it can take a revision.
+        let domain = store.domains.get(&input.domain_identifier).ok_or_else(|| {
+            CreateDataProductRevisionErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store lost the domain mid-request".to_string(),
+            })
+        })?;
+        // A domain still being created, or already being deleted, cannot take a revision:
+        // the request conflicts with the domain's current state (the rule
+        // `CreateDataProduct` applies to a create in that domain).
+        if domain.status != DOMAIN_STATUS_AVAILABLE {
+            return Err(CreateDataProductRevisionErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "Domain {} is {}, so it cannot accept a data product revision",
+                        input.domain_identifier, domain.status
+                    ),
+                },
+            )
+            .into());
+        }
+        // "The original data product must exist in the given domain" (smithy_query
+        // query="doc" shape="CreateDataProductRevision"): a revision is a revision OF a
+        // stored product, so there is nothing to revise otherwise.
+        let product = domain.data_products.get(&input.identifier).ok_or_else(|| {
+            CreateDataProductRevisionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::DataProduct.not_found_message(),
+                },
+            )
+        })?;
+
+        // The `@idempotencyToken`: a repeat of the SAME request answers with the revision
+        // the first one recorded, so a retry never records two revisions. The token is
+        // remembered on the revision it recorded, so it is released with the product that
+        // revision belongs to.
+        if let Some(recorded) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| product.revision_with_token(token))
+        {
+            return Ok(revision_output(product, recorded));
+        }
+
+        // Every item packages one of the DOMAIN's own data assets, read by the rule
+        // `crate::state::absent_data_product_item` states, so an item naming an asset this
+        // store holds no record of — or pinning a revision that asset has no record of —
+        // names nothing to package, and the request is reported as addressing a resource
+        // that cannot be found.
+        if absent_data_product_item(domain, &items).is_some() {
+            return Err(CreateDataProductRevisionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Asset.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // A data product's name is unique within the domain ("The name must be unique within
+        // the domain (no existing data product with the same name)", smithy_query
+        // query="doc" shape="CreateDataProduct"), and a product is named by the revision it
+        // is read at — so a revision is refused a name ANOTHER product of the domain already
+        // holds, while keeping the product's own name is no collision with itself.
+        if let Some(clash) = domain
+            .data_product_named(&input.name)
+            .filter(|clash| clash.id != input.identifier)
+        {
+            return Err(CreateDataProductRevisionErrorModeled::ConflictException(
+                ConflictException {
+                    message: name_conflict_message(API_TYPE_NAME_DATA_PRODUCT, &clash.id),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a revision loop cannot grow the emulator's heap without
+        // limit. `CreateDataProductRevision` models no quota error, so the refusal is one it
+        // does model for a request it cannot serve.
+        if product.revisions.len() >= MAX_DATA_PRODUCT_REVISIONS {
+            return Err(CreateDataProductRevisionErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "this emulator records at most {MAX_DATA_PRODUCT_REVISIONS} revisions of \
+                         one data product"
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // A revision describes the product's metadata AS OF that revision — the input
+        // carries the whole of it, not a patch — so every member is taken from the request,
+        // and one the request left out is absent at this revision.
+        let revision = DataProductRevisionRecord {
+            revision: product.next_revision_number(),
+            name: input.name,
+            description: input.description,
+            glossary_terms: input.glossary_terms.unwrap_or_default(),
+            forms,
+            items,
+            status: DATA_PRODUCT_STATUS_CREATED.to_string(),
+            created_by: caller_user_id(),
+            created_at_ms: now,
+            client_token: input.client_token,
+        };
+        let number = revision.revision;
+
+        // The product was proved present above, but the lookup is answered rather than
+        // assumed: the response is built from the record that was actually stored, so a 201
+        // can never report a revision this call did not persist.
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(CreateDataProductRevisionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the domain is no longer in the DataZone store".to_string(),
+                },
+            )
+            .into());
+        };
+        let Some(stored_product) = domain.data_products.get_mut(&input.identifier) else {
+            return Err(CreateDataProductRevisionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the data product is no longer in the DataZone store".to_string(),
+                },
+            )
+            .into());
+        };
+        // `next_revision_number` is one past the greatest ever recorded, so this slot is
+        // vacant; were it ever not, inserting would rewrite a revision the store already
+        // holds, so that is refused loudly instead.
+        if stored_product.revisions.contains_key(&number) {
+            return Err(CreateDataProductRevisionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!("revision {number} is already recorded for this data product"),
+                },
+            )
+            .into());
+        }
+        stored_product.revisions.insert(number, revision);
+
+        // Read back out of the store, so the 201 reports the revision that is now there.
+        let stored_product = &*stored_product;
+        let Some(stored) = stored_product.revisions.get(&number) else {
+            return Err(CreateDataProductRevisionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!("revision {number} was not recorded"),
+                },
+            )
+            .into());
+        };
+        Ok(revision_output(stored_product, stored))
+    }
+}
+
+/// The stored data product at one of its revisions, as this operation reports it.
+///
+/// Every member is read off the stored records — the product for its identity, the revision
+/// for the metadata it carries, and the product's FIRST revision for the `firstRevision*`
+/// members — so the response a retry gets (through the idempotency token) is the response the
+/// first call got, and it is the record `GetDataProduct` reads back at that revision.
+fn revision_output(
+    product: &crate::state::DataProduct,
+    revision: &crate::state::DataProductRevisionRecord,
+) -> CreateDataProductRevisionOutput {
+    use crate::state::date_time;
+
+    let first = product.first_revision().unwrap_or(revision);
+    CreateDataProductRevisionOutput {
+        domain_id: product.domain_id.clone(),
+        id: product.id.clone(),
+        revision: revision.revision_string(),
+        owning_project_id: product.owning_project_id.clone(),
+        name: revision.name.clone(),
+        status: revision.status.clone(),
+        description: revision.description.clone(),
+        glossary_terms: (!revision.glossary_terms.is_empty())
+            .then(|| revision.glossary_terms.clone()),
+        // The data assets this revision packages, as every operation reporting a data
+        // product reports them (`crate::state::data_product_items_view`).
+        items: crate::state::data_product_items_view(&revision.items),
+        // The forms are projected by `crate::state::form_output`, so every form output
+        // carries how the form renders; a revision with no form is reported with an EMPTY
+        // list, the way `formsOutput` is reported throughout this service.
+        forms_output: Some(
+            revision
+                .forms
+                .iter()
+                .map(crate::state::form_output)
+                .collect(),
+        ),
+        created_at: Some(date_time(revision.created_at_ms)),
+        created_by: Some(revision.created_by.clone()),
+        first_revision_created_at: Some(date_time(first.created_at_ms)),
+        first_revision_created_by: Some(first.created_by.clone()),
     }
 }

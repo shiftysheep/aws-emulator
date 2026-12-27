@@ -32,7 +32,7 @@
 //! The HTTP harness (the router, the form encoder and the XML element reader) is
 //! the shared one `lifecycle.rs` owns, so this suite adds no second copy of it.
 
-use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status, wait_for_status_in_region, Answer, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_cname, CNAME_ZONE, TEST_REGION};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -198,8 +198,9 @@ async fn the_published_cname_names_the_prefix_the_environment_holds() {
         // The environment is assigned what its launch reserved once the
         // provisioning has finished — waited for as the CONDITION the environment
         // reaches, never as a fixed time.
-        wait_for_status(
+        wait_for_status_in_region(
             &emulator,
+            row.region,
             case,
             row.environment_name,
             eb::state::STATUS_READY,

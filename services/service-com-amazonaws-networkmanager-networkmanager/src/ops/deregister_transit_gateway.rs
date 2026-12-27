@@ -17,7 +17,10 @@
 //! repeat of the call is a not-found, and a pair whose registration a stored transit gateway
 //! Connect peer
 //! association still stands on is the dependency `ValidationException` (400) every removal
-//! of this service refuses with until the tie is untied.
+//! of this service refuses with until the tie is untied. A `TransitGatewayArn` that resolves
+//! to no transit gateway names the resource this action was to be taken on, so it is refused
+//! by AUTHORIZATION (`crate::state::transit_gateway_access_denied`, HTTP 403) rather than as
+//! an ill-formed field, exactly as the register refuses it.
 //!
 //! ## Reaching this service's state
 //!
@@ -152,20 +155,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // `TransitGatewayArn` is modelled free-form (it arrives in a path label, which the
-        // pattern `^[\s\S]*$` does not constrain), so the form of the ARN is judged here,
-        // the same way the register judges it, and before the store is locked, since
-        // nothing stored bears on it: a string that names no transit gateway at all is a
-        // field failure on the member that carried it, a different answer from a
-        // well-formed ARN this global network holds no registration for.
+        // pattern `^[\s\S]*$` does not constrain), so the gateway the string names is
+        // resolved here, the same way the register resolves it, and before the store is
+        // locked, since nothing stored bears on it.
+        //
+        // The registration this call removes is addressed BY that gateway, so the member
+        // names the resource the action is taken on: a string that resolves to no transit
+        // gateway is a resource the caller holds nothing over — the modelled authorization
+        // refusal (`crate::state::transit_gateway_access_denied`, HTTP 403) — rather than an
+        // ill-formed field, and a different answer again from a well-formed ARN this global
+        // network holds no registration for.
         if crate::state::ec2_resource_region(
             &input.transit_gateway_arn,
             crate::state::TRANSIT_GATEWAY_TYPE,
         )
         .is_none()
         {
-            return Err(DeregisterTransitGatewayErrorModeled::ValidationException(
-                crate::state::malformed_transit_gateway_arn(
-                    crate::state::FIELD_TRANSIT_GATEWAY_ARN,
+            return Err(DeregisterTransitGatewayErrorModeled::AccessDeniedException(
+                crate::state::transit_gateway_access_denied(
+                    Self::NAME,
+                    &input.transit_gateway_arn,
                 ),
             )
             .into());

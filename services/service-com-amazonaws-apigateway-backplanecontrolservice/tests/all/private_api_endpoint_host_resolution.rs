@@ -7,11 +7,13 @@
 //! (`RestApi$disableExecuteApiEndpoint`), and `EndpointConfiguration$types` names `PRIVATE` for
 //! "a private API" — one reached through the interface VPC endpoints
 //! `EndpointConfiguration$vpcEndpointIds` names, whose own private hosted zone is what answers
-//! the API's name inside the VPC that holds the endpoint. So the rule under test is: a PRIVATE
-//! API's endpoint host is a name that DOES NOT EXIST for a client asking outside that VPC, and
-//! the endpoint host of an API that is not private is a name this service says nothing about —
-//! it resolves to the endpoint this emulator serves, as every other host of AWS's endpoint
-//! naming does.
+//! the API's name inside the VPC that holds the endpoint. So the rule under test is: a name of
+//! the `execute-api` endpoint zone that NO endpoint of this account serves is a name that DOES
+//! NOT EXIST — a PRIVATE API's endpoint host for a client asking outside that VPC, a label
+//! naming no API of the account, and the host of an API created in another Region — while the
+//! endpoint host of an API that is not private is a name this service says nothing about: it
+//! resolves to the endpoint this emulator serves, as every other host of AWS's endpoint naming
+//! does.
 //!
 //! What a resolver of this emulator reads that from is the register the owning service records
 //! itself in (`service_common::published_resource_names`), which is what this suite asks: the
@@ -20,9 +22,10 @@
 //!
 //! The rows differ along what the rule generalises over: the endpoint type of the API, the
 //! spelling the name is asked in (the root dot, another case), the names outside the class (an
-//! interface endpoint's own name, the endpoint zone itself, a label naming no API of the
-//! account), and the two writes that change the answer for one API — an update that makes a
-//! private API regional, and the delete of a private one.
+//! interface endpoint's own name, the endpoint zone itself, another service's endpoint host),
+//! the names of the zone no endpoint serves (a label naming no API of the account, an API's
+//! host under another Region's zone), and the two writes that change the answer for one API —
+//! an update that makes a private API regional, and the delete of a private one.
 //!
 //! The emulator and the request builder are this crate's existing wire harness, reused from
 //! `rest_api_lifecycle`.
@@ -59,8 +62,14 @@ fn answered(gateway: &Gateway, name: &str) -> Answered {
 }
 
 /// Assert `name` is a name that does not exist, beside the authority that establishes it: the
-/// endpoint zone of the Region, with the `SOA` a negative answer carries.
+/// endpoint zone the NAME ITSELF sits under, with the `SOA` a negative answer carries.
 fn assert_nonexistent(gateway: &Gateway, case: &str, name: &str) {
+    assert_nonexistent_under(gateway, case, name, &format!("execute-api.{REGION}.amazonaws.com"));
+}
+
+/// [`assert_nonexistent`] for a name under `zone` rather than under this harness's own Region's
+/// endpoint zone: the authority a negative answer carries is the zone the asked name sits in.
+fn assert_nonexistent_under(gateway: &Gateway, case: &str, name: &str, zone: &str) {
     let register = PublishedResourceNameRegister::of(gateway.engine())
         .expect("the engine vends the register of published resource names");
     let answer = register.answer(name);
@@ -69,9 +78,8 @@ fn assert_nonexistent(gateway: &Gateway, case: &str, name: &str) {
                 of another kind");
     };
     assert_eq!(
-        authority.zone,
-        format!("execute-api.{REGION}.amazonaws.com"),
-        "case {case}: expected the endpoint zone of the Region as the authority, got {:?}",
+        authority.zone, zone,
+        "case {case}: expected the endpoint zone the name sits under as the authority, got {:?}",
         authority.zone
     );
     assert!(
@@ -147,7 +155,7 @@ async fn a_private_apis_endpoint_host_does_not_exist_outside_its_vpc() {
         (
             "a label naming no api of this account",
             endpoint_host("zzzz999999"),
-            Answered::NotCovered,
+            Answered::Nonexistent,
         ),
         (
             "the endpoint zone itself",
@@ -160,11 +168,6 @@ async fn a_private_apis_endpoint_host_does_not_exist_outside_its_vpc() {
             Answered::NotCovered,
         ),
         (
-            "the private api's endpoint host in another Region's zone",
-            format!("{private}.execute-api.eu-west-3.amazonaws.com"),
-            Answered::NotCovered,
-        ),
-        (
             "the control plane's own endpoint host",
             format!("apigateway.{REGION}.amazonaws.com"),
             Answered::NotCovered,
@@ -172,8 +175,7 @@ async fn a_private_apis_endpoint_host_does_not_exist_outside_its_vpc() {
     ];
     for (case, name, expected) in &rows {
         match expected {
-            Answered::Nonexistent => assert_nonexistent(&gateway, case, name),
-            Answered::NotCovered => assert!(
+            Answered::Nonexistent => assert_nonexistent(&gateway, case, name),            Answered::NotCovered => assert!(
                 matches!(answered(&gateway, name), Answered::NotCovered),
                 "case {case}: expected {name:?} to be a name this service says nothing about"
             ),
@@ -183,6 +185,15 @@ async fn a_private_apis_endpoint_host_does_not_exist_outside_its_vpc() {
             ),
         }
     }
+    // The api's own id under ANOTHER Region's endpoint zone names no endpoint of this account
+    // either, so it does not exist — and the authority that establishes the absence is that
+    // other Region's zone, the zone the asked name sits under.
+    assert_nonexistent_under(
+        &gateway,
+        "the private api's endpoint host in another Region's zone",
+        &format!("{private}.execute-api.eu-west-3.amazonaws.com"),
+        "execute-api.eu-west-3.amazonaws.com",
+    );
 }
 
 #[tokio::test]
@@ -218,8 +229,8 @@ async fn an_apis_endpoint_host_follows_the_endpoint_type_the_records_now_hold() 
          about once the api is no longer private"
     );
 
-    // ...and an api the account no longer holds is a name this service says nothing about
-    // either: the absence it states is a fact about a PRIVATE api it holds.
+    // ...and an api the account no longer holds is a name of that zone nothing serves, so it
+    // does not exist either — the same answer a label naming no api at all earns.
     let private = api_of_type(&gateway, "deleted-dns", &["PRIVATE"]).await;
     let deleted_host = endpoint_host(&private);
     assert_nonexistent(&gateway, "a private api before it is deleted", &deleted_host);
@@ -231,9 +242,5 @@ async fn an_apis_endpoint_host_follows_the_endpoint_type_the_records_now_hold() 
         "expected 202 from DeleteRestApi, got {} with {:?}",
         deleted.status, deleted.body
     );
-    assert!(
-        matches!(answered(&gateway, &deleted_host), Answered::NotCovered),
-        "case \"a deleted private api\": expected {deleted_host:?} to be a name this service says \
-         nothing about once the api is gone"
-    );
+    assert_nonexistent(&gateway, "a deleted private api", &deleted_host);
 }

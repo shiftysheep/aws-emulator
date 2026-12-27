@@ -13,8 +13,8 @@
 //!    carries a `stepFailed` and a `stepPausedByError` event and nothing that succeeded.
 //! 2. **A paused execution stays open to the operator.** `UpdatePlanExecutionStep`'s
 //!    `skip` on the failed step moves it to `skipped` and the clock reaches the next step;
-//!    a step the clock has NOT reached is nothing to skip yet and is refused
-//!    `IllegalStateException` without changing anything. An execution that runs out of
+//!    a step the clock has NOT reached is not a step the skip is valid for and is refused
+//!    `ValidationException` without changing anything. An execution that runs out of
 //!    steps
 //!    with a step of it skipped reports `completedWithExceptions`.
 //! 3. **An execution lookup that misses names the bare execution id.** Every operation
@@ -231,10 +231,12 @@ async fn skipping_the_failed_step_carries_the_execution_on() {
                 "case {case:?}: skipping the not-started {not_started} expected 400, got {status} \
                  with {body}"
             );
+            // The caller named a step the action is not valid for, which is a refusal of
+            // the REQUEST rather than of the execution's or the step's lifecycle.
             assert_eq!(
                 error_code(&body),
-                "IllegalStateException",
-                "case {case:?}: skipping {not_started} expected IllegalStateException, got {body}"
+                "ValidationException",
+                "case {case:?}: skipping {not_started} expected ValidationException, got {body}"
             );
             assert_eq!(
                 error_message(&body),

@@ -12,7 +12,8 @@
 //! The table below is the model's own answer (`smithy_query(query="shape",
 //! shape="AmiProductSortBy,ContainerProductSortBy,DataProductSortBy,
 //! ExpressPrivateOfferConfigurationSortBy,MachineLearningProductSortBy,OfferSortBy,
-//! OfferSetSortBy,ResaleAuthorizationSortBy,SaaSProductSortBy")`, each enum's values in
+//! OfferSetSortBy,PrincipalOfferSortBy,ResaleAuthorizationSortBy,SaaSProductSortBy,
+//! SubsidiaryAuthorizationSortBy")`, each enum's values in
 //! the order it declares them), spelled out here so the service is judged against the
 //! model rather than against its own constants — and extended with the entity types the
 //! model declares no sort shape for, which carry the two common attributes alone.

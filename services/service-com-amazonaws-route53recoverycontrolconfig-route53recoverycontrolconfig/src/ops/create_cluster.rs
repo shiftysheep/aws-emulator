@@ -227,9 +227,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::RequestFingerprint`]) rather than a value joined on a separator
         // character a name or a tag could itself carry, so two requests fingerprint alike
         // only when they ask for the same cluster.
+        //
+        // The home Region is one of those parameters even though no member spells it: it is
+        // resolved from the request above and it DECIDES the cluster, which leads its
+        // published data-plane endpoints with its own Region's entry
+        // ([`crate::state::cluster_endpoint_regions`]). So it is fingerprinted here, as the
+        // sibling creates fingerprint the parents they resolve — the fingerprint stands for
+        // the request as this operation RESOLVES it, and a token spent on a create
+        // addressed to one Region is not a retry of a create addressed to another. The
+        // Region is folded to lower case first, because that is how the cluster itself
+        // matches it, so one Region in two spellings stays one request.
         let fingerprint = crate::state::RequestFingerprint::new()
             .field(&input.cluster_name)
             .field(&network_type)
+            .field(&home_region.to_ascii_lowercase())
             .tags(input.tags.as_ref())
             .finish();
         let mut guard = state.lock();

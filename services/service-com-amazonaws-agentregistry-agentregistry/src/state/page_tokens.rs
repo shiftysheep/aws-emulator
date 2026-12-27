@@ -24,10 +24,17 @@
 //! rendering of them.
 //!
 //! What the authenticated bytes SAY is framed one way too ([`framed`], [`framed_payload`]):
-//! a version tag, then the fields of the position, separated. Both reads frame through it,
-//! so the tag and the field layout are stated once — which is what lets either read tell its
-//! own position from the other's by the number of fields it un-frames, rather than by a
-//! shape the other module declares.
+//! a version tag, the READ the position belongs to ([`LIST_POSITION`], [`SEARCH_POSITION`]),
+//! then the fields of the position, separated. Both reads frame through it, so the tag and
+//! the layout are stated once — which is what lets either read tell its own position from the
+//! other's by the read the framing names, rather than by a shape the other module declares or
+//! by a field count the two could come to share.
+//!
+//! What a position SAYS about the request it was issued for is fingerprinted one way too
+//! ([`canonical_field`], [`canonical_count`], [`fingerprint_of`]): a paginated read is
+//! resumed only by a request that still asks for the RECORD SET the position indexes into, so
+//! each read carries a digest of the members that select that set — and a digest rather than
+//! the members themselves, so a token hands no part of the request back to whoever holds it.
 //!
 //! The same distinction decides which modelled refusal a `nextToken` that names no page
 //! draws, so both reads answer one class of mistake in one shape ([`not_issued`],
@@ -35,6 +42,10 @@
 //! parsed as one, while a token it DID issue is a well-formed value of the member it arrived
 //! in that the request may not resume with — a validation failure of that field, naming the
 //! member and the rule the request broke.
+
+use std::fmt::Write as _;
+
+use sha2::{Digest, Sha256};
 
 use super::owner::{RegistryResolution, STORE_UNAVAILABLE_MESSAGE};
 use crate::ops::types::{InternalServerException, ValidationException};
@@ -84,9 +95,19 @@ pub fn mint(key: &PageTokenKey, payload: &str) -> String {
 /// other shape names no position of any read of it rather than being misread as one.
 ///
 /// Declared ONCE, here, because it is the framing BOTH reads mint and parse under: a read
-/// tells its own position from the sibling read's by the number of fields the framing
-/// carries ([`framed_payload`]), which holds only while the two agree on this tag.
+/// tells its own position from the sibling read's by the read the framing names
+/// ([`framed_payload`]), which holds only while the two agree on this tag.
 const TOKEN_PREFIX: &str = "v1:";
+
+/// The paginated read a framed position belongs to, as the framing names it: the walk over
+/// one registry's records, and the page of one ranked search.
+///
+/// Both are declared HERE, the one place the framing is written, so neither read can mint
+/// under the other's name and a position belongs to exactly one read — whatever fields the
+/// two happen to frame, and however many of them.
+pub const LIST_POSITION: &str = "list";
+/// The ranked search read's positions, the sibling of [`LIST_POSITION`].
+pub const SEARCH_POSITION: &str = "search";
 
 /// What separates the fields of a framed payload. No field either read writes can carry
 /// it — a registry id and a record id are modelled alphanumeric, a count and an instant are
@@ -103,40 +124,78 @@ const FIELD_SEPARATOR: &str = ":";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotIssued;
 
-/// The `nextToken` a paginated read hands back for the position `fields` name: the version
-/// tag, then the fields in order, minted as every opaque token of this service is
-/// ([`mint`]).
-pub fn framed(key: &PageTokenKey, fields: &[&str]) -> String {
-    mint(key, &format!("{TOKEN_PREFIX}{}", fields.join(FIELD_SEPARATOR)))
+/// The `nextToken` the read `of` hands back for the position `fields` name: the version tag,
+/// the read the position belongs to, then the fields in order, minted as every opaque token
+/// of this service is ([`mint`]).
+pub fn framed(key: &PageTokenKey, of: &str, fields: &[&str]) -> String {
+    mint(
+        key,
+        &format!(
+            "{TOKEN_PREFIX}{of}{FIELD_SEPARATOR}{}",
+            fields.join(FIELD_SEPARATOR)
+        ),
+    )
 }
 
-/// The `FIELDS` fields of the position `token` names, or [`NotIssued`] for every value that
-/// frames none: one this store did not mint, one under another version tag, and one
-/// carrying any other number of fields — the position of this service's OTHER paginated
-/// read included, which is what tells the two apart.
+/// The `FIELDS` fields of the position `token` names for the read `of`, or [`NotIssued`] for
+/// every value that frames none: one this store did not mint, one under another version tag,
+/// one framed for this service's OTHER paginated read — which is what tells the two apart —
+/// and one carrying any other number of fields.
 ///
 /// The authenticator is checked first ([`payload`]), so what is un-framed below is a
 /// payload this store wrote and never a string a caller assembled.
 pub fn framed_payload<const FIELDS: usize>(
     key: &PageTokenKey,
+    of: &str,
     token: &str,
 ) -> Result<[String; FIELDS], NotIssued> {
-    // The work is done once, for any field count, so the framing is one body rather than a
-    // copy per read.
-    let fields = framed_fields(key, token, FIELDS).ok_or(NotIssued)?;
+    // The work is done once, for any read and any field count, so the framing is one body
+    // rather than a copy per read.
+    let fields = framed_fields(key, of, token, FIELDS).ok_or(NotIssued)?;
     fields.try_into().map_err(|_| NotIssued)
 }
 
-/// The fields of the position `token` frames when it frames exactly `fields` of them, or
-/// `None`: the whole framing rule, in one place and over one field count.
-fn framed_fields(key: &PageTokenKey, token: &str, fields: usize) -> Option<Vec<String>> {
+/// The fields of the position `token` frames when it frames exactly `fields` of them for the
+/// read `of`, or `None`: the whole framing rule, in one place and over one read.
+fn framed_fields(
+    key: &PageTokenKey,
+    of: &str,
+    token: &str,
+    fields: usize,
+) -> Option<Vec<String>> {
     let decoded = payload(key, token)?;
     let position = decoded.strip_prefix(TOKEN_PREFIX)?;
+    let (named_read, position) = position.split_once(FIELD_SEPARATOR)?;
+    if named_read != of {
+        return None;
+    }
     let framed: Vec<String> = position
         .split(FIELD_SEPARATOR)
         .map(ToString::to_string)
         .collect();
     (framed.len() == fields).then_some(framed)
+}
+
+/// One field of the canonical text a position's fingerprint is taken over: length-prefixed,
+/// so no two different selections can write the same text.
+pub fn canonical_field(into: &mut String, tag: &str, value: &str) {
+    let _ = write!(into, "{tag}{}:{value};", value.len());
+}
+
+/// How many entries of one kind the canonical text goes on to spell: written before them, so
+/// a selection naming more of something cannot write the text of one naming fewer.
+pub fn canonical_count(into: &mut String, count: usize) {
+    let _ = write!(into, "n{count};");
+}
+
+/// The fingerprint a position carries of the request members that SELECT its record set: the
+/// digest of the canonical text those members were read into.
+///
+/// One function for both reads, so a position of either names its own request by the same
+/// rule, and a resuming request that asks for the same record set fingerprints alike however
+/// it spelled the request.
+pub fn fingerprint_of(canonical: &str) -> String {
+    ::hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
 /// The payload `token` carries, or `None` for any value this store did not mint: one that
@@ -177,14 +236,15 @@ mod tests {
     fn a_payload_is_read_back_only_under_the_key_that_minted_it() {
         let key = PageTokenKey::new();
         let another_store = PageTokenKey::new();
-        // The payload forms this service's two reads carry: a list position (a registry and
-        // a record id), a search position (an expiry, a count and a fingerprint), and the
-        // edge forms of either — empty, and one field only.
+        // The payload forms this service's two reads carry: a list position (a registry, the
+        // filters its records were selected by and a record id), a search position (an
+        // expiry, a count and a fingerprint), and the edge forms of either — empty, and the
+        // version tag alone.
         for case in [
             "",
             "v1:",
-            "v1:abc123def456:rec000000001",
-            "v1:1800000000:5:0123456789abcdef",
+            "v1:list:abc123def456:0123456789abcdef:rec000000001",
+            "v1:search:1800000000:5:0123456789abcdef",
         ] {
             let token = mint(&key, case);
             assert_eq!(
@@ -240,34 +300,39 @@ mod tests {
         }
     }
 
-    /// A framed position un-frames to exactly the fields it was framed over, and to nothing
-    /// under any other field count: the rule both paginated reads of this service frame and
-    /// un-frame their positions by.
+    /// A framed position un-frames to exactly the fields it was framed over, for exactly the
+    /// read it was framed for, and to nothing under any other read or field count: the rule
+    /// both paginated reads of this service frame and un-frame their positions by.
     ///
-    /// The rows span what the framing generalises over — how many fields a position carries
-    /// (the two forms the reads mint, and the edge forms either side of them) and what each
-    /// field spells (a registry and a record of it, an expiry, a count and a digest, and
-    /// empty fields).
+    /// The rows span what the framing generalises over — the read a position belongs to, how
+    /// many fields it carries (the two forms the reads mint, and the edge forms either side of
+    /// them) and what each field spells (a registry, a digest and a record of it, an expiry, a
+    /// count and a digest, and empty fields).
     #[test]
-    fn a_position_un_frames_only_under_the_field_count_it_was_framed_over() {
+    fn a_position_un_frames_only_under_the_read_and_field_count_it_was_framed_over() {
         let key = PageTokenKey::new();
-        // (case, the fields of the position) — the list read's position, the search read's,
-        // one field, positions whose fields are empty, and one longer than either read
-        // mints.
-        let cases: [(&str, &[&str]); 5] = [
-            ("a list position", &["abc123def456", "rec000000001"]),
+        // (case, the read the position belongs to, its fields) — the list read's position,
+        // the search read's, one field, positions whose fields are empty, and one longer
+        // than either read mints.
+        let cases: [(&str, &str, &[&str]); 5] = [
+            (
+                "a list position",
+                LIST_POSITION,
+                &["abc123def456", "0123456789abcdef", "rec000000001"],
+            ),
             (
                 "a search position",
+                SEARCH_POSITION,
                 &["1800000000", "5", "0123456789abcdef"],
             ),
-            ("one field", &["abc123def456"]),
-            ("two empty fields", &["", ""]),
-            ("four fields", &["a", "b", "c", "d"]),
+            ("one field", LIST_POSITION, &["abc123def456"]),
+            ("two empty fields", SEARCH_POSITION, &["", ""]),
+            ("four fields", LIST_POSITION, &["a", "b", "c", "d"]),
         ];
-        for (case, fields) in cases {
-            let token = framed(&key, fields);
+        for (case, of, fields) in cases {
+            let token = framed(&key, of, fields);
             assert_eq!(
-                framed_fields(&key, &token, fields.len()).as_deref(),
+                framed_fields(&key, of, &token, fields.len()).as_deref(),
                 Some(
                     fields
                         .iter()
@@ -276,50 +341,140 @@ mod tests {
                         .as_slice()
                 ),
                 "case {case:?}: expected the fields back, got {:?}",
-                framed_fields(&key, &token, fields.len())
+                framed_fields(&key, of, &token, fields.len())
             );
-            // No other field count un-frames it, which is what tells one read's position
-            // from the other's.
+            // The sibling read un-frames it at no field count at all, which is what tells
+            // one read's position from the other's — the two frame the same counts.
+            let sibling = if of == LIST_POSITION {
+                SEARCH_POSITION
+            } else {
+                LIST_POSITION
+            };
+            for count in 0..=5 {
+                assert_eq!(
+                    framed_fields(&key, sibling, &token, count),
+                    None,
+                    "case {case:?}: the {sibling} read must read no position of the {of} read, \
+                     got {:?}",
+                    framed_fields(&key, sibling, &token, count)
+                );
+            }
+            // And no other field count un-frames it for the read it does belong to.
             for other in (0..=5).filter(|count| *count != fields.len()) {
                 assert_eq!(
-                    framed_fields(&key, &token, other),
+                    framed_fields(&key, of, &token, other),
                     None,
                     "case {case:?}: {other} fields must name no position, got {:?}",
-                    framed_fields(&key, &token, other)
+                    framed_fields(&key, of, &token, other)
                 );
             }
             // And the position is framed, not spelled bare: the payload inside the token
-            // opens with this service's version tag.
+            // opens with this service's version tag and names the read it belongs to.
             let inside = payload(&key, &token)
                 .unwrap_or_else(|| panic!("case {case:?}: a framed token carries a payload"));
             assert!(
-                inside.starts_with(TOKEN_PREFIX),
-                "case {case:?}: expected a framed payload, got {inside:?}"
+                inside.starts_with(&format!("{TOKEN_PREFIX}{of}{FIELD_SEPARATOR}")),
+                "case {case:?}: expected a payload framed for the {of} read, got {inside:?}"
             );
         }
     }
 
     /// A payload that is not framed by this service names no position, whatever its field
-    /// count: the version tag is part of the framing, so a payload under another tag (or
-    /// none) is refused rather than un-framed.
+    /// count: the version tag and the read it names are part of the framing, so a payload
+    /// under another tag (or none), and one naming no read of this service, are refused
+    /// rather than un-framed.
     #[test]
     fn a_payload_under_another_version_tag_frames_no_position() {
         let key = PageTokenKey::new();
         for case in [
             "abc123def456:rec000000001",
-            "v2:abc123def456:rec000000001",
+            "v2:list:abc123def456:rec000000001",
             "v1abc123def456:rec000000001",
+            "v1:walk:abc123def456:rec000000001",
             "",
         ] {
             let token = mint(&key, case);
-            for fields in 0..=5 {
-                assert_eq!(
-                    framed_fields(&key, &token, fields),
-                    None,
-                    "case {case:?}: at {fields} fields, expected no position, got {:?}",
-                    framed_fields(&key, &token, fields)
-                );
+            for of in [LIST_POSITION, SEARCH_POSITION] {
+                for fields in 0..=5 {
+                    assert_eq!(
+                        framed_fields(&key, of, &token, fields),
+                        None,
+                        "case {case:?}: at {fields} fields of the {of} read, expected no \
+                         position, got {:?}",
+                        framed_fields(&key, of, &token, fields)
+                    );
+                }
             }
+        }
+    }
+
+    /// What one selection narrows, as a row below states it: each entry's name and the
+    /// values it narrows that name to.
+    type Selection<'a> = &'a [(&'a str, &'a [&'a str])];
+
+    /// The canonical text of one selection: how many entries it names, then each entry's name
+    /// and its values — the shape a read writes such a text in.
+    fn canonical(selection: Selection<'_>) -> String {
+        let mut canonical = String::new();
+        canonical_count(&mut canonical, selection.len());
+        for (name, values) in selection {
+            canonical_field(&mut canonical, "d", name);
+            canonical_count(&mut canonical, values.len());
+            for value in *values {
+                canonical_field(&mut canonical, "v", value);
+            }
+        }
+        canonical
+    }
+
+    /// The canonical text a position's fingerprint is taken over is length-prefixed and
+    /// counted, so two selections that differ fingerprint differently however their fields run
+    /// together — and one selection has one fingerprint.
+    ///
+    /// The rows span what the text generalises over: where a boundary falls between fields,
+    /// how many entries one selection names and how many values an entry carries, and an empty
+    /// value beside an absent one.
+    #[test]
+    fn one_selection_has_one_fingerprint_and_two_selections_have_two() {
+        // (case, the selection)
+        let selections: [(&str, Selection<'_>); 7] = [
+            ("no entry at all", &[]),
+            ("one entry with one value", &[("recordType", &["MCP"])]),
+            (
+                "the same entry with the value spelled one character on",
+                &[("recordType", &["MCPX"])],
+            ),
+            (
+                "the field boundary moved: one longer name, one shorter value",
+                &[("recordTypeM", &["CP"])],
+            ),
+            ("one entry with an empty value", &[("recordType", &[""])]),
+            ("one entry with no value at all", &[("recordType", &[])]),
+            (
+                "two entries",
+                &[("descriptorType", &["http"]), ("recordType", &["MCP"])],
+            ),
+        ];
+        for (case, selection) in selections {
+            // One selection has ONE fingerprint: its text is written the same way twice.
+            let fingerprint = fingerprint_of(&canonical(selection));
+            assert_eq!(
+                fingerprint,
+                fingerprint_of(&canonical(selection)),
+                "case {case:?}: one selection must fingerprint alike twice"
+            );
+            let others: Vec<&str> = selections
+                .iter()
+                .filter(|(row, other)| {
+                    *row != case && fingerprint_of(&canonical(other)) == fingerprint
+                })
+                .map(|(row, _)| *row)
+                .collect();
+            assert!(
+                others.is_empty(),
+                "case {case:?}: another selection must fingerprint differently, got the same \
+                 as {others:?}"
+            );
         }
     }
 }

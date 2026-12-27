@@ -1296,11 +1296,33 @@ async fn a_policy_this_account_does_not_hold_is_refused_in_one_fixed_sentence() 
     // The rows differ along what the rule generalises over: which part of a well-formed
     // `AutomatedReasoningPolicyArn` names nothing — the policy id, the region, or the id of
     // an ARN that also carries a version suffix.
-    let unminted = format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/zzzzzzzzzzzz");
+    //
+    // The id that names no policy is one this account ISSUED — the mint ordinal of the live
+    // policy behind another issuing instant — because an id this account never issued is read
+    // by the export as naming a policy of ANOTHER account before any lookup
+    // (`export_policy_version_ownership.rs`), which is a refusal of its own rather than the
+    // absent policy this suite words.
+    let live_id = live
+        .rsplit_once('/')
+        .map(|(_, id)| id.to_string())
+        .expect("the minted ARN carries the policy id");
+    let unminted = format!(
+        "arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/{}zzzzzz",
+        &live_id[..6]
+    );
+    assert_ne!(
+        unminted, live,
+        "case setup: the row must name an id other than the one the store holds"
+    );
     let elsewhere = live.replace(REGION, "eu-west-1");
     let versioned = format!("{unminted}:1");
     let arns = [
-        ("a policy id nothing minted", unminted.as_str(), false, false),
+        (
+            "a policy id this account issued that names no policy",
+            unminted.as_str(),
+            false,
+            false,
+        ),
         (
             "a live policy addressed in another region",
             elsewhere.as_str(),

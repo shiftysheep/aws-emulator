@@ -1981,7 +1981,6 @@ impl ManagementEventLog {
                     event_time,
                     &crate::trail_log_files::unique_field(),
                 ),
-                region: region.clone(),
                 records: vec![record.clone()],
             })
             .collect();
@@ -2152,7 +2151,6 @@ pub fn data_event_log_files_of(
                 at,
                 &crate::trail_log_files::unique_field(),
             ),
-            region: region.clone(),
             records: vec![record.clone()],
         })
         .collect()

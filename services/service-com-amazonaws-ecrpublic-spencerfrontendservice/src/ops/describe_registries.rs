@@ -224,7 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// `verified` is "whether the account is a verified Amazon Web Services Marketplace
 /// vendor" (`Registry$verified`) — a standing outside this API, which no operation of
-/// this service can confer, so an emulated registry is never verified. The alias record
+/// this service can confer, so it is read off the fact this registry holds about it
+/// ([`crate::state::ComAmazonawsEcrpublicSpencerfrontendserviceState::premium_vendor_standing`]),
+/// which an emulated registry starts without. The alias record
 /// is the one alias the registry was assigned: it is the alias that appears in every
 /// `repositoryUri`, so it is both the primary and the default alias
 /// (`RegistryAlias$primaryRegistryAlias` is "displayed in … the repository URL",
@@ -238,14 +240,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// registry must be verified and have an approved custom registry alias; otherwise, the
 /// request fails with `ValidationException`", `CreatePremiumRepository`). That standing is
 /// the one `verified` reports, so the two answers are read off the same fact rather than
-/// stated twice. `premiumRegistryUri` is "the URI of the endpoint for the premium
+/// stated twice — the same fact `CreatePremiumRepository` reads before it creates anything, so
+/// a reader of this registry and a premium create can never disagree about it.
+/// `premiumRegistryUri` is "the URI of the endpoint for the premium
 /// repositories in the registry": a registry that is not enabled for them publishes no
 /// such endpoint, so the member is absent rather than naming an address nothing serves.
 fn registry_of(
     store: &crate::state::ComAmazonawsEcrpublicSpencerfrontendserviceState,
     gallery_authority: &str,
 ) -> Registry {
-    let verified = crate::state::REGISTRY_VERIFIED;
+    let verified = store.premium_vendor_standing;
     Registry {
         registry_id: store.registry_id.clone(),
         registry_arn: store.registry_arn(),

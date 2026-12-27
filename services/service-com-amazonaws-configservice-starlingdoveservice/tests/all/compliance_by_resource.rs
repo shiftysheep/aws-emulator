@@ -391,9 +391,10 @@ async fn every_evaluated_resource_is_reported_with_what_its_rules_roll_up_to() {
             case: "filtered to every value a filter may name",
             resource_type: None,
             resource_id: None,
-            compliance_types: Some(&[COMPLIANT, NON_COMPLIANT, NOT_APPLICABLE]),
-            // No resource rolls up to NOT_APPLICABLE — a verdict that applies to nothing
-            // leaves the resource unplaced — so naming it adds nothing.
+            compliance_types: Some(&[COMPLIANT, NON_COMPLIANT]),
+            // The report carries the `Compliance` data type, which Config supports no
+            // `NOT_APPLICABLE` value for, so these two are every value this filter may
+            // name and naming both leaves out only what rolls up to neither.
             expected: seeded_report()
                 .into_iter()
                 .filter(|reported| reported.compliance_type != INSUFFICIENT_DATA)
@@ -598,25 +599,39 @@ async fn a_request_it_cannot_serve_is_refused_as_the_model_declares() {
         message: String,
     }
 
-    let filterable = "the valid values are COMPLIANT, NON_COMPLIANT, NOT_APPLICABLE.";
+    // The sentence Config refuses a compliance type this read does not allow with: a
+    // report of the `Compliance` data type selects on the two values that type carries a
+    // filter may name ("Config does not support the NOT_APPLICABLE value for the
+    // Compliance data type", `smithy_query(query="doc", shape="Compliance",
+    // member="ComplianceType")`, and no filter may name `INSUFFICIENT_DATA`). Written out
+    // here rather than read from the crate's own builder, so these cases PIN the text.
+    let not_allowed = "The provided compliance type is not allowed. The valid values \
+                       allowed are: [COMPLIANT, NON_COMPLIANT]. Provide a valid \
+                       compliance type.";
     let cases = vec![
         Case {
             case: "a filter naming INSUFFICIENT_DATA",
             request: json!({ "ComplianceTypes": [INSUFFICIENT_DATA] }),
             code: "InvalidParameterValueException",
-            message: format!("'{INSUFFICIENT_DATA}' is not a valid value for ComplianceTypes; {filterable}"),
+            message: not_allowed.to_string(),
         },
         Case {
             case: "a filter naming INSUFFICIENT_DATA beside a value it may name",
             request: json!({ "ComplianceTypes": [COMPLIANT, INSUFFICIENT_DATA] }),
             code: "InvalidParameterValueException",
-            message: format!("'{INSUFFICIENT_DATA}' is not a valid value for ComplianceTypes; {filterable}"),
+            message: not_allowed.to_string(),
+        },
+        Case {
+            case: "a filter naming NOT_APPLICABLE",
+            request: json!({ "ComplianceTypes": [NOT_APPLICABLE] }),
+            code: "InvalidParameterValueException",
+            message: not_allowed.to_string(),
         },
         Case {
             case: "a resource id with no resource type",
             request: json!({ "ResourceId": "vol-0001" }),
             code: "InvalidParameterValueException",
-            message: "If you specify a resource ID, you must also specify a type for ResourceType."
+            message: "ResourceType should not be null when resourceId is provided."
                 .to_string(),
         },
         Case {

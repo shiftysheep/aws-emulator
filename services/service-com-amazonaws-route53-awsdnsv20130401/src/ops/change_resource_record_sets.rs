@@ -773,9 +773,11 @@ const MULTIVALUE_ANSWER_ALIAS: &str =
 ///
 /// The refusal is about the MEMBER's own value rather than about the record
 /// set's identity, so it names no record set, as the alias refusal above does
-/// not.
+/// not: it is fixed text that interpolates nothing of the request. The service
+/// states the rule over the boolean the member carries, and spells that boolean
+/// with the legacy name it is served under rather than the wire member name.
 const MULTIVALUE_ANSWER_NOT_MARKED: &str =
-    "Multivalue answer rrset should have MultiValueAnswer set to true. No changes made.";
+    "The MultiRecordAnswer boolean may not be false if present. No changes made.";
 
 /// The role a failover group answers from while it is healthy, as
 /// `ResourceRecordSetFailover` spells it.

@@ -300,10 +300,12 @@ pub const CONFIGURATION_DOCUMENT_PUTS: [(&str, &str); 13] = [
 /// DOCUMENT, which only the bucket-level PUT — the create — can answer, so the endpoint carries
 /// no route for those subresources at all.
 ///
-/// The CODE and the status such a write earns are the recorded ones; the sentence AWS words it
-/// with is not recovered (the recorded unit compares the message and withholds what it expects),
-/// so it carries the FEATURE sentence every other call of this catalog carries
-/// ([`unsupported_message`]).
+/// The CODE, the status and the SENTENCE such a write earns are the recorded ones: the code's
+/// own standard sentence ([`crate::state::NOT_IMPLEMENTED_INFORMATION_MESSAGE`]) rather than the
+/// FEATURE sentence the rest of this catalog carries ([`unsupported_message`]). What such a call
+/// reached is the whole operation at an address that endpoint routes, so there is no header, no
+/// field and no plane of the bucket for a sentence to name — which is what the code's published
+/// sentence states, about the information the request provided.
 pub const ROUTED_SUBRESOURCE_WRITES: [&str; 1] = ["PutBucketDefaultStorageClass"];
 
 /// The root element the model binds for `operation`'s configuration document, or `None` for an
@@ -518,6 +520,12 @@ impl RefuseUnsupportedOperation {
     ///   a sentence of its OWN for, that sentence ([`published_refusal_message`]). A request
     ///   that carries no document at all submits none for the first refusal to name, whichever
     ///   call it addressed, so it is answered here too.
+    ///
+    /// Under that same code, a bucket-configuration WRITE at a subresource the Zonal endpoint
+    /// ROUTES ([`ROUTED_SUBRESOURCE_WRITES`]) carries the code's own standard sentence
+    /// ([`crate::state::NOT_IMPLEMENTED_INFORMATION_MESSAGE`]) instead of the feature one: what
+    /// that call reached is the operation itself, with no plane of the bucket left for a
+    /// sentence to name.
     fn refusal(&self, req: &RtRequest) -> Option<RtResponse> {
         let submitted = configuration_document(self.operation)
             .and_then(|_| submitted_document_element(req));
@@ -531,6 +539,11 @@ impl RefuseUnsupportedOperation {
                 crate::state::METHOD_NOT_ALLOWED_CODE,
                 crate::state::METHOD_NOT_ALLOWED_STATUS,
                 crate::state::METHOD_NOT_ALLOWED_MESSAGE.to_string(),
+            ),
+            None if ROUTED_SUBRESOURCE_WRITES.contains(&self.operation) => (
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_STATUS,
+                crate::state::NOT_IMPLEMENTED_INFORMATION_MESSAGE.to_string(),
             ),
             None => (
                 crate::state::NOT_IMPLEMENTED_CODE,

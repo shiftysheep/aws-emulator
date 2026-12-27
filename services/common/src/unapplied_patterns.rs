@@ -1140,6 +1140,34 @@ pub fn unapplied_violations_over_whole_values<Op: Operation>(
         protocol,
         req,
         Op::INPUT_SCHEMA,
+        &[],
+        &judged_elsewhere,
+    )
+}
+
+/// [`unapplied_violations_over_whole_values`], reaching the members of the structures a body
+/// carries BELOW the input's own members as well.
+///
+/// The same widening [`unapplied_violations_under`] is to [`unapplied_violations`], over the
+/// other class of unapplied expression: the positions an operation's input SCHEMA can name are
+/// the input's own members and the elements of a collection member (see the module header), so
+/// a structure a body nests is named by the caller, which states the shapes themselves
+/// ([`NestedBodyShapes`]). Its members are then held to the whole-value reading of the
+/// expressions the model declares for them exactly as a top-level member's are, and the clause
+/// names the position the validating walk reports.
+#[must_use]
+pub fn unapplied_violations_over_whole_values_under<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    nested: NestedBodyShapes,
+    judged_elsewhere: impl Fn(&str) -> bool,
+) -> Vec<Violation> {
+    unapplied_violations_over_whole_values_read(
+        read_input::<Op::Input>,
+        protocol,
+        req,
+        Op::INPUT_SCHEMA,
+        nested,
         &judged_elsewhere,
     )
 }
@@ -1155,9 +1183,18 @@ fn unapplied_violations_over_whole_values_read(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     schema: &'static Schema,
+    nested: NestedBodyShapes,
     judged_elsewhere: &dyn Fn(&str) -> bool,
 ) -> Vec<Violation> {
-    let declared: Vec<Unapplied> = positions_in(schema, Collected::EveryDeclaredExpression)
+    let mut named = positions_in(schema, Collected::EveryDeclaredExpression);
+    for (at, shape) in nested {
+        named.extend(positions_under(
+            Some(at),
+            shape,
+            Collected::EveryDeclaredExpression,
+        ));
+    }
+    let declared: Vec<Unapplied> = named
         .into_iter()
         .filter(|position| !judged_elsewhere(position.pattern))
         .collect();

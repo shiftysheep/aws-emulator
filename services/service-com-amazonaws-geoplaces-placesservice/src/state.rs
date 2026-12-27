@@ -45,6 +45,8 @@ mod query_id;
 pub use query_id::*;
 mod seed;
 use seed::seed_catalog;
+mod intersections;
+pub use intersections::*;
 mod secondary;
 pub use secondary::*;
 mod translations;
@@ -61,6 +63,10 @@ pub const PLACE_TYPE_POINT_OF_INTEREST: &str = "PointOfInterest";
 pub const PLACE_TYPE_POINT_ADDRESS: &str = "PointAddress";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_SECONDARY_ADDRESS: &str = "SecondaryAddress";
+/// See [`PLACE_TYPE_POINT_OF_INTEREST`]. The type of a place that IS a street
+/// crossing, whose address names the streets that cross there rather than a
+/// street and a number ([`AddressRecord::intersection`]).
+pub const PLACE_TYPE_INTERSECTION: &str = "Intersection";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_LOCALITY: &str = "Locality";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
@@ -205,7 +211,7 @@ pub const PLACE_TYPE_LEVELS: [&[&str]; 11] = [
     &["PostalCode"],
     &["Block"],
     &["SubBlock"],
-    &["Intersection", "Street"],
+    &[PLACE_TYPE_INTERSECTION, "Street"],
     &[
         PLACE_TYPE_POINT_OF_INTEREST,
         PLACE_TYPE_POINT_ADDRESS,
@@ -236,6 +242,9 @@ pub const FEATURE_TIME_ZONE: &str = "TimeZone";
 /// See [`FEATURE_ACCESS`]. The feature that asks for the places RELATED to a
 /// result by their secondary designators ([`RelatedPlaces`]).
 pub const FEATURE_SECONDARY_ADDRESSES: &str = "SecondaryAddresses";
+/// See [`FEATURE_ACCESS`]. The feature that asks for the street crossings near a
+/// result ([`NearbyIntersections`]).
+pub const FEATURE_INTERSECTIONS: &str = "Intersections";
 
 /// The `AdditionalFeatures` ONE request asked for.
 ///
@@ -1549,6 +1558,13 @@ pub struct AddressRecord {
     pub postal_code: String,
     pub street: Option<String>,
     pub address_number: Option<String>,
+    /// The streets that cross where this address is, in the order the crossing
+    /// is written: "name of the streets in the intersection"
+    /// (`Address$Intersection`).
+    ///
+    /// An address AT a crossing names them instead of a street and a number; a
+    /// street address names none of them ([`PlaceRecord::is_intersection`]).
+    pub intersection: Vec<String>,
     /// The secondary designators this address carries, finest identifier last:
     /// "components that correspond to secondary identifiers on an Address.
     /// Secondary address components include information such as Suite or Unit
@@ -1659,6 +1675,7 @@ impl AddressRecord {
             postal_code: present(&self.postal_code),
             street: self.street.clone(),
             street_components: self.street_components_modeled(),
+            intersection: self.intersection_modeled(),
             address_number: self.address_number.clone(),
             secondary_address_components: self.secondary_address_components_modeled(),
             ..Address::default()
@@ -1782,7 +1799,11 @@ impl AddressRecord {
     /// number and street they identify a part of, which is what the regional
     /// postal rules `Address$Label` is assembled "according to" put there.
     fn street_line(&self) -> Option<String> {
-        let street = self.street.as_deref().filter(|street| !street.is_empty())?;
+        let Some(street) = self.street.as_deref().filter(|street| !street.is_empty()) else {
+            // An address at a CROSSING names no street and no number of its own:
+            // what stands in the street line's place is the crossing itself.
+            return self.intersection_line();
+        };
         let mut line = match self
             .address_number
             .as_deref()
@@ -4207,6 +4228,7 @@ fn us_area(
         postal_code: postal_code.to_string(),
         street: None,
         address_number: None,
+        intersection: Vec::new(),
         secondary_address_components: Vec::new(),
         language: "en".to_string(),
         names_by_language: BTreeMap::new(),
@@ -4247,6 +4269,25 @@ fn street_in(
     AddressRecord {
         address_number: (!number.is_empty()).then(|| number.to_string()),
         street: Some(street.to_string()),
+        postal_code: postal_code.to_string(),
+        district: district.map(str::to_string),
+        ..area.clone()
+    }
+}
+
+/// The crossing of `streets` inside an administrative `area`: the same
+/// administrative levels and the postal code of the crossing, with the crossing
+/// streets in place of a street line of its own ([`AddressRecord::intersection`]).
+fn crossing_in(
+    area: &AddressRecord,
+    streets: &[&str],
+    postal_code: &str,
+    district: Option<&str>,
+) -> AddressRecord {
+    AddressRecord {
+        address_number: None,
+        street: None,
+        intersection: streets.iter().map(|street| (*street).to_string()).collect(),
         postal_code: postal_code.to_string(),
         district: district.map(str::to_string),
         ..area.clone()

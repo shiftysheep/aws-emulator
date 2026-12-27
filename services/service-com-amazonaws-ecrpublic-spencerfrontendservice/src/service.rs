@@ -436,8 +436,9 @@ const REGISTRY_PARAMETER: &str = "registryId";
 /// is refused by the modelled constraint, which states that one), and the registry parameter's
 /// are both bounds of an id-or-alias and the shape of an account id.
 ///
-/// The image TAG is one of them: the character set a tag is composed of
-/// ([`crate::state::image_tag`]) is the EXPRESSION the service holds every tag to, and that
+/// The image TAG is one of them, for the positions that validation is handed a tag AT
+/// ([`tag_stated_by_the_service`]): the character set a tag is composed of
+/// ([`crate::state::image_tag`]) is the EXPRESSION the service holds such a tag to, and that
 /// expression admits no empty value (its `+` requires a character) — so a tag the walk reported
 /// under the modelled `@length` FLOOR is a tag outside the service's own expression, and the
 /// service states it as one, at the tag parameter and in the quoted form. The tag's CEILING is
@@ -456,7 +457,8 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
             Some(format!("must have a length less than or equal to {max}"))
         }
         ViolationKind::MinLength(_)
-            if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER =>
+            if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER
+                && tag_stated_by_the_service(&violation.path) =>
         {
             Some(crate::state::image_tag::tag_grammar_requirement())
         }
@@ -467,6 +469,31 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
             ))
         }
         _ => None,
+    }
+}
+
+/// Whether a tag the walk reported at `path` is one the service's OWN tag validation reads,
+/// and so states in its own words at the tag parameter.
+///
+/// That validation is handed a TAG, not a position: the tag a push applies
+/// (`PutImageRequest$imageTag`, a parameter of the request's own) and each entry of an
+/// identifier LIST (`ImageIdentifierList`, which the service walks entry by entry before it
+/// does the work a batch asks for) are values it reads itself, so it names the tag parameter
+/// alone whatever position the request carried them at.
+///
+/// A tag nested in the single `imageId` STRUCTURE a request names ONE image by is not: nothing
+/// takes that identifier apart ahead of the modelled walk, so the walk is what reports a value
+/// outside the member's modelled `@length`, and its clause is the one the refusal carries — the
+/// modelled requirement, at the whole dotted path the walk built to the member
+/// (`imageId.imageTag`). Keyed on the shape of the CARRIER the model declares, so every
+/// operation that takes a single identifier states it the one way and every operation that
+/// takes a list of them states it the other.
+fn tag_stated_by_the_service(path: &str) -> bool {
+    match path.rsplit_once('.') {
+        // A parameter of the request's own.
+        None => true,
+        // An entry of a collection the model declares as a list of identifiers.
+        Some((carrier, _)) => element_collection(carrier).is_some(),
     }
 }
 

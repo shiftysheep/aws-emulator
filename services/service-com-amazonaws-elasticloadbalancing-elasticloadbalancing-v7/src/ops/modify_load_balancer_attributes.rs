@@ -206,9 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(draining) = &requested.connection_draining {
             held.connection_draining = crate::state::ConnectionDrainingConfig {
                 enabled: draining.enabled,
+                // `ConnectionDraining$Timeout` is OPTIONAL beside the required `Enabled`, and
+                // a member the request does not carry is not a member it set: a request that
+                // only turns draining off leaves the timeout the load balancer already holds,
+                // so turning it on again serves connections for the span that was configured
+                // rather than for the service default.
                 timeout_seconds: draining
                     .timeout
-                    .unwrap_or(crate::state::DEFAULT_CONNECTION_DRAINING_TIMEOUT_SECONDS),
+                    .unwrap_or(held.connection_draining.timeout_seconds),
             };
         }
         if let Some(settings) = &requested.connection_settings {
@@ -236,10 +241,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     emit_interval: Some(stored.access_log.emit_interval_minutes),
                     s3_bucket_prefix: stored.access_log.s3_bucket_prefix.clone(),
                 }),
-                connection_draining: requested.connection_draining.as_ref().map(|_| {
+                connection_draining: requested.connection_draining.as_ref().map(|draining| {
                     ConnectionDraining {
                         enabled: stored.connection_draining.enabled,
-                        timeout: Some(stored.connection_draining.timeout_seconds),
+                        // The timeout the ANSWER reports is the span this modification put in
+                        // force: the one the request stated, and — where it stated none — the
+                        // span draining will take, which is the timeout the load balancer
+                        // holds while draining is ON and nothing at all while it is OFF, the
+                        // member then being reported at its documented default. What the load
+                        // balancer HOLDS either way is read back through
+                        // `DescribeLoadBalancerAttributes`.
+                        timeout: Some(draining.timeout.unwrap_or(
+                            match stored.connection_draining.enabled {
+                                true => stored.connection_draining.timeout_seconds,
+                                false => {
+                                    crate::state::DEFAULT_CONNECTION_DRAINING_TIMEOUT_SECONDS
+                                }
+                            },
+                        )),
                     }
                 }),
                 connection_settings: requested.connection_settings.as_ref().map(|_| {

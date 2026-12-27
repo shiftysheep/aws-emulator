@@ -167,14 +167,14 @@ fn over_limit(message: String) -> CreateNotificationRuleError {
 /// condition the map broke, as [`crate::state::tag_keys_refusal`] names it, so this path
 /// answers each condition with the same error code as every other path that takes tag
 /// keys from a caller.
+///
+/// Which condition reaches which class, and the text it is stated with, live once in
+/// [`crate::state::TagKeysRefusal::into_error`]; this operation supplies only its own two
+/// error constructors, because the error enum is per-operation. "Limits apply to accounts,
+/// notification rules, notifications, resources, and targets" — the per-rule tag bound is
+/// one of them.
 fn refused_tags(refusal: crate::state::TagKeysRefusal) -> CreateNotificationRuleError {
-    match refusal {
-        // "Limits apply to accounts, notification rules, notifications, resources, and
-        // targets" — the per-rule tag bound is one of them, and the text it carries is
-        // [`crate::state::over_tag_limit`], the one text for that bound.
-        crate::state::TagKeysRefusal::OverLimit(message) => over_limit(message),
-        crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
-    }
+    refusal.into_error(over_limit, invalid)
 }
 
 /// The `CreateNotificationRule` operation.

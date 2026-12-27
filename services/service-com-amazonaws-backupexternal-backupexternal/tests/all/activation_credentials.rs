@@ -27,12 +27,14 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_backupexternal_backupexternal::ops::types::APPLIANCE_ENVIRONMENT_TYPE_VALUES;
 use service_com_amazonaws_backupexternal_backupexternal::state;
-use service_com_amazonaws_backupexternal_backupexternal::EmulatedService;
+use service_com_amazonaws_backupexternal_backupexternal::{
+    ComAmazonawsBackupexternalBackupexternalState as ApplianceStore, EmulatedService,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region the caller's SigV4 credential scope names. Deliberately not the Region a
@@ -175,6 +177,27 @@ impl Emulator {
             None,
         )
         .await
+    }
+
+    /// Record one node on the stored appliance, as a node that came up on it.
+    ///
+    /// A node registers itself out of band — no operation of this model registers one — so a
+    /// case that needs an appliance whose deletion WAITS for a node to confirm it records that
+    /// node in the store directly, the way the sibling suites arrange a state no operation
+    /// reaches.
+    fn register_node(&self, appliance_arn: &str) {
+        let store = self.engine.state::<ApplianceStore>();
+        let mut held = store.lock();
+        let appliance = held
+            .appliances
+            .get_mut(appliance_arn)
+            .unwrap_or_else(|| panic!("the store holds the appliance {appliance_arn}"));
+        appliance.nodes.push(state::ApplianceNode::registered(
+            state::node_arn(REGION, "00000000-0000-0000-0000-000000000000"),
+            "10.0.1.0".to_string(),
+            Some("1.2.3".to_string()),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        ));
     }
 
     async fn delete_appliance(&self, case: &str, appliance_arn: &str) {
@@ -381,6 +404,10 @@ async fn an_appliance_on_its_way_out_serves_no_credentials() {
                 .await
                 .text(&case, "ApplianceArn");
             emulator.settle();
+            // A node came up on this appliance, so its deletion waits for that node to
+            // confirm it: that wait is the `DELETING` stage this case catches the appliance
+            // in, and `DELETED` is reached once the clock owes it.
+            emulator.register_node(&arn);
             emulator.delete_appliance(&case, &arn).await;
             if cross_the_span {
                 emulator.settle();

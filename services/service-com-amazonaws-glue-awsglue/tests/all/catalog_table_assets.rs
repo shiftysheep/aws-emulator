@@ -23,7 +23,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID, REGION};
+use crate::wire::{
+    call, catalog_refusal_document, emulator, error_code, error_message, ok, ACCOUNT_ID, REGION,
+};
 
 /// The `AssetTypeId` a read must report for a Data Catalog TABLE the business catalog has
 /// indexed as an asset, written out here rather than read from the service's own constant, so
@@ -204,7 +206,7 @@ async fn an_arn_naming_no_held_entity_is_the_modelled_miss() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Asset not found: {identifier}"),
+            catalog_refusal_document(&format!("Asset not found: {identifier}")),
             "case {case}: expected the asset surface's own miss wording, got {body}"
         );
     }

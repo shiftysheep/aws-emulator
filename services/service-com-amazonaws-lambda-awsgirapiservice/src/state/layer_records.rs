@@ -51,6 +51,22 @@ pub struct LayerArchiveRecord {
     pub s3_object_storage_mode: String,
 }
 
+/// The LICENSE INFORMATION a `LicenseInfo` member STATES, or `None` when it states none.
+///
+/// `LicenseInfo` is `@length(min: 0)` under a pattern admitting every text
+/// (`smithy_query(query="shape", shape="LicenseInfo")`), so the empty string is a value the
+/// member admits — and it carries no license: a version published with it holds no license
+/// information, and a read of that version reports no such member at all, exactly as a
+/// function created with an empty `KMSKeyArn` holds no customer managed key
+/// ([`crate::state::named_key`]). One reading for the write and for every read of the stored
+/// version, so a published version cannot report a license it was not published with.
+#[must_use]
+pub fn stated_license_info(license_info: Option<&str>) -> Option<String> {
+    license_info
+        .filter(|stated| !stated.is_empty())
+        .map(str::to_string)
+}
+
 /// One version of a layer: the archive it was published from, the metadata the request
 /// carried and when it was published.
 ///
@@ -64,6 +80,10 @@ pub struct LayerVersionRecord {
     /// The description of the version, when the caller gave one.
     pub description: Option<String>,
     /// The layer's software license, when the caller gave one.
+    ///
+    /// The empty string is not one: `LicenseInfo` is `@length(min: 0)` under a pattern that
+    /// admits every text, and a version published with it carries NO license information —
+    /// which is what a read of it reports ([`stated_license_info`]).
     pub license_info: Option<String>,
     /// The runtimes the version declares itself compatible with, in the order given.
     pub compatible_runtimes: Vec<String>,

@@ -37,7 +37,7 @@ use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 use service_com_amazonaws_kafka_kafka::state::{CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The status and wire code the service reports a resource it does not hold with,
@@ -250,6 +250,9 @@ async fn an_absent_cluster_on_the_connection_surface_is_reported_absent() {
         "case \"deleted\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what an absent cluster answers.
+    poll_until_deleted(&emulator, &deleted, "deleted").await;
 
     // Every way this endpoint holds no cluster under a well-formed cluster ARN of
     // the caller's own account, as `(case, ARN, the endpoint's region)`.

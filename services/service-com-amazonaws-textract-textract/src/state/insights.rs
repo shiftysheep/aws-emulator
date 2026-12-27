@@ -54,17 +54,20 @@
 //! ## What one job leaves behind
 //!
 //! The `OutputConfiguration` names a PLACE, so a job's results are objects of that place,
-//! under a folder named by the job's own identifier: its [`STANDARD_OUTPUT_OBJECT`], the
-//! per-segment [`custom_output_object`] where blueprints were in play, and the
-//! [`JOB_METADATA_OBJECT`] that names them — which is the location `GetDocumentInsights`
-//! reports, so a caller holding only the `JobArn` fetches an object that is really there.
+//! under a folder named by the job's own identifier: the [`STANDARD_OUTPUT_OBJECT`] its
+//! project's `ExtractionConfiguration` asked for, the per-segment [`custom_output_object`]
+//! where blueprints were in play, and the [`JOB_METADATA_OBJECT`] that names them — which is
+//! the location `GetDocumentInsights` reports, so a caller holding only the `JobArn` fetches
+//! an object that is really there. A job submitted with blueprints ALONE has no
+//! `ExtractionConfiguration` to extract under, so it produces no standard extraction and
+//! writes none.
 //!
 //! Whether that place can be written at all is established BEFORE the job is taken on, by
-//! writing the access-check object there ([`probe_output_prefix`]): a location the object
-//! store refuses the write under refuses the submit, so the caller learns it at the call
-//! site rather than from a job that failed afterwards. So does the FORMAT of the input
-//! document — an object carrying no document this service reads refuses the submit too, and
-//! no job is created for either.
+//! writing the access-check object into the job's own folder ([`probe_output_prefix`]): a
+//! location the object store refuses the write under refuses the submit, so the caller
+//! learns it at the call site rather than from a job that failed afterwards. So does the
+//! FORMAT of the input document — an object carrying no document this service reads refuses
+//! the submit too, and no job is created for either.
 
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -236,13 +239,16 @@ pub fn unapplied_message(unapplied: &[&'static str]) -> String {
     )
 }
 
-/// The extraction configuration a job runs under when the request named no project.
+/// The extraction configuration a standard extraction falls back on where the project it
+/// runs under states none of its own.
 ///
-/// `StartDocumentInsights` takes `ProjectArn` as optional, so a job can be submitted with
-/// blueprints alone, and AWS documents no default for that case. This is therefore a
-/// CHOSEN default, and the widest one: content at every granularity the model declares,
-/// with the geometry each item was read at, rendered as plain text. A project that wants
-/// less says so in its own `ExtractionConfiguration`.
+/// `CreateProject` requires an `ExtractionConfiguration`, so a project holds one; what a
+/// stored project carrying none, or a configuration naming no granularity level, extracts is
+/// not documented, and this is therefore a CHOSEN fallback, and the widest one: content at
+/// every granularity the model declares, with the geometry each item was read at, rendered as
+/// plain text. A project that wants less says so in its own `ExtractionConfiguration`, and a
+/// job submitted with blueprints alone has no standard extraction at all rather than this
+/// one.
 #[must_use]
 pub fn default_extraction() -> ExtractionConfiguration {
     ExtractionConfiguration {
@@ -345,6 +351,17 @@ pub const CUSTOM_OUTPUT_ELEMENT: &str = "custom";
 /// key reads the segment the object belongs to.
 pub const ONLY_SEGMENT_INDEX: usize = 0;
 
+/// What one object of a job's SEGMENT is named below the folder the job's identifier names:
+/// the segment's own index, and the name under it.
+///
+/// A job's per-segment objects are addressed by that index first, so every segment of an
+/// asset has its own folder, a multi-segment job never maps two segments onto one object,
+/// and a caller that parses the index out of a key reads the segment the object belongs to.
+#[must_use]
+pub fn segment_output_object(segment_index: usize, object: &str) -> String {
+    format!("{segment_index}/{object}")
+}
+
 /// The name of the object carrying the CUSTOM extraction of one segment — the fields the
 /// blueprint that extracted it asked for — under the folder the job's identifier names.
 ///
@@ -354,7 +371,10 @@ pub const ONLY_SEGMENT_INDEX: usize = 0;
 /// that constructs or parses the key reaches the result of the segment it meant.
 #[must_use]
 pub fn custom_output_object(segment_index: usize, blueprint_index: usize) -> String {
-    format!("{segment_index}/{CUSTOM_OUTPUT_ELEMENT}/{blueprint_index}/result.json")
+    segment_output_object(
+        segment_index,
+        &format!("{CUSTOM_OUTPUT_ELEMENT}/{blueprint_index}/result.json"),
+    )
 }
 
 /// The `job_status` a job's own metadata document records.
@@ -404,30 +424,43 @@ pub fn output_s3_uri(location: &S3Location, job_id: &str, object: &str) -> Strin
     )
 }
 
-/// The object Amazon Textract leaves under an output prefix it has established it can write
-/// to.
+/// The object Amazon Textract leaves where it has established it can write a job's results.
 ///
 /// The one thing about the check that is this service's: WHERE such an object stands under a
 /// location's path, and the write that establishes the location, are the workspace's
 /// ([`::service_common::s3_access_check`]).
 pub const ACCESS_CHECK_OBJECT: &str = ".s3_access_check";
 
-/// The key the access-check object takes under the location an `OutputConfiguration` named.
+/// The key the access-check object takes: inside the job's OWN output folder, beside that
+/// job's per-segment results ([`segment_output_object`]).
+///
+/// A job's outputs live under a folder named by its identifier, and the check establishes
+/// that THIS job's results can be written — so the object stands with them rather than at
+/// the caller's prefix, where it would outlive every job that location ever served and
+/// remain after a caller removed the folders of all of them.
 #[must_use]
-pub fn access_check_key(location: &S3Location) -> String {
-    ::service_common::s3_access_check::check_object_key(&location.key, ACCESS_CHECK_OBJECT)
+pub fn access_check_key(location: &S3Location, job_id: &str) -> String {
+    output_key(
+        location,
+        job_id,
+        &segment_output_object(ONLY_SEGMENT_INDEX, ACCESS_CHECK_OBJECT),
+    )
 }
 
 // ---------------------------------------------------------------------------
 // Running a job
 // ---------------------------------------------------------------------------
 
-/// What a job extracts with: the project's extraction configuration (or the default), the
-/// blueprints in play, and the configurations the project asked for that this emulator does
-/// not carry out.
+/// What a job extracts with: the project's extraction configuration, the blueprints in play,
+/// and the configurations the project asked for that this emulator does not carry out.
 #[derive(Debug, Clone)]
 pub struct JobPlan {
-    pub extraction: ExtractionConfiguration,
+    /// The `ExtractionConfiguration` of the project the job runs under — NOTHING where the
+    /// submit named no project. That configuration is "[t]he configuration for extracting
+    /// content" a project carries (`CreateProjectRequest$ExtractionConfiguration`, a member
+    /// of the project and of nothing else), so a job that runs under blueprints alone has no
+    /// standard extraction to produce and produces none.
+    pub extraction: Option<ExtractionConfiguration>,
     /// One entry per blueprint the job runs under, in the order the request listed them,
     /// each carrying the schema of the version it pinned.
     pub blueprints: Vec<super::intelligence::JobBlueprint>,
@@ -531,10 +564,11 @@ pub async fn run_job(
     }
 
     // Whether the results CAN be written where the request asked for them is established
-    // before the job is taken on, by writing the access-check object there: a location the
-    // object store answers it would not take the write into refuses the submit, so a caller
-    // learns it at the call site rather than from a job that failed afterwards.
-    match probe_output_prefix(ctx, output).await {
+    // before the job is taken on, by writing the access-check object into this job's own
+    // output folder: a location the object store answers it would not take the write into
+    // refuses the submit, so a caller learns it at the call site rather than from a job that
+    // failed afterwards.
+    match probe_output_prefix(ctx, output, job_id).await {
         ::service_common::s3_access_check::CheckedLocation::Writable => {}
         // The store ANSWERED about this location: it holds no such bucket, or the write is
         // not permitted. Either way the results cannot be written where the request asked.
@@ -554,11 +588,28 @@ pub async fn run_job(
     // standard extraction the project's configuration asked for, the custom extraction the
     // blueprints asked for, and the additional plain-text rendering when one was asked for.
     let custom = custom_output_document(&identity, &content, plan);
-    let mut written: Vec<(String, Vec<u8>)> = vec![(
-        STANDARD_OUTPUT_OBJECT.to_string(),
-        ::serde_json::to_vec_pretty(&standard_output_document(&identity, &content, plan))
-            .unwrap_or_default(),
-    )];
+    let mut written: Vec<(String, Vec<u8>)> = Vec::new();
+    // The STANDARD extraction is the one a project's `ExtractionConfiguration` asks for, so
+    // a job that runs under blueprints alone produces none: nothing defined what to extract
+    // at what granularity, and the custom extraction those blueprints define is the whole of
+    // that job's output. The caller's location is left holding exactly the objects the job's
+    // configuration asked for.
+    if let Some(extraction) = &plan.extraction {
+        written.push((
+            STANDARD_OUTPUT_OBJECT.to_string(),
+            ::serde_json::to_vec_pretty(&standard_output_document(&identity, &content, extraction))
+                .unwrap_or_default(),
+        ));
+        // `AdditionalFileFormat` "[c]ontrols whether an additional file format is produced
+        // alongside the primary output": the additional file is the document's text, as
+        // text, so it is produced beside the primary output and only where there is one.
+        if extraction.output_format.additional_file_format.state == STATE_ENABLED {
+            written.push((
+                STANDARD_TEXT_OBJECT.to_string(),
+                plain_text(&content).into_bytes(),
+            ));
+        }
+    }
     // The custom extraction is written at the key the metadata below names it by: the one
     // template, so the path a caller follows out of the metadata is the path the object was
     // stored at.
@@ -566,14 +617,6 @@ pub async fn run_job(
         written.push((
             custom_output_object(ONLY_SEGMENT_INDEX, *blueprint_index),
             ::serde_json::to_vec_pretty(document).unwrap_or_default(),
-        ));
-    }
-    // `AdditionalFileFormat` "[c]ontrols whether an additional file format is produced
-    // alongside the primary output": the additional file is the document's text, as text.
-    if plan.extraction.output_format.additional_file_format.state == STATE_ENABLED {
-        written.push((
-            STANDARD_TEXT_OBJECT.to_string(),
-            plain_text(&content).into_bytes(),
         ));
     }
     // The extraction this emulator CAN derive is written either way; what part of the
@@ -595,6 +638,7 @@ pub async fn run_job(
             input,
             output,
             custom.as_ref().map(|(blueprint_index, _)| *blueprint_index),
+            plan.extraction.is_some(),
         ))
         .unwrap_or_default(),
     ));
@@ -640,12 +684,13 @@ pub fn error_type_of(reason: &Unreadable) -> &'static str {
 pub async fn probe_output_prefix(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     location: &S3Location,
+    job_id: &str,
 ) -> ::service_common::s3_access_check::CheckedLocation {
     let region = super::request_region(ctx.parts());
     ::service_common::s3_access_check::store_check_object(
         &super::s3_source::s3_client(ctx, &region),
         &location.bucket,
-        &access_check_key(location),
+        &access_check_key(location, job_id),
         // The job's own output writes declare no checksum either.
         None,
     )
@@ -701,18 +746,26 @@ async fn put_object(
 /// that extracted the segment — nothing, where none did. It is what the segment's own
 /// result key is addressed by ([`custom_output_object`]), so the path named here is the
 /// path the object was written at.
+///
+/// `standard_output` says whether the job produced a standard extraction at all, which is
+/// whether its project's `ExtractionConfiguration` defined one: a segment names that path
+/// only where there is such an object, because every path this document names is an object
+/// that is really there.
 #[must_use]
 pub fn job_metadata_document(
     job_id: &str,
     input: &S3Location,
     output: &S3Location,
     custom_blueprint: Option<usize>,
+    standard_output: bool,
 ) -> Value {
     let mut segment = ::serde_json::Map::new();
-    segment.insert(
-        "standard_path".to_string(),
-        json!(output_s3_uri(output, job_id, STANDARD_OUTPUT_OBJECT)),
-    );
+    if standard_output {
+        segment.insert(
+            "standard_path".to_string(),
+            json!(output_s3_uri(output, job_id, STANDARD_OUTPUT_OBJECT)),
+        );
+    }
     // The segment reports whether a blueprint extracted it either way; the path is named
     // only where one did, because only then is there a custom output object to point at.
     // Whether a blueprint that extracted NO field of its schema should report no match
@@ -754,14 +807,18 @@ pub fn job_metadata_document(
 /// `key` is the document's identity, which is what the item identifiers are derived from,
 /// so re-reading one document twice describes it identically.
 #[must_use]
-pub fn standard_output_document(key: &str, content: &DocumentContent, plan: &JobPlan) -> Value {
-    let levels = granularity_levels(&plan.extraction.granularity);
-    let with_geometry = plan.extraction.bounding_box.state == STATE_ENABLED;
+pub fn standard_output_document(
+    key: &str,
+    content: &DocumentContent,
+    extraction: &ExtractionConfiguration,
+) -> Value {
+    let levels = granularity_levels(&extraction.granularity);
+    let with_geometry = extraction.bounding_box.state == STATE_ENABLED;
     json!({
         "DocumentMetadata": { "Pages": content.page_count() },
         "Granularity": levels,
         "Elements": elements(key, content, &levels, with_geometry),
-        "Text": text_renderings(content, &plan.extraction.output_format.text_format),
+        "Text": text_renderings(content, &extraction.output_format.text_format),
     })
 }
 

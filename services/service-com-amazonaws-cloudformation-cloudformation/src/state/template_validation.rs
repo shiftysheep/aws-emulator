@@ -25,8 +25,11 @@
 //!   stated as something other than the mapping that section is
 //!   ([`super::template::section_map`]);
 //! * the `Parameters` section's own declarations are held to the template format: a name that
-//!   is not alphanumeric, and a `Type` the service does not publish, are both refused from the
-//!   document alone;
+//!   is not alphanumeric, a `Type` the service does not publish, and a constraint or a `Default`
+//!   stated as something that member is not, are all refused from the document alone;
+//! * so is every other member whose own form the format fixes: a `DependsOn` stated as neither
+//!   a name nor a list of names, and a `Condition` naming the condition a declaration is
+//!   governed by with anything but that condition's name;
 //! * the `AWS::LanguageExtensions` directives are functions only that transform defines, so
 //!   a template using one without declaring it is refused — and `Fn::ForEach` is refused in
 //!   a section the transform does not define it for;
@@ -45,6 +48,10 @@
 //! * a `DependsOn` naming a logical id the `Resources` section does not declare is an
 //!   unresolved dependency too — the creation order it asks for cannot be resolved, and that
 //!   is decided from the document before anything is provisioned;
+//! * a condition is decided BEFORE any resource of the template exists, so the `Conditions`
+//!   block may read nothing of the deployment: a condition reading a declared resource is
+//!   refused for the logical ids it read ([`conditions_resource_refusal`]), and one naming a
+//!   condition the template does not declare is that block's own unresolved dependency;
 //! * an `Fn::FindInMap` whose keys the `Mappings` section does not carry resolves to
 //!   nothing — unless the lookup names a `DefaultValue` to fall back to — and one naming a
 //!   map that section does not declare at all is reported for the missing map; this is the
@@ -53,9 +60,15 @@
 //! * an `Fn::Select` whose index is past the end of the list it selects from selects nothing,
 //!   and is refused for that index — decided by EVALUATING the selection, like the lookup
 //!   above, so again only a body submitted for deployment is held to it;
+//! * an output IS the value it publishes, so one declaring no `Value`, and one whose `Value`
+//!   is stated as something no string can be read from (a list, or a function whose value is
+//!   a list), is refused; an `Export` stating no `Name` is refused for the output that
+//!   declared it;
 //! * an output's `Export.Name` is fixed from the template and the values in force, so one
 //!   computed from a resource, from a value another stack exports or from the Region's
-//!   Availability Zones is refused, naming the output that declared it;
+//!   Availability Zones is refused, naming the output that declared it — and the NAME an
+//!   `Fn::ImportValue` imports by may read none of those three either
+//!   ([`import_value_refusal`]);
 //! * and a dependency CYCLE among the declared resources is refused, since no creation
 //!   order satisfies it.
 //!
@@ -185,6 +198,11 @@ fn pass(
     if let Some(message) = allowed_values_refusal(&document) {
         return Some(message);
     }
+    // ...and so is the `Default` it states: a parameter's value is text, so a default stated as
+    // a list or a mapping states no value of that parameter ([`default_value_refusal`]).
+    if let Some(message) = default_value_refusal(&document) {
+        return Some(message);
+    }
     // Every value IN FORCE is held to its own declaration: the `Parameters` section is the
     // template's input contract, so a value outside what the declaration admits — one the
     // request supplied, or the declaration's own `Default` where it supplied none, since both
@@ -208,6 +226,11 @@ fn pass(
     // A body past a documented per-template quota is refused by that rule, which the
     // submitting operation applies on its own; nothing here reports part of such a template.
     let template = template::parse(deployed)?;
+    // The deployed document itself, read ONCE for the rules below that are about a member's own
+    // FORM rather than about a parsed declaration — the form is what the parsed template cannot
+    // tell from a member that states nothing at all. A processed stage this reader will not read
+    // is left to the stack's own failure, exactly as a missing one is.
+    let deployed_document = template::section_map(deployed).ok()?;
     // A section whose own STRUCTURE the template format fixes is held to it: a `Description`
     // past its documented maximum, and a `Mappings` member that is no map. Both are
     // template-FORMAT errors decided from the document alone, which is why this pass and the
@@ -216,10 +239,43 @@ fn pass(
     if let Some(message) = template::format_refusal(deployed, &template) {
         return Some(message);
     }
+    // ...and so is a resource attribute whose own spelling the format fixes: "DependsOn:
+    // String | List of String", so an attribute stated as neither states no creation order
+    // ([`depends_on_form_refusal`]).
+    if let Some(message) = depends_on_form_refusal(&template) {
+        return Some(message);
+    }
+    // ...as is the `Condition` member a declaration names the condition it is governed by
+    // with, and the one a condition names another condition with
+    // ([`condition_member_refusal`]).
+    if let Some(message) = condition_member_refusal(&deployed_document, &template) {
+        return Some(message);
+    }
+    // An output IS the value it publishes, so a declaration stating none declares no output
+    // ([`output_value_required_refusal`])...
+    if let Some(message) = output_value_required_refusal(&deployed_document) {
+        return Some(message);
+    }
+    // ...and that value is the TEXT the operation that reports it returns, so one stated as
+    // something no string can be read from states no value of that output
+    // ([`output_value_refusal`]).
+    if let Some(message) = output_value_refusal(&template) {
+        return Some(message);
+    }
+    // ...and an export states the NAME other stacks import by, so one stating none is refused
+    // for the output that declared it ([`export_name_required_refusal`]).
+    if let Some(message) = export_name_required_refusal(deployed, &deployed_document) {
+        return Some(message);
+    }
     // An export name is the handle OTHER stacks import by, so what it may be computed from is
     // fixed: an output whose `Export.Name` reads a resource, a value another stack exports or
     // the Region's Availability Zones is refused for that name ([`export_name_refusal`]).
     if let Some(message) = export_name_refusal(deployed, &template) {
+        return Some(message);
+    }
+    // ...and the NAME an `Fn::ImportValue` imports by is resolved before anything of this stack
+    // exists, so it may read none of the same things ([`import_value_refusal`]).
+    if let Some(message) = import_value_refusal(&template) {
         return Some(message);
     }
     if let Some(message) = arity_refusal(&template) {
@@ -231,6 +287,12 @@ fn pass(
         return Some(message);
     }
     if let Some(message) = unresolved_refusal(&template) {
+        return Some(message);
+    }
+    // A condition is decided BEFORE any resource of the template exists, so the `Conditions`
+    // block may read nothing of the deployment: a condition reading a declared resource is
+    // refused for the ids it read ([`conditions_resource_refusal`]).
+    if let Some(message) = conditions_resource_refusal(&template) {
         return Some(message);
     }
     // What a `Mappings` lookup resolves to is EVALUATED work: the values the deployment would
@@ -326,6 +388,36 @@ const ALLOWED_VALUES: &str = "AllowedValues";
 /// FIXED text: nothing of the template reaches it.
 const ALLOWED_VALUES_NOT_A_LIST: &str =
     "Template format error: Every AllowedValues member must be a list.";
+
+/// `Some(message)` for a `Parameters` entry whose `Default` is stated as something no value of
+/// a parameter can be read from: a parameter's value is TEXT — "Default: a value of the
+/// appropriate type for the template to use if no value is specified", and every type a
+/// parameter is declared with states its value as a string — so a `Default` stated as a list or
+/// a mapping (an intrinsic function among them, the `Parameters` section being read before
+/// anything is resolved) states no default at all, while a scalar states the text it spells.
+///
+/// A member stated EMPTY states no default rather than a malformed one, as an empty section
+/// does ([`template::section_map`]).
+fn default_value_refusal(document: &Value) -> Option<String> {
+    let parameters = document.get(PARAMETERS)?.as_object()?;
+    parameters
+        .values()
+        .any(|declaration| {
+            declaration
+                .get(DEFAULT)
+                .is_some_and(|stated| stated.is_array() || stated.is_object())
+        })
+        .then(|| DEFAULT_NOT_A_STRING.to_string())
+}
+
+/// The member of a parameter declaration that states the value in force where the request
+/// supplies none.
+const DEFAULT: &str = "Default";
+
+/// How the service refuses a declaration stating that member as something no string reads from.
+/// FIXED text: nothing of the template reaches it.
+const DEFAULT_NOT_A_STRING: &str =
+    "Template format error: Every Default member must be a string.";
 
 /// What an expression inside a template resolves against where the REQUEST decides it.
 struct Resolution<'a> {
@@ -494,8 +586,29 @@ fn arity_in(node: &Value, depth: usize) -> Option<String> {
                     // "[condition_name, value_if_true, value_if_false]".
                     template::FN_IF => {
                         let length = member.as_array().map_or(0, Vec::len);
-                        (length != 3).then(|| IF_PARAMETERS.to_string())
+                        (length != IF_ELEMENTS)
+                            .then(|| list_argument(template::FN_IF, IF_ELEMENTS_TAKEN))
                     }
+                    // "Fn::Split: [ delimiter, source string ]": the two parameters, the
+                    // second of which is a string or a function returning one.
+                    FN_SPLIT => (!well_spelled_split(member)).then(|| SPLIT_PARAMETERS.to_string()),
+                    // "Fn::Select: [index, listOfObjects]": the two elements a selection
+                    // reads, the index and the list it reads from.
+                    FN_SELECT => (member.as_array().map_or(0, Vec::len) != SELECT_ELEMENTS)
+                        .then(|| list_argument(FN_SELECT, SELECT_ELEMENTS_TAKEN)),
+                    // "Fn::Cidr: [ipBlock, count, cidrBits]": the block, the count and the
+                    // size of each subnet, each stated as the type the refusal names for it.
+                    FN_CIDR => (!well_spelled_cidr(member)).then(|| CIDR_PARAMETERS.to_string()),
+                    // The value functions whose one argument is a STRING: "Fn::Base64:
+                    // valueToEncode", "Fn::GetAZs: region" and "Fn::ImportValue:
+                    // sharedValueToImport" — a value that is no string, and no function that
+                    // returns one, is nothing any of them can read.
+                    FN_BASE64 | template::FN_GET_AZS | template::FN_IMPORT_VALUE => {
+                        (!string_typed(member)).then(|| string_typed_value(key))
+                    }
+                    // "Fn::Join: [ delimiter, [ comma-delimited list of values ] ]": the two
+                    // parameters, the second of which is a list or a function returning one.
+                    FN_JOIN => (!well_spelled_join(member)).then(|| JOIN_PARAMETERS.to_string()),
                     // "Fn::Length returns the number of elements within an array or an
                     // intrinsic function that returns an array": an argument that is
                     // neither can be no list at all.
@@ -520,26 +633,81 @@ fn arity_in(node: &Value, depth: usize) -> Option<String> {
 fn boolean_arity(name: &str, argument: &Value) -> Option<String> {
     let length = argument.as_array().map_or(0, Vec::len);
     match name {
-        // "Fn::Equals: [value_1, value_2]".
-        "Fn::Equals" => (length != 2).then(|| condition_parameters(name, "two values")),
-        // "Fn::Not: [condition]".
-        "Fn::Not" => (length != 1).then(|| condition_parameters(name, "one condition")),
+        // "Fn::Equals: [value_1, value_2]" — two VALUES, which the refusal names as the
+        // string parameters they are.
+        "Fn::Equals" => {
+            (length != EQUALS_OPERANDS).then(|| condition_parameters(name, EQUALS_OPERANDS, STRING_OPERAND))
+        }
+        // "Fn::Not: [condition]" — one BOOLEAN operand, refused in words of its own, as the
+        // service words this one.
+        "Fn::Not" => (length != NOT_OPERANDS).then(|| list_argument(name, NOT_ELEMENTS_TAKEN)),
         // "You can use ... a minimum of 2 conditions and a maximum of 10 conditions."
-        "Fn::And" | "Fn::Or" => (!(2..=usize::from(MAX_BOOLEAN_CONDITIONS)).contains(&length))
-            .then(|| {
-                condition_parameters(name, &format!("2 to {MAX_BOOLEAN_CONDITIONS} conditions"))
-            }),
+        "Fn::And" | "Fn::Or" => (!(usize::from(MIN_BOOLEAN_CONDITIONS)
+            ..=usize::from(MAX_BOOLEAN_CONDITIONS))
+            .contains(&length))
+        .then(|| boolean_parameters(name, MIN_BOOLEAN_CONDITIONS, MAX_BOOLEAN_CONDITIONS)),
         _ => None,
     }
 }
 
+/// The operands one `Fn::Equals` takes: "Fn::Equals: [value_1, value_2]".
+const EQUALS_OPERANDS: usize = 2;
+
+/// The operands one `Fn::Not` takes: "Fn::Not: [condition]".
+const NOT_OPERANDS: usize = 1;
+
+/// The list an `Fn::Not` takes, as its refusal states it.
+const NOT_ELEMENTS_TAKEN: &str = "one element";
+
+/// The elements one `Fn::If` takes: "[condition_name, value_if_true, value_if_false]".
+const IF_ELEMENTS: usize = 3;
+
+/// The list an `Fn::If` takes, as its refusal states it.
+const IF_ELEMENTS_TAKEN: &str = "three elements";
+
+/// How an intrinsic whose argument is a LIST of a fixed number of elements is refused when it
+/// is spelled with anything else: FIXED text naming the function and the list it takes, worded
+/// as the service words this family — it names the function itself rather than "every … object",
+/// and it ends no sentence.
+fn list_argument(name: &str, elements: &str) -> String {
+    format!("Template error: {name} requires a list argument with {elements}")
+}
+
+/// What the refusal calls the operands of a function comparing VALUES.
+const STRING_OPERAND: &str = "string";
+
+/// What the refusal calls the operands of a function combining CONDITIONS.
+const BOOLEAN_OPERAND: &str = "boolean";
+
+/// How a condition function spelled with a number of operands it does not take is refused:
+/// FIXED text naming the function, the number of operands it takes and what those operands
+/// are, worded as the service words it — "requires a list of N <kind> parameters.", with the
+/// noun in the number the count puts it in and the terminating period.
+fn condition_parameters(name: &str, takes: usize, operand: &str) -> String {
+    let plural = if takes == 1 { "" } else { "s" };
+    format!(
+        "Template error: every {name} object requires a list of {takes} {operand} \
+         parameter{plural}."
+    )
+}
+
+/// The fewest conditions one `Fn::And` or `Fn::Or` takes: "a minimum of 2 conditions".
+const MIN_BOOLEAN_CONDITIONS: u8 = 2;
+
 /// The most conditions one `Fn::And` or `Fn::Or` takes: "a maximum of 10 conditions".
 const MAX_BOOLEAN_CONDITIONS: u8 = 10;
 
-/// How a condition function spelled with the wrong number of arguments is refused.
-fn condition_parameters(name: &str, takes: &str) -> String {
-    format!("Template error: every {name} object requires a list of {takes}")
+/// How a boolean operator spelled with a number of operands outside the range it takes is
+/// refused: FIXED text naming the operator and the bounds it is held to, worded as the service
+/// words it — the operands are "boolean parameters", the range is stated as "at least … and at
+/// most …", and the sentence ends with a period.
+fn boolean_parameters(name: &str, least: u8, most: u8) -> String {
+    format!(
+        "Template error: every {name} object requires a list of at least {least} and at most \
+         {most} {BOOLEAN_OPERAND} parameters."
+    )
 }
+
 
 /// The prefix every intrinsic function but `Ref` is named with.
 const FUNCTION_PREFIX: &str = "Fn::";
@@ -671,16 +839,137 @@ fn countable(argument: &Value) -> bool {
 const LENGTH_PARAMETERS: &str = "Template error: every Fn::Length object requires a list, \
                                  or a function that returns one";
 
+/// The function that splits an address block into subnets.
+const FN_CIDR: &str = "Fn::Cidr";
+
+/// The parameters one `Fn::Cidr` takes: the address block, the count of subnets and the size of
+/// each — all three, which is what the published example states
+/// (`{"Fn::Cidr": [ipBlock, count, cidrBits]}`).
+///
+/// All three and not two: CloudFormation's own grammar refuses a spelling that leaves the size
+/// of each subnet out — the recorded refusal of `[<block>, <count>]` IS the sentence below, and
+/// the same body carrying the third parameter is validated clean — even though that sentence
+/// itself calls the third optional. The recorded behaviour is the rule; the sentence is
+/// reproduced as the service words it, quirk and all.
+const CIDR_PARAMETER_COUNT: usize = 3;
+
+/// Whether an `Fn::Cidr` is spelled with the parameters it takes: "Fn::Cidr: [ipBlock, count,
+/// cidrBits]" — the address block as a string and the count of subnets and the size of each as
+/// numbers, which is what its refusal names them as. A function may stand for any of them,
+/// since one may return the value that parameter takes.
+fn well_spelled_cidr(argument: &Value) -> bool {
+    let Some(parts) = argument.as_array() else {
+        return false;
+    };
+    parts.len() == CIDR_PARAMETER_COUNT
+        && parts.first().is_some_and(string_typed)
+        && parts.iter().skip(1).all(number_typed)
+}
+
+/// Whether an argument is something a NUMBER can be read from: a number, the text of one — a
+/// template states a value as text wherever its own values are text, which is how the published
+/// `Fn::Cidr` example states its count and size — or an intrinsic function, which may return
+/// one.
+fn number_typed(argument: &Value) -> bool {
+    match argument {
+        Value::Number(_) => true,
+        Value::String(text) => text.parse::<u64>().is_ok(),
+        Value::Object(_) => string_typed(argument),
+        _ => false,
+    }
+}
+
+/// How an `Fn::Cidr` spelled with any other number of parameters is refused. Fixed text, as the
+/// service words it: the parameters are numbered and named exactly as that refusal names them,
+/// including the count it opens with and the optional third it then lists.
+const CIDR_PARAMETERS: &str = "Template error: every Fn::Cidr object requires two parameters, \
+                               (1) a string of CIDR Block, (2) a number of Count of subnets \
+                               and (3 Optional) a number of Size of subnet";
+
+/// Whether an `Fn::Split` is spelled with the two parameters it takes: "Fn::Split: [ delimiter,
+/// source string ]" — a STRING delimiter, and a string to split or a function that returns one.
+fn well_spelled_split(argument: &Value) -> bool {
+    let Some(parts) = argument.as_array() else {
+        return false;
+    };
+    parts.len() == SPLIT_PARAMETER_COUNT
+        && parts.first().is_some_and(Value::is_string)
+        && parts.get(1).is_some_and(string_typed)
+}
+
+/// The parameters one `Fn::Split` takes.
+const SPLIT_PARAMETER_COUNT: usize = 2;
+
+/// How an `Fn::Split` spelled with anything else is refused. Fixed text, as the service words
+/// it: the two parameters are numbered and named exactly as that refusal names them.
+const SPLIT_PARAMETERS: &str = "Template error: every Fn::Split object requires two parameters, \
+                               (1) a string delimiter and (2) a string to be split or a \
+                               function that returns a string to be split.";
+
+/// The elements one `Fn::Select` takes: "Fn::Select: [index, listOfObjects]".
+const SELECT_ELEMENTS: usize = 2;
+
+/// The list an `Fn::Select` takes, as its refusal states it: the count, and then what the two
+/// elements are.
+const SELECT_ELEMENTS_TAKEN: &str = "two elements: an integer index and a list";
+
+/// The function that encodes a string as Base64.
+const FN_BASE64: &str = "Fn::Base64";
+
+/// Whether an argument is something a string can be read from: a string itself, or an intrinsic
+/// function — one member named `Ref` or `Fn::<Name>` — which may return one.
+fn string_typed(argument: &Value) -> bool {
+    match argument {
+        Value::String(_) => true,
+        Value::Object(members) => {
+            members.len() == 1
+                && members
+                    .keys()
+                    .next()
+                    .is_some_and(|name| name == "Ref" || name.starts_with(FUNCTION_PREFIX))
+        }
+        _ => false,
+    }
+}
+
+/// How a function whose one argument is a string is refused when its value is no string at
+/// all. FIXED text around the function's name, as the service words this family: it states the
+/// TYPE the value has to have rather than a number of parameters, and it ends its sentence.
+fn string_typed_value(name: &str) -> String {
+    format!("Template error: every {name} object must have a String-typed value.")
+}
+
 /// How an `Fn::FindInMap` that does not name a map and two keys is refused. Fixed text, as
 /// the service words it: the three parameters are named as that refusal names them.
 const FIND_IN_MAP_PARAMETERS: &str = "Template error: every Fn::FindInMap object requires \
                                       three parameters, the map name, map key and the \
                                       attribute for return value";
 
-/// How an `Fn::If` that does not name a condition and both values is refused.
-const IF_PARAMETERS: &str = "Template error: every Fn::If object requires three \
-                             parameters, the condition name and the values to return when \
-                             it holds and when it does not";
+/// The function that joins a list of values with a delimiter.
+const FN_JOIN: &str = "Fn::Join";
+
+/// Whether an `Fn::Join` is spelled with the two parameters it takes: "Fn::Join: [ delimiter,
+/// [ comma-delimited list of values ] ]" — a STRING delimiter ("you can use the following
+/// functions in the Fn::Join list of values but not the delimiter"), and a list of values or a
+/// function that returns one.
+fn well_spelled_join(argument: &Value) -> bool {
+    let Some(parts) = argument.as_array() else {
+        return false;
+    };
+    parts.len() == JOIN_PARAMETER_COUNT
+        && parts.first().is_some_and(Value::is_string)
+        && parts.get(1).is_some_and(countable)
+}
+
+/// The parameters one `Fn::Join` takes.
+const JOIN_PARAMETER_COUNT: usize = 2;
+
+/// How an `Fn::Join` spelled with anything else is refused. Fixed text, as the service words
+/// it: the two parameters are numbered and named exactly as that refusal names them.
+const JOIN_PARAMETERS: &str = "Template error: every Fn::Join object requires two parameters, \
+                               (1) a string delimiter and (2) a list of strings to be joined \
+                               or a function that returns a list of strings (such as \
+                               Fn::GetAZs) to be joined.";
 
 // ---------------------------------------------------------------------------
 // Unresolved dependencies: names the template does not declare
@@ -759,6 +1048,97 @@ fn dangling_depends_on(template: &Template, resources: &BTreeSet<&str>) -> Optio
     })
 }
 
+/// `Some(message)` for a resource whose `DependsOn` is stated as something the attribute is
+/// not: "DependsOn: String | List of String", so a mapping, a number, a boolean or a list
+/// carrying one of those states no creation order at all. A template-FORMAT error, decided
+/// from the document's own shape and before the names such an attribute states are looked up
+/// ([`dangling_depends_on`]).
+///
+/// An attribute stated EMPTY (a YAML key with nothing under it) states no order rather than a
+/// malformed one, as an empty section does ([`template::section_map`]).
+fn depends_on_form_refusal(template: &Template) -> Option<String> {
+    template
+        .resources
+        .iter()
+        .any(|resource| !well_formed_depends_on(resource.declaration.get(DEPENDS_ON)))
+        .then(|| DEPENDS_ON_FORM.to_string())
+}
+
+/// Whether one resource's `DependsOn` is stated in one of the two spellings the attribute
+/// takes.
+fn well_formed_depends_on(stated: Option<&Value>) -> bool {
+    match stated {
+        None | Some(Value::Null) | Some(Value::String(_)) => true,
+        Some(Value::Array(names)) => names.iter().all(Value::is_string),
+        Some(_) => false,
+    }
+}
+
+/// How a `DependsOn` stated as neither spelling is refused. FIXED text, as the service words
+/// it: nothing of the template reaches it.
+const DEPENDS_ON_FORM: &str =
+    "Template format error: DependsOn must be a string or list of strings.";
+
+/// `Some(message)` for a declaration whose `Condition` member is stated as something the
+/// template format does not admit there: a condition is named by its logical NAME — a resource
+/// and an output each state "Condition: the logical ID of the condition", and a condition
+/// combining others names each of them the same way — so a member stated as anything else names
+/// no condition at all, an intrinsic function among them.
+///
+/// A member stated EMPTY states no condition rather than a malformed one, as an empty section
+/// does ([`template::section_map`]).
+fn condition_member_refusal(document: &Value, template: &Template) -> Option<String> {
+    let malformed_in = |section: &str| {
+        document
+            .get(section)
+            .and_then(Value::as_object)
+            .is_some_and(|entries| {
+                entries
+                    .values()
+                    .any(|entry| !well_named_condition(entry.get(CONDITION)))
+            })
+    };
+    let malformed_reference = template.conditions.as_object().is_some_and(|conditions| {
+        conditions
+            .values()
+            .any(|condition| names_a_condition_badly(condition, 0))
+    });
+    (malformed_in(RESOURCES) || malformed_in(OUTPUTS) || malformed_reference)
+        .then(|| CONDITION_NOT_A_STRING.to_string())
+}
+
+/// Whether a `Condition` member names a condition the way one is named: by its logical name.
+fn well_named_condition(stated: Option<&Value>) -> bool {
+    matches!(stated, None | Some(Value::Null) | Some(Value::String(_)))
+}
+
+/// Whether one condition's expression names another condition with something other than its
+/// name, however deeply the expression nests the reference.
+fn names_a_condition_badly(node: &Value, depth: usize) -> bool {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return false;
+    }
+    match node {
+        Value::Array(items) => items
+            .iter()
+            .any(|item| names_a_condition_badly(item, depth + 1)),
+        Value::Object(members) => members.iter().any(|(key, member)| {
+            (key == CONDITION && !well_named_condition(Some(member)))
+                || names_a_condition_badly(member, depth + 1)
+        }),
+        _ => false,
+    }
+}
+
+/// The member a declaration names the condition it is governed by with, and the one a condition
+/// names another condition with.
+const CONDITION: &str = "Condition";
+
+/// How a `Condition` member stated as anything but a name is refused. FIXED text, as the
+/// service words it: nothing of the template reaches it.
+const CONDITION_NOT_A_STRING: &str =
+    "Template format error: Every Condition member must be a string.";
+
 /// The logical ids one resource declaration's `DependsOn` names, in the order it names them.
 fn depends_on_names(declaration: &Value) -> Vec<String> {
     match declaration.get(DEPENDS_ON) {
@@ -834,13 +1214,13 @@ fn unresolved_in(
                     (template::FN_IF, Value::Array(branches)) => {
                         if let Some(name) = branches.first().and_then(Value::as_str) {
                             if !declared.conditions.contains(name) {
-                                return Some(condition_not_defined(name));
+                                return Some(undeclared_condition_in(name, section));
                             }
                         }
                     }
-                    ("Condition", Value::String(name)) => {
+                    (CONDITION, Value::String(name)) => {
                         if !declared.conditions.contains(name.as_str()) {
-                            return Some(condition_not_defined(name));
+                            return Some(undeclared_condition_in(name, section));
                         }
                     }
                     // "Fn::Sub substitutes variables in an input string": a `${Name}` the
@@ -1103,9 +1483,142 @@ fn get_att_undefined_resource(name: &str) -> String {
     format!("Template error: instance of Fn::GetAtt references undefined resource {name}")
 }
 
+/// How a reference to a condition the template does not declare is refused, in the section the
+/// reference stands in.
+///
+/// The `Conditions` block is RESOLVED: the conditions a condition combines are looked up the
+/// way every other dependency of that block is, so a name it does not find is reported as the
+/// block's unresolved dependency, naming the kind of name it was looked up as — exactly as a
+/// `Ref` the block cannot resolve is ([`unresolved_dependency_in`]). A condition named by a
+/// DECLARATION of another section — a resource's or an output's `Condition`, an `Fn::If` in a
+/// value — is a declaration the service cannot read, and it says so
+/// ([`condition_not_defined`]).
+fn undeclared_condition_in(name: &str, section: &str) -> String {
+    if section == CONDITIONS {
+        format!(
+            "Template format error: Unresolved condition dependencies [{name}] in the \
+             {section} block of the template"
+        )
+    } else {
+        condition_not_defined(name)
+    }
+}
+
 /// How a reference to a condition the template does not declare is refused.
 fn condition_not_defined(name: &str) -> String {
     format!("Template format error: Condition {name} is not defined.")
+}
+
+// ---------------------------------------------------------------------------
+// The `Conditions` block: what a condition may be computed from
+// ---------------------------------------------------------------------------
+
+/// `Some(message)` for a `Conditions` block whose conditions read a RESOURCE of the same
+/// template, naming every logical id they read.
+///
+/// A condition decides WHETHER a resource is created, so it is evaluated before any resource
+/// of the template exists: "you can only reference other conditions and values from the
+/// Parameters and Mappings sections". A reference naming a DECLARED resource is therefore one
+/// the block cannot resolve, however it is spelled — a `Ref`, the resource an `Fn::GetAtt`
+/// reads an attribute off, or an `Fn::Sub` variable standing for either — and it is the
+/// reference rather than the resource that is wrong, so a name the template declares no
+/// resource under stays the unresolved dependency [`unresolved_refusal`] reports.
+fn conditions_resource_refusal(template: &Template) -> Option<String> {
+    let resources: BTreeSet<&str> = template
+        .resources
+        .iter()
+        .map(|resource| resource.logical_id.as_str())
+        .collect();
+    let mut read: Vec<String> = Vec::new();
+    resources_read_in(&template.conditions, &resources, 0, &mut read);
+    (!read.is_empty()).then(|| conditions_read_resources(&read))
+}
+
+/// [`conditions_resource_refusal`] over one node: every declared resource the node reads, in
+/// the order the document reads them and each reported once.
+fn resources_read_in(
+    node: &Value,
+    resources: &BTreeSet<&str>,
+    depth: usize,
+    read: &mut Vec<String>,
+) {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return;
+    }
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                resources_read_in(item, resources, depth + 1, read);
+            }
+        }
+        Value::Object(members) => {
+            for (key, member) in members {
+                match (key.as_str(), member) {
+                    // "Ref returns the value of the specified parameter or resource": a name
+                    // the template declares a RESOURCE under is read as that resource.
+                    ("Ref", Value::String(name)) => note_resource(name, resources, read),
+                    // "Fn::GetAtt returns the value of an attribute from a resource in the
+                    // template": its first argument names nothing but a resource.
+                    (template::FN_GET_ATT, argument) => {
+                        if let Some(name) = get_att_resource(argument) {
+                            note_resource(name, resources, read);
+                        }
+                    }
+                    // An `Fn::Sub` variable stands for what a `Ref` or an `Fn::GetAtt` stands
+                    // for, unless the substitution's own map supplies it.
+                    ("Fn::Sub", argument) => {
+                        for name in substituted_resources(argument, resources) {
+                            note_resource(&name, resources, read);
+                        }
+                    }
+                    _ => {}
+                }
+                resources_read_in(member, resources, depth + 1, read);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The declared resources one `Fn::Sub` reads, honouring the substitution's own variable map
+/// exactly as [`substitution_refusal`] does.
+fn substituted_resources(argument: &Value, resources: &BTreeSet<&str>) -> Vec<String> {
+    let Some((source, variables)) = (match argument {
+        Value::String(source) => Some((source.as_str(), None)),
+        Value::Array(parts) => parts
+            .first()
+            .and_then(Value::as_str)
+            .map(|source| (source, parts.get(1).and_then(Value::as_object))),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    template::substitution_names(source)
+        .into_iter()
+        .filter(|(name, path)| {
+            !supplied(variables, name, path.as_deref()) && resources.contains(name.as_str())
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Record one name as a resource the block read, where it names a declared resource and is not
+/// already recorded.
+fn note_resource(name: &str, resources: &BTreeSet<&str>, read: &mut Vec<String>) {
+    if resources.contains(name) && !read.iter().any(|noted| noted == name) {
+        read.push(name.to_owned());
+    }
+}
+
+/// How a `Conditions` block reading resources is refused: the logical ids it read, bracketed,
+/// and then the clause saying the block cannot read them. FIXED text around the ids, which are
+/// the offending logical ids of the template the request carried.
+fn conditions_read_resources(read: &[String]) -> String {
+    format!(
+        "Template format error: Unresolved dependencies [{}]. Cannot reference resources in \
+         the Conditions block of the template",
+        read.join(", ")
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1148,6 +1661,83 @@ fn export_name_refusal(body: &str, template: &Template) -> Option<String> {
     .map(|output| malformed_export_name(&output.key))
 }
 
+/// `Some(message)` for an output declaring no `Value` at all.
+///
+/// "Value (required): The value of the property returned by the `DescribeStacks` operation" —
+/// an output IS the value it publishes, so a declaration stating none declares no output, which
+/// the template format refuses in words of its own: FIXED text naming the member rather than the
+/// declaration, exactly as the service words it. A member stated EMPTY states no value object
+/// either.
+fn output_value_required_refusal(document: &Value) -> Option<String> {
+    let outputs = document.get(OUTPUTS)?.as_object()?;
+    outputs
+        .values()
+        .any(|declaration| matches!(declaration.get(VALUE), None | Some(Value::Null)))
+        .then(|| OUTPUT_VALUE_REQUIRED.to_string())
+}
+
+/// The member of an output declaration that states the value it publishes.
+const VALUE: &str = "Value";
+
+/// How an output declaring none is refused. FIXED text, as the service words it: nothing of the
+/// template reaches it, and it ends no sentence.
+const OUTPUT_VALUE_REQUIRED: &str =
+    "Template format error: Every Outputs member must contain a Value object";
+
+/// `Some(message)` for an output whose `Export` states no `Name`, naming that output.
+///
+/// "Export: the name of the resource output to be exported for a cross-stack reference" — the
+/// name IS the handle other stacks import the value by, so an export stating none publishes
+/// nothing under any name, and the declaration is refused rather than accepted and then
+/// exported namelessly.
+///
+/// The output reported is the FIRST one the body declares ([`super::declaration_order`]), which
+/// is where its author reads it; the declarations are read from the document rather than from
+/// the parsed outputs, because an export stating no name is exactly what the parsed output
+/// cannot tell from one declaring no export at all.
+fn export_name_required_refusal(deployed: &str, document: &Value) -> Option<String> {
+    let outputs = document.get(OUTPUTS)?.as_object()?;
+    let declared =
+        super::declaration_order::section_keys(deployed, super::declaration_order::OUTPUTS);
+    let position: BTreeMap<&str, usize> = declared
+        .iter()
+        .enumerate()
+        .map(|(at, key)| (key.as_str(), at))
+        .collect();
+    let mut keys: Vec<&String> = outputs.keys().collect();
+    // Stable, so an output whose declaration order is not known keeps its place after the ones
+    // whose is.
+    keys.sort_by_key(|key| position.get(key.as_str()).copied().unwrap_or(usize::MAX));
+    keys.into_iter()
+        .find(|key| outputs.get(*key).is_some_and(states_a_nameless_export))
+        .map(|key| export_name_required(key.as_str()))
+}
+
+/// Whether one output declaration states an `Export` naming nothing: an export stated as
+/// something other than a mapping, or as one carrying no `Name` member at all.
+fn states_a_nameless_export(declaration: &Value) -> bool {
+    let Some(export) = declaration.get(EXPORT) else {
+        return false;
+    };
+    matches!(export.get(NAME), None | Some(Value::Null))
+}
+
+/// The output member that publishes its value for other stacks to import.
+const EXPORT: &str = "Export";
+
+/// The member of it that states the name they import it by.
+const NAME: &str = "Name";
+
+/// How an output whose export names nothing is refused: the OUTPUT is named — that is the
+/// declaration whose author has to change it — followed by the clause stating what every export
+/// has to carry, as the service words it.
+fn export_name_required(key: &str) -> String {
+    format!(
+        "Template format error: Output {key} is malformed. The Name field of every Export \
+         member is required."
+    )
+}
+
 /// How an output whose `Export.Name` depends on one of them is refused: the OUTPUT is named —
 /// that is the declaration whose author has to change it — followed by the clause stating what
 /// such a name may not read, as the service words it.
@@ -1157,6 +1747,102 @@ fn malformed_export_name(key: &str) -> String {
          depend on any resources, imported values, or Fn::GetAZs."
     )
 }
+
+/// `Some(message)` for an output whose `Value` is stated as something no string can be read
+/// from.
+///
+/// "Value (required): The value of the property returned by the `DescribeStacks` operation" —
+/// an output's value is TEXT, which is what the operation that reports it returns, so a value
+/// stated as a list or as a mapping that is no intrinsic function states no value of that
+/// output. A scalar states the text it spells, and a function stands for the text it returns.
+///
+/// FIXED text naming the member rather than the output, exactly as the service words it: the
+/// rule is about the `Value` field every output declares.
+fn output_value_refusal(template: &Template) -> Option<String> {
+    template
+        .outputs
+        .iter()
+        .any(|output| !well_stated_output_value(&output.value))
+        .then(|| OUTPUT_VALUE_NOT_A_STRING.to_string())
+}
+
+/// Whether one output's `Value` is stated as something a string can be read from: a scalar, or
+/// an intrinsic function which returns one — "the Value field of every Outputs member must
+/// evaluate to a String", so a function whose value is a LIST
+/// ([`LIST_VALUED_FUNCTIONS`]) states no value of an output, while one that JOINS such a list
+/// into text does. A member stated EMPTY states no value rather than a malformed one, as an
+/// empty section does ([`template::section_map`]).
+fn well_stated_output_value(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => true,
+        Value::Object(members) => {
+            string_typed(value)
+                && !members
+                    .keys()
+                    .next()
+                    .is_some_and(|name| LIST_VALUED_FUNCTIONS.contains(&name.as_str()))
+        }
+        Value::Array(_) => false,
+    }
+}
+
+/// The intrinsic functions whose value is a LIST rather than text: "Fn::GetAZs returns an array
+/// of Availability Zones", "Fn::Cidr returns an array of CIDR address blocks" and "Fn::Split
+/// splits a string into a list of string values".
+const LIST_VALUED_FUNCTIONS: [&str; 3] = [template::FN_GET_AZS, FN_CIDR, FN_SPLIT];
+
+/// How an output whose `Value` is stated as something else is refused. FIXED text, as the
+/// service words it: nothing of the template reaches it.
+const OUTPUT_VALUE_NOT_A_STRING: &str =
+    "Template format error: The Value field of every Outputs member must evaluate to a String.";
+
+/// `Some(message)` for an `Fn::ImportValue` whose own argument is computed from something it may
+/// not depend on, wherever in the deployed document the function stands.
+///
+/// The argument of an `Fn::ImportValue` is the export NAME it imports by, and CloudFormation
+/// resolves it before anything of this stack exists: "you can't use the short form of
+/// Fn::ImportValue... the value must not depend on any resources, imported values, or
+/// Fn::GetAZs". So a name computed from a resource of the same template, from another import or
+/// from the Region's Availability Zones is refused — the same dependency class an output's
+/// `Export.Name` may not read ([`reads_the_deployment`], the one place that class lives), in
+/// words of this function's own.
+fn import_value_refusal(template: &Template) -> Option<String> {
+    let resources: BTreeSet<&str> = template
+        .resources
+        .iter()
+        .map(|resource| resource.logical_id.as_str())
+        .collect();
+    sections(template).find_map(|(_, node)| import_argument_in(&node, &resources, 0))
+}
+
+/// [`import_value_refusal`] over one node.
+fn import_argument_in(
+    node: &Value,
+    resources: &BTreeSet<&str>,
+    depth: usize,
+) -> Option<String> {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return None;
+    }
+    match node {
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| import_argument_in(item, resources, depth + 1)),
+        Value::Object(members) => members.iter().find_map(|(key, member)| {
+            if key == template::FN_IMPORT_VALUE && reads_the_deployment(member, resources, 0) {
+                return Some(IMPORTED_NAME_DEPENDENCY.to_string());
+            }
+            import_argument_in(member, resources, depth + 1)
+        }),
+        _ => None,
+    }
+}
+
+/// How an `Fn::ImportValue` whose argument reads one of them is refused. FIXED text, as the
+/// service words it: the function is named and nothing of the template reaches it.
+const IMPORTED_NAME_DEPENDENCY: &str =
+    "Template error: the attribute in Fn::ImportValue must not depend on any resources, \
+     imported values, or Fn::GetAZs";
 
 /// Whether an expression reads something an export name may not depend on: a resource the
 /// template declares, a value another stack exports, or the Availability Zones of a Region.

@@ -14,8 +14,11 @@
 //! gateway offered to another global network the modelled input-validation refusal
 //! (`crate::state::transit_gateway_already_registered`). The transit gateway
 //! itself belongs to Amazon VPC, of which this service holds no inventory, so what is
-//! stored is the reference the request carried, once its form is established
-//! (`crate::state::ec2_resource_region`) and it is established to belong to the account
+//! stored is the reference the request carried, once it resolves to a transit gateway
+//! (`crate::state::ec2_resource_region`) — a value that resolves to none is the resource
+//! the action was to be taken on, so it is refused by AUTHORIZATION
+//! (`crate::state::transit_gateway_access_denied`) rather than as an ill-formed field — and
+//! it is established to belong to the account
 //! that owns the global network — "it must be owned by the same Amazon Web Services account
 //! that owns the global network" (`smithy_query query="doc" shape="RegisterTransitGateway"`),
 //! which is the account the global network's own ARN carries
@@ -157,19 +160,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // `TransitGatewayArn` carries only a length and the permissive pattern `^[\s\S]*$`
-        // (`smithy_query shape=TransitGatewayArn`), so establishing that the string names a
-        // transit gateway at all is the handler's — judged before the store is locked,
-        // since nothing stored bears on it, exactly as the other operations of this service
-        // that take a transit gateway ARN judge it.
+        // (`smithy_query shape=TransitGatewayArn`), so resolving the string to a transit
+        // gateway at all is the handler's — judged before the store is locked, since nothing
+        // stored bears on it.
+        //
+        // What the member names is the RESOURCE this action is taken on, so a string that
+        // resolves to no transit gateway is a resource the caller holds nothing over rather
+        // than an ill-formed field: the answer is the modelled authorization refusal
+        // (`crate::state::transit_gateway_access_denied`, HTTP 403) naming the caller, this
+        // action and the reference exactly as sent, and nothing is stored for it.
         if crate::state::ec2_resource_region(
             &input.transit_gateway_arn,
             crate::state::TRANSIT_GATEWAY_TYPE,
         )
         .is_none()
         {
-            return Err(RegisterTransitGatewayErrorModeled::ValidationException(
-                crate::state::malformed_transit_gateway_arn(
-                    crate::state::FIELD_TRANSIT_GATEWAY_ARN,
+            return Err(RegisterTransitGatewayErrorModeled::AccessDeniedException(
+                crate::state::transit_gateway_access_denied(
+                    Self::NAME,
+                    &input.transit_gateway_arn,
                 ),
             )
             .into());

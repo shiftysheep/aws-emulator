@@ -184,11 +184,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::ResolveFailure::NotFound(message) => {
+            crate::state::ResolveFailure::NotFound(_) => {
+                // This read is asked for the recursive-loop setting OF a function, and has none
+                // to report when the identifier reaches no function — so it answers the one
+                // canonical sentence rather than the resolution's own
+                // `Function not found: <arn>`, exactly as the WRITE of the same setting does
+                // (`crate::state::absent_function_resource_message`).
                 GetFunctionRecursionConfigErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
-                        message: Some(message),
+                        message: Some(crate::state::absent_function_resource_message(
+                            &input.function_name,
+                            &region,
+                        )),
                     },
                 )
             }

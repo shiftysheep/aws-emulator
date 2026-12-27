@@ -66,6 +66,11 @@ const JOB_IDENTIFIER_INVALID: &str = "The provided job identifier is invalid.";
 /// every handler when that ARN names another Region (`arn_inputs.rs`).
 const ARN_INVALID_FOR_SERVICE_REGION: &str = "The provided ARN is invalid for the service region";
 
+/// What this service answers for a resource ARN it attributes to another account, pinned
+/// here for the reason [`ARN_INVALID`] is (`crate::cross_account_resource_arns` drives that
+/// rule).
+const CROSS_ACCOUNT_RESOURCE_ARN: &str = "The provided resource ARN is from a different account.";
+
 /// The job families this suite drives, each by the two operations its identifier reaches.
 #[derive(Clone, Copy, Debug)]
 enum Family {
@@ -208,12 +213,21 @@ struct Expect {
 }
 
 /// One row: a family, an identifier no job of the addressed Region answers to, and the
-/// answer the rule demands.
+/// answer the rule demands — with the READ's own answer where the two operations of a family
+/// are recorded answering differently ([`Case::read_expect`]).
 struct Case {
     case: String,
     family: Family,
     identifier: String,
     expect: Expect,
+    /// What the READ answers, when that is not what the stop answers.
+    ///
+    /// One family's read is recorded attributing the ARN spelling before it resolves it —
+    /// a job ARN is a name this service minted for the account that submitted the job, so
+    /// one carrying an id this account's endpoint never issued names somebody else's job
+    /// (`crate::cross_account_resource_arns`) — while the stop of the same identifier keeps
+    /// the family's own not-found.
+    read_expect: Option<Expect>,
 }
 
 /// Every identifier this suite refuses, one row per form the rule distinguishes.
@@ -235,11 +249,13 @@ fn cases(stored_prompt_optimization_arn: &str) -> Vec<Case> {
                 family,
                 identifier: identifier.to_string(),
                 expect: family.unresolvable_bare_answer(identifier),
+                read_expect: None,
             });
         }
 
         // A well-formed ARN of this Region that nothing minted: a resource that is not
-        // there.
+        // there to the stop, and to the read of the one family whose read is recorded
+        // attributing an ARN it never issued, a resource of another account.
         cases.push(Case {
             case: format!("{family:?}: a well-formed ARN nothing minted"),
             family,
@@ -249,6 +265,11 @@ fn cases(stored_prompt_optimization_arn: &str) -> Vec<Case> {
                 code: "ResourceNotFoundException",
                 message: String::new(),
             },
+            read_expect: matches!(family, Family::PromptOptimization).then(|| Expect {
+                status: 403,
+                code: "AccessDeniedException",
+                message: CROSS_ACCOUNT_RESOURCE_ARN.to_string(),
+            }),
         });
 
         // An ARN naming ANOTHER Region: no job this endpoint serves, refused before the
@@ -262,6 +283,7 @@ fn cases(stored_prompt_optimization_arn: &str) -> Vec<Case> {
                 code: "ValidationException",
                 message: family.foreign_region_sentence().to_string(),
             },
+            read_expect: None,
         });
     }
 
@@ -278,6 +300,7 @@ fn cases(stored_prompt_optimization_arn: &str) -> Vec<Case> {
                 .foreign_region_sentence()
                 .to_string(),
         },
+        read_expect: None,
     });
     cases
 }
@@ -414,24 +437,30 @@ async fn an_identifier_naming_no_job_is_refused_as_the_spelling_it_is() {
             ("stop", case.family.stop_path(&case.identifier)),
         ] {
             let method = if operation == "read" { "GET" } else { "POST" };
+            // The read's own answer where the corpus records the two operations of a family
+            // answering differently, and the family's answer otherwise.
+            let expect = match (operation, case.read_expect.as_ref()) {
+                ("read", Some(read_expect)) => read_expect,
+                _ => &case.expect,
+            };
             let reply = emu.call(method, &path, None).await;
             assert_eq!(
                 (reply.status, reply.error.as_deref()),
-                (case.expect.status, Some(case.expect.code)),
+                (expect.status, Some(expect.code)),
                 "case {:?} ({operation}): expected {} {}, got {} {:?}",
                 case.case,
-                case.expect.status,
-                case.expect.code,
+                expect.status,
+                expect.code,
                 reply.status,
                 reply.body
             );
-            if !case.expect.message.is_empty() {
+            if !expect.message.is_empty() {
                 assert_eq!(
                     message(&reply),
-                    case.expect.message,
+                    expect.message,
                     "case {:?} ({operation}): expected the fixed sentence {:?}, got {:?}",
                     case.case,
-                    case.expect.message,
+                    expect.message,
                     message(&reply)
                 );
             }

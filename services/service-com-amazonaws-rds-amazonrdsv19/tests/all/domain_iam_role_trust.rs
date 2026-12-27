@@ -21,6 +21,10 @@
 //!   that "must be created prior to this operation", so an id the account holds no directory
 //!   for is refused with the modelled `DomainNotFoundFault` (HTTP 404) naming it, and `none` —
 //!   the value that takes the database OUT of its domain — names no directory to resolve.
+//! * The two halves are taken in ORDER, and the role half is taken for every request naming a
+//!   directory to join: a `Domain` that names one with NO `DomainIAMRoleName` beside it is an
+//!   incomplete join, refused with that same role sentence before the directory id is resolved
+//!   at all, so "no role supplied" and "no such directory" stay two distinguishable answers.
 //!
 //! Either refusal leaves the resource exactly as it was: no cluster is created and no domain
 //! membership moves.
@@ -733,5 +737,261 @@ async fn a_db_instance_move_is_held_to_the_same_two_rules() {
         held,
         "case {:?}: the accepted move must report the domain it joined, got {joined}",
         served.case
+    );
+}
+
+/// What the call a pairing row makes must answer.
+#[derive(Debug, Clone)]
+enum Answer {
+    /// The join is incomplete: no role accompanies the directory it names, so the role half
+    /// refuses it before the directory is resolved at all.
+    RoleRefusal,
+    /// The role half passed, so the call reached the directory lookup and the directory the
+    /// account holds none for refuses it with this sentence.
+    DomainRefusal(String),
+    /// Nothing refuses the call.
+    Served,
+}
+
+/// One row of the pairing table: the `Domain` a request carries, the `DomainIAMRoleName` beside
+/// it (`None` for a request that sends the member at all), and what the call must answer.
+struct PairingRow {
+    case: &'static str,
+    domain: String,
+    role: Option<&'static str>,
+    answer: Answer,
+}
+
+/// Assert what a pairing row's answer says, and hand back nothing: the refusals share their
+/// sentences with the tables above, which is the point — a join refused for its role half reads
+/// exactly like one naming an unusable role.
+fn assert_pairing(case: &str, answered: (u16, String), expected: &Answer) {
+    match expected {
+        Answer::RoleRefusal => {
+            let body = expect_error(case, answered, REFUSED_STATUS, INVALID_PARAMETER_COMBINATION);
+            assert_eq!(
+                text(&body, "Message"),
+                ROLE_REFUSAL,
+                "case {case:?}: expected the sentence an unusable domain role carries, got {body}"
+            );
+        }
+        Answer::DomainRefusal(message) => {
+            let body = expect_error(case, answered, NOT_FOUND_STATUS, DOMAIN_NOT_FOUND);
+            assert_eq!(
+                text(&body, "Message"),
+                *message,
+                "case {case:?}: expected the sentence naming the directory the account holds \
+                 none for, got {body}"
+            );
+        }
+        Answer::Served => {
+            expect_ok(case, answered);
+        }
+    }
+}
+
+/// RULE: a domain join names BOTH halves — the directory and the role Amazon RDS makes its
+/// Directory Service calls under — so a request whose `Domain` names a directory to join and
+/// carries no `DomainIAMRoleName` is refused as the role not being valid (HTTP 400
+/// `InvalidParameterCombination`) BEFORE the directory id is resolved, and only a request whose
+/// role half has passed reaches the directory lookup and its `DomainNotFoundFault`. A `Domain`
+/// that names no directory — the removal value, an empty one — asks for no join, so it needs no
+/// role.
+#[tokio::test]
+async fn a_domain_with_no_role_is_refused_before_the_directory_is_resolved() {
+    let router = emulator_with_directory_service();
+    let table = rows();
+    provision_roles(&router, &table).await;
+    let trusted = "emu-domain-trusted";
+    let held = create_directory(&router, "emu-domain-pairing.example.com").await;
+    let cluster = "emu-domain-pairing";
+    available_cluster(&router, "the cluster under test", cluster).await;
+
+    // Two ids of the published form the account holds no directory for: the id a request
+    // missing its role half names is not what decides that refusal.
+    let absent = "d-5555555555";
+    let other_absent = "d-abcdef0123";
+
+    let pairing_rows = vec![
+        PairingRow {
+            // The recorded instance: a directory id the account never held, sent with no role.
+            case: "an id the account holds no directory for, with no role at all",
+            domain: absent.to_string(),
+            role: None,
+            answer: Answer::RoleRefusal,
+        },
+        PairingRow {
+            case: "a directory the account DOES hold, with no role at all",
+            domain: held.clone(),
+            role: None,
+            answer: Answer::RoleRefusal,
+        },
+        PairingRow {
+            case: "a second absent id, with no role at all",
+            domain: other_absent.to_string(),
+            role: None,
+            answer: Answer::RoleRefusal,
+        },
+        PairingRow {
+            // An empty member names no role, exactly as an absent one does.
+            case: "a directory the account holds, with an empty role name",
+            domain: held.clone(),
+            role: Some(""),
+            answer: Answer::RoleRefusal,
+        },
+        PairingRow {
+            // Removing the cluster from its domain asks for no join, so it asks for no role.
+            case: "the value that removes the cluster from its domain, with no role",
+            domain: DOMAIN_REMOVAL.to_string(),
+            role: None,
+            answer: Answer::Served,
+        },
+        PairingRow {
+            // The role half passes, so the SECOND gate answers — the order under test.
+            case: "an absent id under a trusted role",
+            domain: absent.to_string(),
+            role: Some(trusted),
+            answer: Answer::DomainRefusal(expected_domain_refusal(absent)),
+        },
+        PairingRow {
+            case: "a second absent id under a trusted role",
+            domain: other_absent.to_string(),
+            role: Some(trusted),
+            answer: Answer::DomainRefusal(expected_domain_refusal(other_absent)),
+        },
+        PairingRow {
+            // Both halves named and both resolvable: the join is served.
+            case: "a directory the account holds under a trusted role",
+            domain: held.clone(),
+            role: Some(trusted),
+            answer: Answer::Served,
+        },
+    ];
+
+    for row in &pairing_rows {
+        let mut params: Vec<(&str, &str)> = vec![
+            ("DBClusterIdentifier", cluster),
+            ("Domain", row.domain.as_str()),
+            ("ApplyImmediately", "true"),
+        ];
+        if let Some(role) = row.role {
+            params.push(("DomainIAMRoleName", role));
+        }
+        assert_pairing(row.case, call(&router, "ModifyDBCluster", &params).await, &row.answer);
+        // Only the last row joins anything; every row before it must leave the cluster
+        // unjoined, whichever half refused it.
+        let membership = cluster_membership(&router, row.case, cluster).await;
+        let expected = match &row.answer {
+            Answer::Served if row.domain == held => Some((held.clone(), trusted.to_string())),
+            _ => None,
+        };
+        assert_eq!(
+            membership, expected,
+            "case {:?}: expected the membership {expected:?}, got {membership:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE, on the other surfaces that take the pair: the same gate is taken wherever a request
+/// asks for a domain join, so a create or a DB instance modification naming a `Domain` with no
+/// `DomainIAMRoleName` is refused the same way and records nothing.
+#[tokio::test]
+async fn the_role_half_is_required_on_every_surface_that_joins_a_domain() {
+    let router = emulator_with_directory_service();
+    let held = create_directory(&router, "emu-domain-surfaces.example.com").await;
+    let absent = "d-7777777777";
+
+    // The cluster create: a domain with no role creates no cluster.
+    let cluster = "emu-domain-create-no-role";
+    assert_pairing(
+        "CreateDBCluster naming a domain with no role",
+        call(
+            &router,
+            "CreateDBCluster",
+            &[
+                ("DBClusterIdentifier", cluster),
+                ("Engine", "aurora-postgresql"),
+                ("Domain", held.as_str()),
+            ],
+        )
+        .await,
+        &Answer::RoleRefusal,
+    );
+    let (status, described) = call(
+        &router,
+        "DescribeDBClusters",
+        &[("DBClusterIdentifier", cluster)],
+    )
+    .await;
+    assert_eq!(
+        status, NOT_FOUND_STATUS,
+        "a create refused for its role half must leave no cluster behind, got {status} \
+         {described}"
+    );
+
+    // The instance create, with an id the account holds no directory for: the role half is
+    // taken first, so the refusal is the role's and not the directory's.
+    let instance = "emu-domain-create-instance-no-role";
+    assert_pairing(
+        "CreateDBInstance naming a domain with no role",
+        call(
+            &router,
+            "CreateDBInstance",
+            &[
+                ("DBInstanceIdentifier", instance),
+                ("Engine", "postgres"),
+                ("DBInstanceClass", "db.t3.micro"),
+                ("AllocatedStorage", "20"),
+                ("MasterUsername", "emuadmin"),
+                ("MasterUserPassword", "emu-password-1"),
+                ("Domain", absent),
+            ],
+        )
+        .await,
+        &Answer::RoleRefusal,
+    );
+    let (status, described) = call(
+        &router,
+        "DescribeDBInstances",
+        &[("DBInstanceIdentifier", instance)],
+    )
+    .await;
+    assert_eq!(
+        status, NOT_FOUND_STATUS,
+        "a create refused for its role half must leave no instance behind, got {status} \
+         {described}"
+    );
+
+    // And the DB instance modification: refused for the role half, leaving the instance
+    // unjoined.
+    let moved = "emu-domain-pairing-instance";
+    available_instance(&router, "the instance under test", moved).await;
+    assert_pairing(
+        "ModifyDBInstance naming a domain with no role",
+        call(
+            &router,
+            "ModifyDBInstance",
+            &[
+                ("DBInstanceIdentifier", moved),
+                ("Domain", held.as_str()),
+                ("ApplyImmediately", "true"),
+            ],
+        )
+        .await,
+        &Answer::RoleRefusal,
+    );
+    let described = expect_ok(
+        "the instance after the refused move",
+        call(
+            &router,
+            "DescribeDBInstances",
+            &[("DBInstanceIdentifier", moved)],
+        )
+        .await,
+    );
+    assert!(
+        subtrees(&described, "DomainMembership").is_empty(),
+        "a move refused for its role half must leave the instance unjoined, got {described}"
     );
 }

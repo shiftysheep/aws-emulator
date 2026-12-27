@@ -386,8 +386,14 @@ async fn one_checkpoint_opens_every_callback_its_updates_name() {
         .collect();
     assert_eq!(
         opened,
-        vec!["cb-a".to_string(), "cb-b".to_string()],
-        "case \"three updates\": expected both callbacks reported, got {opened:?}"
+        vec![
+            "cb-a".to_string(),
+            "cb-b".to_string(),
+            // …and the STEP the same checkpoint updated, because the answer reports every
+            // operation this checkpoint left in a new state and not only its callbacks.
+            "step-a".to_string()
+        ],
+        "case \"three updates\": expected both callbacks and the step reported, got {opened:?}"
     );
     let minted: Vec<String> = reported_operations(&answered)
         .iter()

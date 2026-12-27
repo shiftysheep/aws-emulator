@@ -11,11 +11,11 @@
 //! > it, and so is a relayed `MessagePayload` past its modelled MAXIMUM. Every other
 //! > modelled requirement IS applied, by the layer AHEAD of the service: a body member
 //! > outside its `@length` bounds, or outside an enumerated type's value set, is refused
-//! > HTTP 400 under THAT LAYER's own error code, `BadRequestException`, which this model
-//! > declares no shape for, with the whole body being the fixed
+//! > HTTP 400 under the shape this model declares for an invalid input value,
+//! > `InvalidArgumentException`, with the whole body being the fixed
 //! > sentence `{"message": "Invalid request body"}`, which names neither the member, nor the
 //! > limit, nor the value sent. What the service's own code cannot USE it refuses itself, in
-//! > its own modelled shape with its own wording: a `ChannelARN` it cannot parse is 400
+//! > that same modelled shape with its own wording: a `ChannelARN` it cannot parse is 400
 //! > `InvalidArgumentException` `"Invalid Channel ARN !"`.
 //!
 //! and, for the route that relays a payload:
@@ -48,11 +48,11 @@ const SEND_ALEXA_OFFER_TO_MASTER: &str = "/v1/send-alexa-offer-to-master";
 /// `CreateSignalingChannel` registers one.
 const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/validated/1700000000";
 
-/// The error code the layer ahead of the service names for a body it refused — that layer's
-/// OWN code, which this model declares no shape for, because the refusal is raised before the
-/// code owning the modelled errors runs — and the one sentence it states, the workspace's
-/// single copy of the wording (`service_common::front_door`).
-const BODY_REJECTION_CODE: &str = service_common::front_door::BAD_REQUEST_EXCEPTION;
+/// The error code this endpoint names for a body the layer ahead of the service refused: the
+/// shape this MODEL declares for an invalid input value — the only kind of name a `restJson1`
+/// client generated from this model can resolve — and the one sentence that layer states, the
+/// workspace's single copy of the wording (`service_common::front_door`).
+const BODY_REJECTION_CODE: &str = "InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = service_common::front_door::INVALID_REQUEST_BODY;
 
 /// Upper bound of the modelled `@length` on `MessagePayload`
@@ -345,7 +345,7 @@ struct LengthCase {
 }
 
 /// RULE: a body member outside its modelled `@length`, or outside an enumerated type's value
-/// set, is refused by the layer ahead of the service — 400 `BadRequestException`
+/// set, is refused by the layer ahead of the service — 400 `InvalidArgumentException`
 /// `{"message": "Invalid request body"}` — while the same member AT its bound is served. The
 /// one exception is the MAXIMUM of the payload this plane RELAYS, which it does not apply.
 ///

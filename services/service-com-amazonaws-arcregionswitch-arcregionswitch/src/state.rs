@@ -172,6 +172,12 @@ pub const APPROVAL_TIMEOUT_REASON: &str =
     "The manual-approval step was neither approved nor declined inside the approval \
      window its execution block configures, so the step failed.";
 
+/// Why a manual-approval step an operator DECLINED reaches [`STEP_FAILED`], recorded on
+/// the `stepFailed` event of the declined step — the step's own negative outcome, as
+/// against the execution-level cancel the decline also records.
+pub const APPROVAL_DECLINED_REASON: &str =
+    "The manual-approval step was declined, so the step failed.";
+
 /// Why a step whose execution block was being performed fails: the block's own timeout
 /// closed with no answer from the work it drove.
 pub const PERFORMANCE_TIMEOUT_REASON: &str =
@@ -2358,7 +2364,11 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// OWN, so it reports [`STEP_FAILED`] while the execution reports [`CANCELED`], and
     /// the plan is released — a paused execution included, which then has nothing left to
     /// resume to. [`STEP_CANCELED`] stays what it says — a step stopped from outside
-    /// itself rather than by an outcome of its own.
+    /// itself rather than by an outcome of its own. The step's own failure is accounted
+    /// for on the timeline the way every other step transition accounts for one: the
+    /// step-level [`EVENT_STEP_FAILED`] naming the step and carrying
+    /// [`APPROVAL_DECLINED_REASON`], before the execution-level
+    /// [`EVENT_EXECUTION_CANCELED`] that says what that failure did to the execution.
     ///
     /// A `comment` the request carries is what the execution reports from then on, either
     /// decision alike, and is recorded on the event the decision appends — the same as for
@@ -2424,8 +2434,10 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             // The decline is the step's OWN negative outcome: the step failed, and the
             // execution it was holding is canceled. Two distinct modelled `StepStatus`
             // values, so a caller reading `stepStates` can tell the step that ended the
-            // execution by an operator's decline from one an external cancel stopped.
-            let name = self.mark_step(key, index, STEP_FAILED, at, true);
+            // execution by an operator's decline from one an external cancel stopped. The
+            // step's own failure event is owed before the execution-level one, so a
+            // timeline filtered by the step's name says what became of that step.
+            let name = self.fail_step(key, index, APPROVAL_DECLINED_REASON, at);
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.execution_state = CANCELED.to_string();
                 execution.updated_at = at;
@@ -2841,9 +2853,10 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// Every step that reaches a negative outcome of its own gets an event of its own on
     /// the timeline, naming the step and carrying `reason`, whichever outcome it was: a
     /// block nothing here performs, a block whose timeout closed with no answer from the
-    /// work it drove, an invocation that failed, or an approval window that closed with
-    /// nobody deciding it. What the failure then does to the EXECUTION (it ends, or it
-    /// stands paused on the step) is a separate event the caller appends after this one,
+    /// work it drove, an invocation that failed, an approval an operator declined, or an
+    /// approval window that closed with nobody deciding it. What the failure then does to the
+    /// EXECUTION (it ends, or it stands paused on the step) is a separate event the caller
+    /// appends after this one,
     /// so a timeline filtered by the step's name tells a caller what became of that step.
     fn fail_step(
         &mut self,

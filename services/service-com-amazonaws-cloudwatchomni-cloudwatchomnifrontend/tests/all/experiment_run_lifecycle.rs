@@ -314,6 +314,13 @@ fn log_group(leaf: &str) -> String {
     format!("{}{leaf}", omni::state::RESULTS_LOG_GROUP_PREFIX)
 }
 
+/// A trace id of the form `ExperimentTraceId` admits — 32 hexadecimal digits — for `case_id`'s
+/// turns, so a case a producer reports as COMPLETED carries the trace every turn of one needs.
+fn trace_id(case_id: &str) -> String {
+    let digits: String = case_id.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("{digits:0<32}").chars().take(32).collect()
+}
+
 /// One case as a producer reports it: `score` and `label` are what the evaluator answered,
 /// `error` the code it failed with.
 fn case(
@@ -331,7 +338,7 @@ fn case(
             .then(|| "TARGET_INVOKE_ERROR".to_string()),
         turns: (execution_status != "NOT_RUN").then(|| {
             vec![CaseTurn {
-                trace_id: None,
+                trace_id: Some(trace_id(case_id)),
                 input: Some(format!("ask {case_id}")),
                 output: Some(format!("answer {case_id}")),
                 truncated: None,
@@ -1106,6 +1113,138 @@ async fn a_call_against_a_run_that_has_ended_states_the_terminal_conflict() {
                 "case {label:?}: completing a completed run answers the state it reached, got \
                  {repeated:?}"
             );
+        }
+    }
+}
+
+/// The case `reported` with one turn per entry of `traced`, in that order, each carrying a
+/// trace id only where the entry is `true`.
+fn turns_traced(reported: ExperimentCaseResult, traced: &[bool]) -> ExperimentCaseResult {
+    let case_id = reported.case_id.clone();
+    ExperimentCaseResult {
+        turns: Some(
+            traced
+                .iter()
+                .enumerate()
+                .map(|(turn, traced)| CaseTurn {
+                    trace_id: traced.then(|| trace_id(&case_id)),
+                    input: Some(format!("ask {case_id} turn {turn}")),
+                    output: Some(format!("answer {case_id} turn {turn}")),
+                    truncated: None,
+                })
+                .collect(),
+        ),
+        ..reported
+    }
+}
+
+/// Every turn of a case reported as COMPLETED carries a trace id, and a case that did not
+/// complete may only END in untraced turns: a batch breaking that is refused with the modelled
+/// `ValidationException` naming the item and the turn, and nothing of it is written.
+///
+/// The rows differ along the execution status of the offending case, how many turns it reports,
+/// WHERE the untraced turns sit in them, and which item of the batch carries them — which is
+/// what the refusal's two variables are read from.
+#[tokio::test]
+async fn a_turn_carries_a_trace_id_unless_it_is_a_trailing_turn_of_an_unfinished_case() {
+    let omni = Omni::new();
+    let experiment_id = omni.experiment(&log_group("turn-traces")).await;
+
+    for (label, run_id, results, expected) in [
+        (
+            "a completed case whose only turn is untraced",
+            "trace-first-case",
+            vec![turns_traced(
+                case("met", "COMPLETED", Some(0.9), None),
+                &[false],
+            )],
+            Some((0_usize, 0_usize)),
+        ),
+        (
+            "a later completed case whose second turn is untraced",
+            "trace-second-case",
+            vec![
+                case("met", "COMPLETED", Some(0.9), None),
+                turns_traced(
+                    case("partly-traced", "COMPLETED", Some(0.8), None),
+                    &[true, false, true],
+                ),
+            ],
+            Some((1, 1)),
+        ),
+        (
+            "a case the target errored on with an untraced turn before a traced one",
+            "trace-middle-turn",
+            vec![turns_traced(
+                case("errored", "TARGET_ERROR", None, Some("TARGET_INVOKE_ERROR")),
+                &[false, true],
+            )],
+            Some((0, 0)),
+        ),
+        (
+            "a case that timed out ending in untraced turns",
+            "trace-trailing-turns",
+            vec![turns_traced(
+                case("slow", "TIMED_OUT", None, Some("TARGET_INVOKE_ERROR")),
+                &[true, false, false],
+            )],
+            None,
+        ),
+        (
+            "a case that was never run, which reports no turn at all",
+            "trace-no-turns",
+            vec![case("skipped", "NOT_RUN", None, None)],
+            None,
+        ),
+    ] {
+        let result = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                Some(run_info(2, false)),
+                results,
+            ))
+            .await;
+        match expected {
+            Some((item, turn)) => {
+                let error = expect_modelled_error(label, result, 400, "ValidationException");
+                let message = put_message(label, &error);
+                let expected = omni::state::trace_id_required_message(item, turn);
+                assert_eq!(
+                    message, expected,
+                    "case {label:?}: expected {expected:?}, got {message:?}"
+                );
+
+                // "nothing is written": the run the refused call would have created does not
+                // exist, so a reader of it is answered the modelled miss.
+                let missing = omni.get(&experiment_id, run_id).await;
+                let miss = expect_modelled_error(label, missing, 404, "ResourceNotFoundException");
+                let reported = get_message(label, &miss);
+                let expected_miss = format!("Experiment run not found: {run_id}");
+                assert_eq!(
+                    reported, expected_miss,
+                    "case {label:?}: expected {expected_miss:?}, got {reported:?}"
+                );
+            }
+            None => {
+                let accepted = result.unwrap_or_else(|error| {
+                    panic!("case {label:?}: expected the report to be accepted, got {error:?}")
+                });
+                assert!(
+                    accepted.run_created,
+                    "case {label:?}: the accepted report creates the run, got {accepted:?}"
+                );
+                let run = omni
+                    .get(&experiment_id, run_id)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("case {label:?}: expected the run to read back, got {error:?}")
+                    });
+                assert_eq!(
+                    run.run_id, run_id,
+                    "case {label:?}: the created run reads back, got {run:?}"
+                );
+            }
         }
     }
 }

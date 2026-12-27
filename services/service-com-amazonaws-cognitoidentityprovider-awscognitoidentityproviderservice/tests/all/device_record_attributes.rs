@@ -379,13 +379,17 @@ const ROWS: &[Row] = &[
         remembered_status: "remembered",
     },
     Row {
-        case: "an unnamed device, a forwarded chain, an agent naming no SDK, the user asked first",
+        case: "an unnamed device, a forwarded chain, an agent stating its language, the user \
+               asked first",
         prompt_the_user: true,
         device_name: None,
         forwarded_for: Some("198.51.100.4, 203.0.113.9"),
         user_agent: Some("Boto3/1.34.0 md/Botocore#1.34.0 lang/python#3.11.4"),
         address: "198.51.100.4",
-        sdk: "aws-sdk-unknown-unknown",
+        // The agent names no `aws-sdk-<platform>/<version>` product, so the platform and
+        // version the device records are the ones its `lang/<language>#<version>`
+        // metadata states.
+        sdk: "aws-sdk-python-3.11.4",
         remembered_status: "not_remembered",
     },
     Row {

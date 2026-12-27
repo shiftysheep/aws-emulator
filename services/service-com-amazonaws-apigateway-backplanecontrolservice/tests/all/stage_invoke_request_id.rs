@@ -208,17 +208,24 @@ async fn deployed_api(gateway: &Gateway, name: &str) -> String {
     let signed = child(gateway, &api, &root, "signed").await;
     mock_method(gateway, &api, &signed, "GET", "AWS_IAM", r#"{"at":"signed"}"#).await;
     // A method whose authorization type no authorizer of this api can serve: a
-    // configuration the stage cannot authorize, which is the server-side fault class. (A
-    // `CUSTOM` method naming no authorizer cannot be put at all — `PutMethod` requires one
-    // the api holds — so the type is one no `Method$authorizationType` value names.)
+    // configuration the stage cannot authorize, which is the server-side fault class. The
+    // type is one no `Method$authorizationType` value names, which `PutMethod` refuses, so
+    // the record is written into the store directly — the only way such a method exists.
     let broken = child(gateway, &api, &root, "broken").await;
     accepted(
         gateway,
         "PUT",
         &format!("/restapis/{api}/resources/{broken}/methods/GET"),
-        json!({ "authorizationType": "SOMETHING_ELSE" }),
+        json!({ "authorizationType": "NONE" }),
     )
     .await;
+    crate::rest_api_lifecycle::store_authorization_type(
+        gateway,
+        &api,
+        &broken,
+        "GET",
+        "SOMETHING_ELSE",
+    );
     // Its integration, without which the api could not be deployed at all: what this row
     // drives is the authorization the stage cannot serve, not a missing backend.
     accepted(

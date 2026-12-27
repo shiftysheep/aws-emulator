@@ -780,10 +780,11 @@ fn log_stream_of(state_machine_name: &str, execution_name: &str) -> String {
 /// `details` is the event's own detail object ([`log_details`]), the same detail
 /// `GetExecutionHistory` reports for that event type, so a consumer can join a log
 /// event to the history event it mirrors member for member. The execution DATA inside
-/// it (the document a step was handed or produced) is delivered only when the
-/// configuration's `includeExecutionData` asks for it: "determines whether execution
-/// data is included in your log" — the rest of the detail, which is the transition
-/// rather than the payload, is delivered either way.
+/// it is delivered only when the configuration's `includeExecutionData` asks for it:
+/// "determines whether execution data is included in your log" — which is the document a
+/// step was handed or produced and the data members of a generated execution report inside
+/// a `cause` ([`super::logged_execution_data::redact`]); the rest of the detail, which is
+/// the transition rather than the payload, is delivered either way.
 fn log_message(
     event: &super::HistoryEvent,
     execution: &super::Execution,
@@ -796,9 +797,7 @@ fn log_message(
     let mut details = log_details(event, execution);
     if let Some(details) = details.as_mut() {
         if !include_execution_data {
-            for member in PAYLOAD_DETAIL_MEMBERS {
-                details.remove(*member);
-            }
+            super::logged_execution_data::redact(details);
         }
     }
     if let Some(details) = details {
@@ -860,23 +859,11 @@ fn delivered_messages(
     messages
 }
 
-/// The members of a vended event's `details` that carry the execution's own PAYLOAD.
-///
-/// "Determines whether execution data is included in your log": the data is the
-/// document a step was handed or produced — the input, the output, and the request a
-/// task's payload template built — together with the `*Details` member that states
-/// whether that document was truncated, which the event carries only for the members
-/// the model gives one and which says nothing once the document itself is not
-/// delivered. Everything else an event reports (the state it happened in, the work it
-/// named, the error and the cause of a failure) is the TRANSITION rather than the
-/// payload, so a configuration that excludes execution data still delivers it.
-const PAYLOAD_DETAIL_MEMBERS: &[&str] = &[
-    "input",
-    "inputDetails",
-    "output",
-    "outputDetails",
-    "parameters",
-];
+// The members of a vended event's `details` that carry the execution's own PAYLOAD, and
+// the data members of a generated execution report inside its `cause`, are taken out
+// together by the module that owns what `includeExecutionData` decides
+// (`super::logged_execution_data::redact`): one delivery is redacted in one place, so a
+// record cannot carry the data under one member name while it is dropped from another.
 
 /// The detail object one history event carries in the log, under the member names the
 /// model gives that event type's own detail structure — or `None` for an event type the

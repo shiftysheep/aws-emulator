@@ -6,24 +6,26 @@
 //! (de)serialization, the handler, the persisted state and serialization — the same path a
 //! client takes. The rule under test:
 //!
-//! * CloudFront binds a domain to a distribution tenant only when the account's control of
-//!   that domain is PROVEN to it: either the same call asks CloudFront to validate the
-//!   domain (a `ManagedCertificateRequest`, whichever host serves the validation token) or
+//! * CloudFront binds a domain to a distribution tenant only when the call brings something
+//!   that can SERVE that name: either the same call asks CloudFront to
+//!   obtain a certificate for the domain (a `ManagedCertificateRequest`, whichever host serves
+//!   the validation token), or it names a certificate CloudFront can present for the name (an
+//!   ACM certificate of this account, in the Region CloudFront presents from, reported issued
+//!   and covering it — [`crate::tenant_customization_certificate`]'s half of the rule), or
 //!   the domain already resolves to a CloudFront resource in this account — the one proof
-//!   this service's own DNS view holds. An ACM certificate the caller names in
-//!   `Customizations$Certificate$Arn` is NOT proof: an ARN says nothing about whether the
-//!   certificate's domains were ever validated, and a certificate imported into ACM
-//!   carries no domain validation at all.
-//! * Every domain the request names has to be proven, so one unproven domain beside a
-//!   proven one is refused.
-//! * An unproven domain is refused with `InvalidArgument` (HTTP 400) and NOTHING is
+//!   this service's own DNS view holds. A bare ACM certificate ARN is none of those: an ARN
+//!   that service holds nothing under names no certificate CloudFront could present.
+//! * Every domain the request names has to be served, so one unservable domain beside a
+//!   served one is refused.
+//! * Such a domain is refused with `InvalidArgument` (HTTP 400), under the sentence stating
+//!   that the request's domain name is not one, and NOTHING is
 //!   persisted: no tenant under the name, and no claim on any domain the request named —
 //!   so a read of the domain is still `EntityNotFound` (HTTP 404) afterwards, and the
 //!   identical request that asks CloudFront to validate the domain is then accepted.
 //!
-//! Every certificate ARN named here is one CloudFront could present, so the DOMAIN is what
-//! every refusal below is about; whether the certificate itself can be presented is judged
-//! EARLIER, and is [`crate::tenant_customization_certificate`]'s rule.
+//! No certificate ARN named here is one Certificate Manager holds anything under, so nothing
+//! these rows bring can serve a name of its own; whether a certificate that service DOES hold
+//! can serve one is [`crate::tenant_customization_certificate`]'s rule.
 //!
 //! The rows differ along everything the rule generalises over: which proof the request
 //! carries (none, a certificate customization only, a certificate request, a domain this
@@ -54,20 +56,11 @@ use crate::managed_certificate_domain_ownership::{
 };
 use crate::response_headers_policy_lifecycle::text;
 
-/// The sentence a tenant create claiming a domain no certificate of the account covers is
-/// refused with: the REQUIREMENT the caller has to satisfy. Spelled out here as a literal
-/// rather than read back off the crate's constant, so the WORDING is what these rows are
-/// held to.
-const MISSING_CERTIFICATE_SENTENCE: &str =
-    "There must be at least one certificate in the distribution tenant or distribution, or \
-     there must be a managed certificate request";
-
-/// The sentence the same create is refused with when a certificate IS attached that CloudFront
-/// can present — one named by ARN, which validates no domain this service can see — so what the
-/// refusal is about is the domain rather than the certificate. A literal here for the same
-/// reason.
-const UNVALIDATED_DOMAIN_SENTENCE: &str = "The specified domain isn't valid. Specify a domain \
-     that was previously validated and try again.";
+/// The sentence a tenant create claiming a domain nothing it brings can serve is refused with:
+/// the DOMAIN is what the refusal is about, and the whole text is fixed — it names neither the
+/// domain submitted nor any certificate. Spelled out here as a literal rather than read back
+/// off the crate's constant, so the WORDING is what these rows are held to.
+const INVALID_DOMAIN_NAME_SENTENCE: &str = "The request contains an invalid domain name.";
 
 // ---------------------------------------------------------------------------
 // Calling the reads that say what the create persisted
@@ -329,14 +322,15 @@ async fn case_table(router: &MultiServiceRouter) -> Vec<Case> {
 // The rule
 // ---------------------------------------------------------------------------
 
-/// A tenant is bound to a domain only on proof of the account's control of it: a request
-/// that asks CloudFront to validate the domain, or a domain this service already resolves
-/// to a CloudFront resource, is admitted and round-trips through a read; anything else —
-/// including a request whose only claim is an ACM certificate ARN — is refused with
-/// `InvalidArgument` (HTTP 400) and the sentence that condition carries, persists nothing,
-/// and is accepted once the same request asks CloudFront to validate the domain.
+/// A tenant is bound to a domain only when the call brings something that can SERVE it: a
+/// request that asks CloudFront to validate the domain, or a domain this service already
+/// resolves to a CloudFront resource, is admitted and round-trips through a read; anything
+/// else — including a request whose only claim is an ACM certificate ARN that service holds
+/// nothing under — is refused with `InvalidArgument` (HTTP 400) under the one sentence that
+/// condition carries, persists nothing, and is accepted once the same request asks CloudFront
+/// to validate the domain.
 #[tokio::test]
-async fn a_tenant_is_bound_only_to_a_domain_the_account_has_proven() {
+async fn a_tenant_is_bound_only_to_a_domain_something_can_serve() {
     let router = emulator();
     let distribution_id = multi_tenant_distribution(&router, "ref-admission").await;
 
@@ -397,10 +391,10 @@ async fn a_tenant_is_bound_only_to_a_domain_the_account_has_proven() {
             continue;
         }
 
-        // The refusal: the modelled 400, worded with the sentence this condition carries for
-        // what the request had to hand — the REQUIREMENT it did not meet where nothing names
-        // a certificate at all, and the DOMAIN where a certificate is attached that validates
-        // nothing for it. Neither interpolates anything from the request.
+        // The refusal: the modelled 400 under the sentence this condition carries — the one
+        // about the DOMAIN, because nothing the request brought can serve it, whether that is a
+        // certificate ARN naming no certificate CloudFront could present or no certificate at
+        // all. It interpolates nothing from the request.
         assert_eq!(
             answer.status, 400,
             "case {case}: expected HTTP 400, got {} with {}",
@@ -412,11 +406,7 @@ async fn a_tenant_is_bound_only_to_a_domain_the_account_has_proven() {
             "case {case}: expected InvalidArgument, got {}",
             answer.raw
         );
-        let expected = if row.certificate_arn.is_some() {
-            UNVALIDATED_DOMAIN_SENTENCE
-        } else {
-            MISSING_CERTIFICATE_SENTENCE
-        };
+        let expected = INVALID_DOMAIN_NAME_SENTENCE;
         let message = answer.root().find_text("Message").unwrap_or_default();
         assert_eq!(
             message, expected,

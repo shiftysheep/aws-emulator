@@ -33,6 +33,10 @@
 /// description can never describe a policy this emulator does not publish.
 const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
     (
+        "AWSCloudFormationReadOnlyAccess",
+        "Provides access to AWS CloudFormation via the AWS Management Console.",
+    ),
+    (
         "AWSLambdaBasicExecutionRole",
         "Provides write permissions to CloudWatch Logs.",
     ),
@@ -103,6 +107,14 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "AmazonEKSWorkerNodePolicy",
         "This policy allows Amazon EKS worker nodes to connect to Amazon EKS Clusters.",
+    ),
+    (
+        "AmazonEKS_CNI_Policy",
+        "This policy provides the Amazon VPC CNI Plugin (amazon-vpc-cni-k8s) the permissions it \
+         requires to modify the IP address configuration on your EKS worker nodes. This \
+         permission set allows the CNI to list, describe, and modify Elastic Network Interfaces \
+         on your behalf. More information on the AWS VPC CNI Plugin is available here: \
+         https://github.com/aws/amazon-vpc-cni-k8s",
     ),
     (
         "AmazonRDSFullAccess",

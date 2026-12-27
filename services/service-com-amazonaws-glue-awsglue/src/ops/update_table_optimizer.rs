@@ -26,6 +26,13 @@
 //! documented range is refused with `InvalidInputException` and the stored configuration is
 //! left where it was ([`crate::state::optimizer_run_rate_refusal`]).
 //!
+//! The table an optimizer belongs to is governed by LAKE FORMATION, so configuring the work
+//! an optimizer stands for over that table's own data files is a change only a principal Lake
+//! Formation lets describe the table may make: a caller holding no permission on it is
+//! refused with `AccessDeniedException` and the stored configuration is left where it was
+//! ([`crate::state::lake_formation::table_describe_refusal`], the decision the create makes
+//! too).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -216,7 +223,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
         // The INTERVAL the submitted configuration would have the optimizer run at is judged
         // before anything is looked up, exactly as the create judges it: a value outside the
         // documented range is one the optimizer could never run at, whatever the table it
@@ -232,6 +238,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // Whether the optimizer's table exists at all, resolved in a scope of its own so the
+        // store guard is RELEASED before Lake Formation is asked about that table below: Lake
+        // Formation resolves the resources its grants name in this same Data Catalog.
+        let table_exists = state
+            .lock()
+            .table(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            )
+            .is_some();
+        if !table_exists {
+            return Err(UpdateTableOptimizerErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::table_optimizer_entity_not_found()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // A Data Catalog TABLE is governed by LAKE FORMATION and an optimizer is a resource OF
+        // one, so CONFIGURING it — which is configuring work that reads the table's metadata
+        // and rewrites the data files behind it — is a change only a principal Lake Formation
+        // lets describe the table may make: a caller holding no permission on it is refused
+        // with `AccessDeniedException` and the stored configuration is left exactly as it was,
+        // the same decision the create makes (`crate::ops::create_table_optimizer`). Asked with
+        // no store guard held.
+        if let Some(message) = crate::state::lake_formation::table_describe_refusal(
+            &*self.engine,
+            ctx,
+            &region,
+            &catalog_id,
+            &input.database_name,
+            &input.table_name,
+        )
+        .await
+        {
+            return Err(UpdateTableOptimizerErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
         // The optimizer's table is resolved through the Data Catalog, so a database or a
         // table that resolves to nothing is the catalog's own read miss, reported as this
         // surface reports it (`crate::state::messages::table_optimizer_entity_not_found`).

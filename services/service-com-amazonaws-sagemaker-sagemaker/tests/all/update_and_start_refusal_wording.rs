@@ -11,13 +11,14 @@
 //!
 //! The rules under test:
 //!
-//! * a call that addresses ONE VERSION of an image by its number names the outermost MISSING
-//!   resource in its not-found refusal: `ImageVersion with ARN <image-version arn> does not
-//!   exist` — the ARN built from the request's `ImageName` and `Version` — where the image
-//!   IS stored and holds no such version, and `Image with ARN <image arn> does not exist`
-//!   where nothing is stored under the name at all, there being no version of a nonexistent
-//!   image to be missing; a selection that determines no version ARN (an alias, or the latest
-//!   version) names the image too;
+//! * a call that addresses ONE VERSION of an image by its number names the resource that call
+//!   refuses about: `ImageVersion with ARN <image-version arn> does not exist` — the ARN built
+//!   from the request's `ImageName` and `Version` — where the image IS stored and holds no such
+//!   version, for every one of them; and where nothing is stored under the name at all, the
+//!   reader and the delete, which resolve the PARENT IMAGE first, answer `Image with ARN <image
+//!   arn> does not exist`, while the UPDATE still answers about the version it was asked to
+//!   update; a selection that determines no version ARN (an alias, or the latest version) names
+//!   the image too;
 //! * a `NotebookInstanceName` this account holds no record for is answered by the calls that
 //!   only RESOLVE that record — the describe, the start and the update — with the bare
 //!   sentinel token `RecordNotFound`, carrying nothing of the request, while the calls that
@@ -121,10 +122,11 @@ struct VersionRow {
     version: i64,
 }
 
-/// RULE: a call that addresses one version of an image by its NUMBER names the outermost
-/// MISSING resource in its not-found refusal — that version's own ARN where the image is
-/// stored and holds no such version, and the IMAGE's ARN where nothing is stored under the
-/// name at all.
+/// RULE: a call that addresses one version of an image by its NUMBER names the resource that
+/// call refuses about — that version's own ARN where the image is stored and holds no such
+/// version, for every operation; and where nothing is stored under the name at all, the IMAGE's
+/// ARN for the reader and the delete, which resolve the parent image first, where the UPDATE
+/// still refuses about the version it was asked to update.
 #[tokio::test]
 async fn an_image_version_addressed_by_number_is_refused_by_the_missing_resources_arn() {
     // The rows differ along what the rule generalises over: whether the image exists and how
@@ -186,20 +188,26 @@ async fn an_image_version_addressed_by_number_is_refused_by_the_missing_resource
             }
         }
 
-        // The outermost missing resource: the image where nothing is stored under the name,
-        // and the version where the image is there and holds no such version.
-        let expected = match versions_held {
-            None => image_absent(&image_arn(region, image_name)),
-            Some(_) => image_version_absent(&image_version_arn(region, image_name, *version)),
-        };
+        // What each call refuses about: the version the request addressed, except where nothing
+        // is stored under the name at all and the call is one that resolves the parent image
+        // first.
+        let addressed_version =
+            image_version_absent(&image_version_arn(region, image_name, *version));
+        let parent_image = image_absent(&image_arn(region, image_name));
         let addressed = json!({ "ImageName": image_name, "Version": version });
-        // Every operation that addresses a version by its number words the one fact the same
-        // way: the reader, the update and the delete.
         for operation in [
             "DescribeImageVersion",
             "UpdateImageVersion",
             "DeleteImageVersion",
         ] {
+            let expected = match (versions_held, operation) {
+                // The update refuses about the version it was asked to update, whether or not
+                // the image behind it exists.
+                (None, "UpdateImageVersion") | (Some(_), _) => addressed_version.clone(),
+                // The reader and the delete resolve the image first, so an image nothing is
+                // stored under is the resource they name.
+                (None, _) => parent_image.clone(),
+            };
             let (status, refused) = emulator.call_in(region, operation, &addressed).await;
             assert_eq!(
                 (status, error_code(&refused).as_str()),

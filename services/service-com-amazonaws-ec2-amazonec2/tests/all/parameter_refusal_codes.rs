@@ -514,7 +514,9 @@ async fn a_page_size_outside_the_published_range_names_the_bound_it_missed() {
 /// `CreateInstanceExportTask` reads its `DiskImageFormat` without regard to ASCII case, so a
 /// request spelling a published format in another case is SERVED as far as the instance it
 /// names — and refused for that instance, in EC2's own sentence for an id that resolves to
-/// nothing. A format outside the catalog in any case is still refused for the format.
+/// nothing. A format outside the catalog is answered for that same instance, because EC2
+/// resolves the resource a request is OF before it answers for the request's own parameter
+/// values.
 #[tokio::test]
 async fn a_disk_image_format_in_another_case_reaches_the_instance_it_names() {
     let (router, _engine) = emulator();
@@ -558,8 +560,12 @@ async fn a_disk_image_format_in_another_case_reaches_the_instance_it_names() {
         );
     }
 
-    // A value the catalog does not hold in ANY case is still refused for the format, so the
-    // reading above re-spells a declared value rather than accepting any value at all.
+    // A value the catalog does not hold in ANY case is a value outside the catalog — and the
+    // request still names an instance this store holds nothing for, which EC2 resolves FIRST:
+    // the recorded traffic has a `CreateInstanceExportTask` carrying a container format
+    // outside its own catalog answered for the instance, not for the format
+    // ([`super::instance_export_task_resolution_order`], which pins both halves: the
+    // constraint is what a request whose instance DOES resolve is refused for).
     let (status, body) = call(
         &router,
         REGION,
@@ -571,9 +577,9 @@ async fn a_disk_image_format_in_another_case_reaches_the_instance_it_names() {
         status, 400,
         "a format outside the catalog must be refused, got {status} with body {body}"
     );
-    assert_ne!(
+    assert_eq!(
         error_code(&body),
         ec2::state::INVALID_PARAMETER,
-        "a format outside the catalog is refused for the FORMAT, not for the instance: {body}"
+        "the instance a request names is resolved before its own parameter values: {body}"
     );
 }

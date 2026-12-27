@@ -230,37 +230,79 @@ const MAX_ATTRIBUTE_VALUE_LENGTH: usize = 2048;
 /// [`DEVICE_SDK_ATTRIBUTE`] names it: `aws-sdk-<platform>-<version>`, read off the
 /// request's `User-Agent`.
 ///
-/// An AWS SDK states itself as a `aws-sdk-<platform>/<version>` product in its
-/// agent, so that is what the platform and the version come from; a request whose
-/// agent names no such product, one whose product would not fit the modelled
-/// attribute value ([`MAX_ATTRIBUTE_VALUE_LENGTH`]), and one that sends no agent at
-/// all all name an SDK of an unknown platform and version ([`UNKNOWN_SDK`]) rather
-/// than none.
+/// An agent states the SDK that wrote the request in one of the two forms the AWS
+/// SDKs and Tools user-agent format gives it, and either names the platform and its
+/// version:
+///
+/// * the SDK's own product, `aws-sdk-<platform>/<version>` — what the Java, JavaScript,
+///   Rust, Android and iOS SDKs lead their agent with;
+/// * the `lang/<language>#<version>` metadata every agent of that format carries,
+///   which is where an SDK that leads with its own distribution's name instead states
+///   the platform it runs on.
+///
+/// The product is preferred, because an agent carrying both states the SDK itself
+/// there. A request whose agent names neither, one whose value would not fit the
+/// modelled attribute value ([`MAX_ATTRIBUTE_VALUE_LENGTH`]), and one that sends no
+/// agent at all all name an SDK of an unknown platform and version ([`UNKNOWN_SDK`])
+/// rather than none.
 #[must_use]
 pub fn registering_sdk(parts: &::http::request::Parts) -> String {
     let agent = ::service_common::management_events::recorded_user_agent(parts);
-    let product = agent
-        .as_deref()
-        .unwrap_or_default()
+    let agent = agent.as_deref().unwrap_or_default();
+    let product = sdk_product(agent)
+        .or_else(|| stated_language(agent))
+        .unwrap_or_else(|| UNKNOWN_SDK.to_string());
+    format!("{SDK_PRODUCT_PREFIX}{product}")
+}
+
+/// The `<platform>-<version>` of the `aws-sdk-<platform>/<version>` product `agent`
+/// names, or `None` when it names none that fits the modelled attribute value.
+fn sdk_product(agent: &str) -> Option<String> {
+    agent
         .split_whitespace()
         .filter_map(|product| product.split_once('/'))
         .find_map(|(name, version)| {
             let platform = name.strip_prefix(SDK_PRODUCT_PREFIX)?;
-            let product = format!("{platform}-{version}");
-            let fits = SDK_PRODUCT_PREFIX.len() + product.len() <= MAX_ATTRIBUTE_VALUE_LENGTH;
-            (!platform.is_empty() && !version.is_empty() && fits).then_some(product)
+            reported_product(platform, version)
         })
-        .unwrap_or_else(|| UNKNOWN_SDK.to_string());
-    format!("{SDK_PRODUCT_PREFIX}{product}")
 }
+
+/// The `<language>-<version>` of the `lang/<language>#<version>` metadata `agent`
+/// states, or `None` when it states none that fits the modelled attribute value.
+///
+/// The separator between the language and its version is the `#` of the user-agent
+/// format's metadata, and the `/` an SDK that spells the pair as a product of its own
+/// uses; both are read, so the language is taken however the agent wrote it.
+fn stated_language(agent: &str) -> Option<String> {
+    agent
+        .split_whitespace()
+        .filter_map(|metadata| metadata.strip_prefix(LANGUAGE_METADATA_PREFIX))
+        .find_map(|stated| {
+            let (language, version) = stated.split_once(['#', '/'])?;
+            reported_product(language, version)
+        })
+}
+
+/// `<platform>-<version>` as the attribute reports it, or `None` for a pair that
+/// states no platform, no version, or more than the modelled attribute value holds.
+fn reported_product(platform: &str, version: &str) -> Option<String> {
+    let product = format!("{platform}-{version}");
+    let fits = SDK_PRODUCT_PREFIX.len() + product.len() <= MAX_ATTRIBUTE_VALUE_LENGTH;
+    (!platform.is_empty() && !version.is_empty() && fits).then_some(product)
+}
+
+/// The prefix the `lang/<language>#<version>` metadata of an AWS SDK user agent
+/// carries, which names the platform the SDK that wrote the request runs on.
+const LANGUAGE_METADATA_PREFIX: &str = "lang/";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: the SDK a device records is the `aws-sdk-<platform>/<version>`
-    /// product of the registering request's agent, and the unknown platform and
-    /// version for a request that names no such product.
+    /// RULE: the SDK a device records is the one the registering request's agent
+    /// states — the `aws-sdk-<platform>/<version>` product it names, or the
+    /// `lang/<language>#<version>` platform the AWS SDK user-agent format states —
+    /// and the unknown platform and version for an agent that states neither.
     #[test]
     fn the_recorded_sdk_is_the_one_the_request_states() {
         // An agent naming a product too long for the modelled attribute value,
@@ -271,9 +313,9 @@ mod tests {
         );
         // The rows differ along what the agent states: nothing, one AWS SDK
         // product, such a product behind the metadata an SDK sends ahead of it,
-        // an agent naming only another product, malformed products, and one too
-        // long to report.
-        let rows: [(&str, Option<&str>, &str); 7] = [
+        // an agent naming only its distribution beside the language metadata,
+        // malformed products, and one too long to report.
+        let rows: [(&str, Option<&str>, &str); 9] = [
             ("a request sending no agent", None, "aws-sdk-unknown-unknown"),
             (
                 "one SDK product",
@@ -286,8 +328,18 @@ mod tests {
                 "aws-sdk-python-3.11.4",
             ),
             (
-                "an agent naming no SDK product",
+                "an agent stating its language rather than an SDK product",
                 Some("Boto3/1.34.0 md/Botocore#1.34.0 lang/python#3.11.4"),
+                "aws-sdk-python-3.11.4",
+            ),
+            (
+                "an agent stating the language as a product of its own",
+                Some("aws-cli/2.15.0 os/linux#6.1 lang/rust/1.74.0"),
+                "aws-sdk-rust-1.74.0",
+            ),
+            (
+                "an agent stating neither a product nor a language",
+                Some("curl/8.4.0 md/arch#x86_64"),
                 "aws-sdk-unknown-unknown",
             ),
             (

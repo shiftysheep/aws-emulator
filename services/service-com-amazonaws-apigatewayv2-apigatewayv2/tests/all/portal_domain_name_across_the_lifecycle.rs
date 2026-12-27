@@ -8,8 +8,9 @@
 //! The rule, one level above the recorded cases that filed the issue (a `GetPortal` and an
 //! `UpdatePortal` whose member was asserted by SHAPE rather than by value):
 //!
-//! > A member a service GENERATES and MANAGES as the address a resource's own plane is reached
-//! > at carries an address THIS emulator answers that plane on — the `host:port` of the
+//! > A member a service GENERATES and MANAGES as the DOMAIN a resource's own plane is reached
+//! > at carries a portless, multi-label NAME of that resource which THIS emulator answers that
+//! > plane for — never the `host:port` of the
 //! > listener the core opened for the resource
 //! > (`crate::portal_lifecycle::assert_announced_default_domain`, the tree's one reading of that
 //! > for this member). Here the member is
@@ -17,7 +18,8 @@
 //! > This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is settled ONCE
-//! > from the portal's own listener and is therefore a fact of the RECORD: no view of the portal
+//! > from the portal's own id and Region and is therefore a fact of the RECORD: no view of the
+//! > portal
 //! > substitutes the authority the reading call reached this emulator at, and no work the service
 //! > carries out on the portal afterwards — a preview, a publish, a take-down, a delete — moves
 //! > it.
@@ -25,7 +27,7 @@
 //! What this suite spans, and what the siblings span: the STAGE of the portal's life a view is
 //! taken at is the dimension asserted here, because a value "generated and managed" by the
 //! service has to be invariant under every build the service performs on the resource afterwards.
-//! That the published address is one this service ANSWERS for is
+//! That the published domain is one this service ANSWERS for is
 //! `portal_read_and_update_publish_a_domain_name`'s and `portal_default_domain_is_claimed`'s
 //! subject, dialling it over a real socket is `portal_default_domain_is_dialable`'s, and the
 //! endpoints and Regions a create resolves it through are
@@ -98,15 +100,15 @@ fn rows() -> Vec<Row> {
 
 /// Assert one view's body reports `expected` as the portal's published default domain, in
 /// the form the shared check holds every reader of the member to: the value is the record's, so
-/// every view reports that one address whatever stage the portal is at.
+/// every view reports that one name whatever stage the portal is at.
 fn assert_view_reports(case: &str, view: &str, body: &Value, portal_id: &str, expected: &str) {
     let labelled = format!("{case}: {view}");
     let name = default_domain_name(&labelled, body);
     assert_announced_default_domain(&labelled, &name, portal_id);
     assert_eq!(
         name, expected,
-        "case {case:?}: {view} must report the address this emulator serves the portal at, got \
-         {name:?} beside {expected:?} in {body}"
+        "case {case:?}: {view} must report the domain this emulator generated for the portal, \
+         got {name:?} beside {expected:?} in {body}"
     );
 }
 

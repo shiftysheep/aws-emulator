@@ -477,6 +477,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let answered = {
         let mut state = state.lock();
         state.materialize_due(now);
+        // Whether this update changed the Container Insights mode, which is a setting of the
+        // backing ECS cluster rather than of this record (`state::ecs_cluster`).
+        let mut ecs_settings_written = false;
 
         // "The name or full Amazon Resource Name (ARN) of the compute environment to
         // update" — resolved both ways, like every "name or ARN" member of this service.
@@ -605,6 +608,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(ecs_settings) = input.ecs_settings {
             environment.ecs_settings = Some(ecs_settings);
+            // The Container Insights mode is a setting of the ECS CLUSTER this environment runs
+            // its jobs on, so a mode this update changed is written onto that cluster — which is
+            // what turns the collection on, or off again, for the environment
+            // (`state::ecs_cluster`). Queued here and delivered below with no lock held.
+            ecs_settings_written = true;
         }
         // "Currently, the accessEntry setting is the only Amazon EKS configuration that
         // you can change after the compute environment is created", so the cluster and
@@ -639,6 +647,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             compute_environment_name: Some(environment.name.clone()),
             compute_environment_arn: Some(environment.arn.clone()),
         };
+        let updated_name = environment.name.clone();
         // The access entry AWS Batch manages on the cluster is reconciled across every
         // environment that targets it, this one included, so an update that flips the recorded
         // `desiredState` is what makes the entry's creation or removal fall due
@@ -648,6 +657,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(str::to_string);
         if let Some(cluster_arn) = cluster_arn {
             state.reconcile_access_entry(&cluster_arn);
+        }
+        if ecs_settings_written {
+            state.queue_backing_cluster_settings(&updated_name);
         }
         answered
         };

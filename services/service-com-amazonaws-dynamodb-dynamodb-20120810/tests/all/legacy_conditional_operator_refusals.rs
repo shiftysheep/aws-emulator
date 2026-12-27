@@ -60,7 +60,7 @@ const NAMED_VALUE_SET: &str = "[AND, OR]";
 /// from the other.
 const REQUIREMENT_ALONE_SET: &str = "[ALL, OR]";
 
-/// The clause the single-item PUT's and DELETE's and the KEYED read's refusals of that member
+/// The clause the three single-item WRITES' and the KEYED read's refusals of that member
 /// state: the member path and the value the request carried, so a caller can read out of the
 /// message which value of which member was refused.
 fn requirement_clause(value: &str) -> String {
@@ -70,7 +70,7 @@ fn requirement_clause(value: &str) -> String {
     )
 }
 
-/// The clause every other operation's refusal of that member states: the requirement over
+/// The clause the table WALK's refusal of that member states: the requirement over
 /// the published set, with neither the member path nor the rejected value.
 fn requirement_alone() -> String {
     format!(
@@ -130,15 +130,10 @@ fn keyed_read_refusal(value: &str) -> String {
     requirement_clause(value)
 }
 
-/// The message the single-item PUT and DELETE state: the member path and the value, counted in
+/// The message the single-item writes state: the member path and the value, counted in
 /// the envelope.
 fn named_write_refusal(value: &str) -> String {
     format!("{ENVELOPE}{}", requirement_clause(value))
-}
-
-/// The message the single-item UPDATE states: the requirement alone, counted in the envelope.
-fn write_refusal(_value: &str) -> String {
-    format!("{ENVELOPE}{}", requirement_alone())
 }
 
 #[tokio::test]
@@ -227,7 +222,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
-            write_refusal,
+            named_write_refusal,
         ),
     ];
 

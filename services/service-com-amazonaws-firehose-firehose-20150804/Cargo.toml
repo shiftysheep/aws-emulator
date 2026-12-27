@@ -82,6 +82,27 @@ parquet = { version = "60.2", default-features = false, features = [
     "snap",
     "flate2-rust_backend",
 ] }
+# The implementation of the Apache ORC format, which writes the object a destination with an
+# `OrcSerDe` serializer delivers — the second of the two serializers
+# `DataFormatConversionConfiguration` declares. The writer takes its rows as Arrow arrays, so
+# `arrow` is the in-memory form this crate assembles a converted buffer in
+# (`state::delivery::format_conversion::orc`); the async reader is not used — the buffer being
+# written is already in memory — so no async feature is enabled.
+#
+# CAPABILITY: a LIBRARY that computes over data in this process. It opens no socket, spawns
+# nothing and reads no file: the bytes it is given are the records of one flush, and the bytes
+# it answers are the object that flush delivers. What it writes is bounded by the conversion's
+# own chunk and cell budgets (`state::delivery::format_conversion`), which are charged before
+# a record is read, so a producer cannot make one conversion hold more than those budgets.
+#
+# NATIVE COMPONENT: the codecs an ORC file may carry are not optional dependencies of it, and
+# one of them (`zstd`, through `zstd-sys`) compiles the reference C library at build time. That
+# codec is reached only through this crate's own ORC writer — a destination's serializer selects
+# between the compressions `OrcCompression` declares (`NONE`, `SNAPPY`, `ZLIB`), so no request
+# selects it at all — and the object it would compress is the buffer already bounded above.
+# Pinned at the release reviewed and built here.
+orc-rust = { version = "0.9", default-features = false }
+arrow = { version = "59", default-features = false }
 # The Apache implementation of the Avro container format, which writes the manifest and the
 # manifest-list objects an Iceberg commit records its data files in. Only the container format
 # is used, so no codec feature is enabled: the containers are written uncompressed.
@@ -99,7 +120,9 @@ flate2 = "1"
 # The `ZIP` compression format a destination can ask for.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # The `Snappy` / `HADOOP_SNAPPY` compression formats a destination can ask for. Pure Rust,
-# like the other codecs above: the emulator links no native compression library.
+# like the other codecs above: no compression format a destination names is served by a native
+# library (the one native codec in this crate's tree is the ORC format's own `zstd`, which the
+# comment on `orc-rust` above accounts for).
 snap = "1"
 # The `ZSTD` compression format a destination can ask for. Pure Rust as well, so this codec
 # links no native library either.

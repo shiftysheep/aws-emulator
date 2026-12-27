@@ -37,8 +37,9 @@
 //!
 //! A sixth seam, `override_protocol`, is one this service DOES take, for the two things the
 //! generic renderer cannot express: what a FAILURE's body carries (see
-//! [`rest_json_error_body`]), and the members a served `DataLakeSettings` carries that this
-//! checkout's model declares nowhere (see [`served_data_lake_settings_members`]).
+//! [`rest_json_error_body`]), and the members a served `DataLakeSettings` or `AccessDecision`
+//! carries that this checkout's model declares nowhere (see
+//! [`served_data_lake_settings_members`] and [`served_access_decision_members`]).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -69,6 +70,9 @@ pub mod modelled_input_refusal;
 /// The members a served `DataLakeSettings` body carries that this model declares nowhere.
 pub mod served_data_lake_settings_members;
 
+/// The members a served `AccessDecision` body carries that this model declares nowhere.
+pub mod served_access_decision_members;
+
 /// The `com-amazonaws-lakeformation-awslakeformation` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -83,7 +87,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     refusals: ::std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
     /// This service's wire codec: the model's own `restJson1` with the error body this
     /// service is recorded answering ([`rest_json_error_body`]) and the success body members
-    /// it is recorded carrying ([`served_data_lake_settings_members`]). Built ONCE here
+    /// it is recorded carrying ([`served_data_lake_settings_members`],
+    /// [`served_access_decision_members`]). Built ONCE here
     /// because [`Service::override_protocol`] hands back a borrow of it, and never per
     /// request.
     protocol: rest_json_error_body::LakeFormationRestJson,
@@ -191,9 +196,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // travels in `x-amzn-errortype` alone. The shared framework renderer writes the AWS
         // JSON family's `__type` discriminator into every body it renders, and it is not
         // this crate's to change; see [`rest_json_error_body`] for the rule, why it matters
-        // and where else it is applied. And the members a served `DataLakeSettings` carries
-        // that this model declares nowhere, written over the rendered success body (see
-        // [`served_data_lake_settings_members`]).
+        // and where else it is applied. And the members a served `DataLakeSettings` or
+        // `AccessDecision` carries that this model declares nowhere, written over the rendered
+        // success body (see [`served_data_lake_settings_members`] and
+        // [`served_access_decision_members`]).
         Some(&self.protocol)
     }
 }

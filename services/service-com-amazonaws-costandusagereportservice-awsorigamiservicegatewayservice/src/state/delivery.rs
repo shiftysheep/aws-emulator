@@ -31,6 +31,13 @@
 //! and a delivery the clock had already made due is performed whether the client's next call
 //! reads the definition, replaces it or deletes it.
 //!
+//! NOR CAN A CLIENT THAT NEVER CALLS THIS SERVICE AGAIN DECIDE IT. The consumer of a report
+//! reads the DESTINATION BUCKET, so accepting a definition also records how this store hands
+//! over what its schedule owes, in the register the object store's own reads consult
+//! ([`super::owed_object_deliveries`]): a delivery the clock has made due is performed by the
+//! read that would otherwise answer without it, and the manifest's presence in the bucket is
+//! the clock's answer rather than a consequence of some call having been made here.
+//!
 //! WHAT A DELIVERY WRITES is the report's MANIFEST ([`manifest`]), into the destination
 //! bucket of the Amazon S3 service mounted on this same engine — an object that service's
 //! own `GetObject` then serves, so the delivery this service reports as having succeeded is
@@ -52,8 +59,8 @@ use ::std::time::{Duration, Instant, SystemTime};
 use crate::ops::types::ReportDefinition;
 
 use super::{
-    delivery_destination, report_timestamp, service_state, DeliveryDestination, ReportDelivery,
-    StoredReport,
+    delivery_destination, record_owed_deliveries, report_timestamp, service_state,
+    DeliveryDestination, ReportDelivery, StoredReport,
 };
 
 /// How long after the call that accepts a definition the next delivery of its report falls
@@ -87,8 +94,9 @@ pub const LAST_STATUS_ERROR_NO_BUCKET: &str = "ERROR_NO_BUCKET";
 /// "The prefix that Amazon Web Services adds to the report name when Amazon Web Services
 /// delivers the report" (the modelled doc for `S3Prefix`). The separators are this
 /// service's, so a prefix written with leading or trailing slashes names the same place as
-/// one without them. Shared with the grant check, so the path a delivery is judged on is the
-/// path it writes under ([`super::validate_delivery_grant`]).
+/// one without them. The key a delivery actually writes is this prefix plus the report's own
+/// path under it ([`manifest_key`]), which is the key the grant check is judged on
+/// ([`super::validate_delivery_grant`]).
 pub fn delivery_prefix(definition: &ReportDefinition) -> String {
     match definition.s3_prefix.trim_matches('/') {
         "" => String::new(),
@@ -108,12 +116,20 @@ fn next_due_after(now: Instant) -> Instant {
     now.checked_add(DELIVERY_INTERVAL).unwrap_or(now)
 }
 
-/// When the next delivery of a report whose definition is accepted NOW falls due.
+/// When the next delivery of a report whose definition is accepted NOW falls due — and the
+/// record, in the register the destination bucket's own reads consult, of how this store hands
+/// that delivery over ([`record_owed_deliveries`]).
 ///
 /// Read off the emulator's clock rather than the process clock, so a caller can hold the
 /// span open or cross it deliberately.
-pub fn delivery_falls_due<Eng: Send + Sync + 'static>(engine: &Eng) -> Instant {
-    next_due_after(::service_common::clock::now(engine))
+///
+/// This is the ONE place every door that accepts a definition goes through, and accepting a
+/// definition is the only thing that leaves this store owing a delivery, so the hand-over the
+/// consumer's read reaches it through is recorded here rather than once per door: the register
+/// cannot be left without a record by whichever door a client happens to call.
+pub fn delivery_falls_due<Eng: Send + Sync + 'static>(engine: &::std::sync::Arc<Eng>) -> Instant {
+    record_owed_deliveries(engine);
+    next_due_after(::service_common::clock::now(&**engine))
 }
 
 impl StoredReport {
@@ -318,7 +334,11 @@ const MANIFEST_SUFFIX: &str = "-Manifest.json";
 /// The prefix comes first ([`delivery_prefix`]), the report's own name under it, and the
 /// manifest is named after the report: that is where a Cost and Usage Report's manifest is
 /// delivered, so a client that knows the definition knows the key without being told it.
-fn manifest_key(definition: &ReportDefinition) -> String {
+///
+/// The ONE statement of where a delivery writes: the grant check judges the destination's
+/// policy on this very key ([`super::validate_delivery_grant`]), so the object the policy is
+/// asked about and the object the delivery puts cannot name two different paths.
+pub(crate) fn manifest_key(definition: &ReportDefinition) -> String {
     format!(
         "{}{}/{}{MANIFEST_SUFFIX}",
         delivery_prefix(definition),

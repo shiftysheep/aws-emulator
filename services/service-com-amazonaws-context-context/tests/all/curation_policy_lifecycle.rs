@@ -443,7 +443,7 @@ async fn a_read_resolves_the_version_it_names() {
                 },
             )
             .await;
-        let expected = format!("Curation policy {} has no version {version}.", created.id);
+        let expected = format!("Curation policy {} has no version {version}", created.id);
         assert_eq!(
             (status, code.as_str(), message.as_str()),
             (404, "ResourceNotFoundException", expected.as_str()),

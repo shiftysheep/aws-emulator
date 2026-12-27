@@ -237,7 +237,13 @@ async fn a_nesting_column_converts_its_tree_and_diverts_what_does_not_match_it()
                         "ErrorOutputPrefix":
                             format!("{stream}-err/!{{firehose:error-output-type}}/"),
                         "CompressionFormat": "UNCOMPRESSED",
-                        "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+                        // A conversion in force floors `SizeInMBs` at 64 MiB
+                        // (`crate::conversion_buffer_floor`), above the 1 MiB the member's
+                        // own range admits; the zero interval is what flushes these cases.
+                        "BufferingHints": {
+                            "SizeInMBs": crate::conversion_buffer_floor::SIZE_FLOOR,
+                            "IntervalInSeconds": 0,
+                        },
                         "DataFormatConversionConfiguration": {
                             "Enabled": true,
                             "SchemaConfiguration": {

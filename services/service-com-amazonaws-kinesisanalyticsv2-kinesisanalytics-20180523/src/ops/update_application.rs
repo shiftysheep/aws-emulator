@@ -310,6 +310,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_argument(message));
         }
 
+        // The snapshot the application restarts FROM, when this update moves its restore
+        // behaviour onto one it names: `ApplicationRestoreConfiguration`'s `SnapshotName` and
+        // `SnapshotArn` are the same selector expressed under the two snapshot modes, so a
+        // restore from a custom snapshot names exactly one of them
+        // (`crate::state::application_restore_refusal`) — the rule every operation of this
+        // service that writes a run configuration shares. Refused with the modelled
+        // `InvalidArgumentException` (HTTP 400) before anything is written, so a refused update
+        // leaves the stored run configuration AND the application's version exactly as they
+        // were. The version a change is addressed to is still judged FIRST (above): the two do
+        // not race, because a refused update mints no version, so the id the caller holds is
+        // still the one in force when it sends the request again.
+        if let Some(message) = input
+            .run_configuration_update
+            .as_ref()
+            .and_then(|run| run.application_restore_configuration.as_ref())
+            .and_then(crate::state::application_restore_refusal)
+        {
+            return Err(invalid_argument(message));
+        }
+
+        // "Describes updates to the application's starting parameters"
+        // (`UpdateApplicationRequest$RunConfigurationUpdate`, and `RunConfigurationUpdate` is
+        // "the updates to the starting parameters for a Managed Service for Apache Flink
+        // application"): a run configuration is the parameters of a RUN, so until the
+        // application is RUNNING there is no run for one to be
+        // applied to and the update carrying it is refused with the modelled
+        // `InvalidArgumentException` (HTTP 400) — after the restore configuration it carries has
+        // been judged, since a configuration this service would never accept is answered as
+        // such whatever the application is doing. Refused before anything is written, so the
+        // version and the stored run configuration stay as they were.
+        if input.run_configuration_update.is_some() && status != crate::state::STATUS_RUNNING {
+            return Err(invalid_argument(
+                crate::state::run_configuration_requires_running_message(),
+            ));
+        }
+
         // The runtime this update MOVES the application onto has to be a generation the
         // service still puts an application on — the same rule the create is held to
         // (`crate::state::deprecated_runtime_refusal`) — so neither route lands an application

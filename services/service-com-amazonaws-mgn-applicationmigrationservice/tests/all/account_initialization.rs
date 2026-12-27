@@ -341,6 +341,79 @@ impl Emulator {
             );
         }
     }
+
+    /// Put the instance profile `profile` into the account's IAM through IAM's OWN API,
+    /// holding the role `role` names under the trust policy it carries when it names one at
+    /// all, and carrying the managed policy `policy` on that role when one is named.
+    ///
+    /// The ONE seeding path for a precondition a client could have put the account in, so
+    /// "the account already holds this profile" means the same thing in every suite that
+    /// starts from it — the trust side, the grant side and the binding alike.
+    pub(crate) async fn hold_instance_profile(
+        &self,
+        profile: &str,
+        role: Option<(&str, &str)>,
+        policy: Option<&str>,
+    ) {
+        if let Some((role, trust_policy)) = role {
+            let (status, body) = self
+                .iam(
+                    "CreateRole",
+                    &[
+                        ("RoleName", role),
+                        ("AssumeRolePolicyDocument", trust_policy),
+                    ],
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "seeding role {role:?}: expected 200, got {status} with {body}"
+            );
+            if let Some(policy) = policy {
+                let (status, body) = self
+                    .iam("AttachRolePolicy", &[("RoleName", role), ("PolicyArn", policy)])
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "attaching {policy:?} to {role:?}: expected 200, got {status} with {body}"
+                );
+            }
+        }
+        let (status, body) = self
+            .iam("CreateInstanceProfile", &[("InstanceProfileName", profile)])
+            .await;
+        assert_eq!(
+            status, 200,
+            "seeding instance profile {profile:?}: expected 200, got {status} with {body}"
+        );
+        if let Some((role, _)) = role {
+            let (status, body) = self
+                .iam(
+                    "AddRoleToInstanceProfile",
+                    &[("InstanceProfileName", profile), ("RoleName", role)],
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "binding {role:?} into {profile:?}: expected 200, got {status} with {body}"
+            );
+        }
+    }
+
+    /// The managed policies IAM reports the role `name` as carrying, by ARN.
+    ///
+    /// Read through IAM's own `ListAttachedRolePolicies`, the service that OWNS the grant a
+    /// role runs under.
+    pub(crate) async fn attached_role_policies(&self, name: &str) -> Vec<String> {
+        let (status, body) = self
+            .iam("ListAttachedRolePolicies", &[("RoleName", name)])
+            .await;
+        assert_eq!(
+            status, 200,
+            "ListAttachedRolePolicies {name:?} expected 200, got {status} with {body}"
+        );
+        elements(&body, "PolicyArn")
+    }
 }
 
 /// Percent-encode one `application/x-www-form-urlencoded` component, leaving only

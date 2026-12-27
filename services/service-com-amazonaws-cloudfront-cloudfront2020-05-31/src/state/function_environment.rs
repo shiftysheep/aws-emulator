@@ -143,6 +143,15 @@ fn millis(at: SystemTime) -> i64 {
 /// module", which is the only module this runtime provides.
 pub const CLOUDFRONT_MODULE: &str = "cloudfront";
 
+/// The `name` the runtime gives an error it raises because it could not resolve the key value
+/// store a function's code asked for.
+///
+/// The runtime's own exception names are described by no Smithy shape; this is recorded
+/// behaviour: code that calls `cf.kvs()` in a function version with no key value store
+/// association catches an error whose `name` is this, which is what lets it tell "no store is
+/// attached to me" from an ordinary key miss or runtime fault.
+pub const KEY_VALUE_STORE_ERROR_NAME: &str = "InternalError";
+
 /// The source the built-in `cloudfront` module is declared from for ONE run, carrying the
 /// store that run's `cf.kvs()` binds to.
 ///
@@ -158,7 +167,14 @@ pub fn cloudfront_module_source(store: Option<&AssociatedKeyValueStore>) -> Stri
     // the rendering is the serialiser's, so no key or value a caller stored can close the
     // literal or add a statement to the module.
     let literal = ::serde_json::Value::String(document.to_string()).to_string();
-    format!("const STORE = JSON.parse({literal});\n{CLOUDFRONT_MODULE_BODY}")
+    // The error name the module raises a store-resolution failure under, rendered as a string
+    // literal by the same serialiser, so the name the runtime reports and the name this crate
+    // publishes for it are one value.
+    let error_name = ::serde_json::Value::String(KEY_VALUE_STORE_ERROR_NAME.to_string());
+    format!(
+        "const STORE = JSON.parse({literal});\nconst STORE_ERROR_NAME = {error_name};\n\
+         {CLOUDFRONT_MODULE_BODY}"
+    )
 }
 
 /// The body of the built-in `cloudfront` module, over the `STORE` the source above binds.
@@ -168,10 +184,24 @@ pub fn cloudfront_module_source(store: Option<&AssociatedKeyValueStore>) -> Stri
 /// `format` the options name), `exists(key)` and `meta()`. Each answers a PROMISE, as the
 /// runtime's own API does, so `await` is what the code reads them through; a key the store
 /// holds no value for is a rejected one, which is what a `try`/`catch` around a get catches.
+///
+/// A call that cannot RESOLVE a store at all — the function associates none, or the code names
+/// a store that is not the one it associates — fails with an error named
+/// [`KEY_VALUE_STORE_ERROR_NAME`] rather than the platform's plain `Error`: the handle is the
+/// runtime's own to resolve, so failing to resolve it is a fault of the runtime and not of the
+/// key the code asked for, and branching on the caught error's `name` is how function code
+/// tells the two apart. Every failure of a READ — a key the store holds no value for, a format
+/// the runtime does not read — stays an ordinary error, because the store resolved and the
+/// request itself is what failed.
 const CLOUDFRONT_MODULE_BODY: &str = r#"
+const internal = function (message) {
+    const error = new Error(message);
+    error.name = STORE_ERROR_NAME;
+    return error;
+};
 const held = function () {
     if (STORE === null) {
-        throw new Error(
+        throw internal(
             "this function is associated with no key value store, so there is none to read"
         );
     }
@@ -262,7 +292,7 @@ export default {
         if (named !== undefined && named !== null) {
             const asked = String(named);
             if (asked !== store.arn && asked !== store.id) {
-                throw new Error(
+                throw internal(
                     "'" +
                         asked +
                         "' is not the key value store this function is associated with"

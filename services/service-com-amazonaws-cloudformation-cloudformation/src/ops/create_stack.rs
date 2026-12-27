@@ -272,10 +272,6 @@ use crate::state::{status, StoredStack};
 /// it is also what the stack RECORDS about the create and what a later refusal states.
 const ON_FAILURE_DO_NOTHING: &str = crate::state::on_failure::DO_NOTHING;
 
-/// The `OnFailure` value that asks for the stack itself to go when its creation fails:
-/// "DELETE — Delete the stack if stack creation failed."
-const ON_FAILURE_DELETE: &str = "DELETE";
-
 // `CreateStackInput$StackName`'s documented rule lives in
 // `crate::state::validate_stack_name`, which `CreateChangeSet` holds a new stack's name
 // to as well; `Parameters` are resolved by the shared
@@ -1426,19 +1422,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 failure.clone(),
                             );
                         }
-                        let deletes_the_stack =
-                            input.on_failure.as_deref() == Some(ON_FAILURE_DELETE);
-                        if deletes_the_stack {
-                            stack.begin_transition(
-                                failed_at,
-                                status::DELETE_IN_PROGRESS,
-                                status::DELETE_COMPLETE,
-                                Some(crate::state::new_operation_id()),
-                                input.client_request_token.clone(),
-                            );
-                        } else {
-                            stack.begin_rollback(failed_at, failure);
-                        }
+                        // Which of the two unwinds the failure owes is the create's own
+                        // `OnFailure`, read off the stack that recorded it
+                        // ([`crate::state::StoredStack::begin_failed_create_unwind`]) — the
+                        // same reading every LATER failure of this create gets.
+                        stack.begin_failed_create_unwind(failed_at, failure);
                         // With the records the stack HOLDS, which is the set the removal
                         // reports a deletion of ([`crate::state::provisioning::unwind`]),
                         // and what that removal does with the `DeletionPolicy` of a resource

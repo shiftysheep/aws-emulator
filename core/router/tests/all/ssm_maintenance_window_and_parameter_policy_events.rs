@@ -1408,16 +1408,19 @@ fn instant_of(case: &str, text: &str) -> i64 {
 
 /// One row of [`a_notification_policy_announces_itself_while_the_parameter_stands`]: the case,
 /// the parameter's name, the notification's policy type, the lead its attributes state as
-/// `(count, unit)`, and how far ahead the expiration the document states stands.
+/// `(count, unit)`, how far ahead the expiration the document states stands, and the status
+/// every read reports that notification in once its announcement has been delivered.
 ///
-/// The notification's own status is not a per-row value: each row waits for its envelope, so
-/// its action has been carried out by the time the statuses are read.
+/// That status is a per-row value because it follows the instant the POLICY states rather than
+/// the instant this emulator announces it at: a lead whose own instant is still ahead of the
+/// read is pending, and one already behind it is applied.
 type NotificationRow = (
     &'static str,
     &'static str,
     &'static str,
     (u32, &'static str),
     Option<Duration>,
+    &'static str,
 );
 
 /// RULE: a parameter policy whose action is the ANNOUNCEMENT alone — a notification — is
@@ -1427,9 +1430,11 @@ type NotificationRow = (
 /// `detail` naming the parameter, the type the put stored it as, the policy's own text and the
 /// [`SUCCESS`] status of the action carried out. The announcement leaves every read of the
 /// parameter as it stands — its value still reads back, and each policy is reported in the
-/// status its OWN action has reached: a notification whose announcement has been made was
-/// applied, so it reports [`POLICY_FINISHED`], while an expiration, whose action is the
-/// deletion at the instant it states, is still owed and reports [`POLICY_PENDING`].
+/// status the instant IT STATES has reached: an expiration, whose instant is the `Timestamp` it
+/// carries, reports [`POLICY_PENDING`] while that instant is ahead, and a notification reports
+/// [`POLICY_PENDING`] while the lead it states is still ahead of the read and [`POLICY_FINISHED`]
+/// once that instant has passed — the span this emulator announces a lead within is its own
+/// convenience and advances no status.
 ///
 /// The rows differ along what the rule generalises over: the COUNT and the UNIT the lead is
 /// stated in, and how far out the instant that lead names falls
@@ -1450,18 +1455,20 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
     let hour = 60 * 60;
     let rows: [NotificationRow; 4] = [
         (
-            "a lead of an hour, before an expiration an hour and two minutes away",
+            "a lead of an hour, before an expiration three hours away",
             "/policies/lead-in-hours",
             "ExpirationNotification",
             (1, "Hours"),
-            Some(Duration::from_secs(hour + 120)),
+            Some(Duration::from_secs(3 * hour)),
+            POLICY_PENDING,
         ),
         (
-            "the same lead stated in days, before an expiration a day and two minutes away",
+            "the same lead stated in days, before an expiration three days away",
             "/policies/lead-in-days",
             "ExpirationNotification",
             (1, "Days"),
-            Some(Duration::from_secs(24 * hour + 120)),
+            Some(Duration::from_secs(3 * 24 * hour)),
+            POLICY_PENDING,
         ),
         (
             "a lead of six hours, before an expiration a week away",
@@ -1469,20 +1476,23 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
             "ExpirationNotification",
             (6, "Hours"),
             Some(Duration::from_secs(7 * 24 * hour)),
+            POLICY_PENDING,
         ),
         (
             // A lead longer than what is left of the parameter's life: the instant it states
             // is BEHIND the clock, so the announcement is made at that instant rather than
-            // within this emulator's span of the write.
+            // within this emulator's span of the write — and every read reports the policy as
+            // applied, because the instant it states has passed.
             "a lead of an hour, before an expiration two minutes away",
             "/policies/lead-already-due",
             "ExpirationNotification",
             (1, "Hours"),
             Some(Duration::from_secs(120)),
+            POLICY_FINISHED,
         ),
     ];
 
-    for (case, name, policy_type, (count, unit), expires_in) in rows {
+    for (case, name, policy_type, (count, unit), expires_in, notification_status) in rows {
         let (router, _engine) = build_router();
         let queue = given_rule_queue(
             &router,
@@ -1625,10 +1635,11 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
             );
         }
 
-        // And each policy is reported in the status its OWN action has reached: the
-        // notification announced itself, which is the whole of what it does, so it is applied —
-        // while the expiration, whose action is the deletion at the instant it states, is still
-        // owed.
+        // And each policy is reported in the status the instant IT states has reached: the
+        // expiration, whose instant is the `Timestamp` it carries, is still ahead and so is
+        // pending, and the notification is pending while the lead it states is ahead of this
+        // read and applied once that instant has passed — whichever instant the announcement
+        // itself was made at.
         let described = ssm(&router, case, "DescribeParameters", &json!({})).await;
         let metadata = described["Parameters"]
             .as_array()
@@ -1655,7 +1666,7 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
         if expiration.is_some() {
             wanted.push(("Expiration".to_string(), POLICY_PENDING.to_string()));
         }
-        wanted.push((policy_type.to_string(), POLICY_FINISHED.to_string()));
+        wanted.push((policy_type.to_string(), notification_status.to_string()));
         assert_eq!(
             reported, wanted,
             "case {case:?}: expected the statuses {wanted:?}, got {metadata}"

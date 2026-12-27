@@ -26,7 +26,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 // The router harness, the signing region, the account id and the URI encoder
 // every suite of this crate shares, so this one adds only its own rule.
 use super::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The form a submitted document is STORED and reported in: the service
@@ -657,6 +657,9 @@ async fn an_arn_that_names_no_policy_is_refused() {
         200,
         "expected DeleteCluster to succeed"
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what a cluster this endpoint holds nothing for answers.
+    poll_until_deleted(&emulator, &cluster_gone, "deleted-cluster").await;
 
     let never_minted = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/never-minted/\

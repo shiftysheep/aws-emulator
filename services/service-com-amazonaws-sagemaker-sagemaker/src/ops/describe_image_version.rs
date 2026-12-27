@@ -212,17 +212,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(selected) = selected else {
             // Whether the image itself is unknown or it holds no version matching the
-            // selection, the resource being accessed is not found, and the refusal names
-            // the resource the REQUEST ADDRESSED: a version named by its number by that
-            // version's own ARN — even when the image it would belong to is the missing
-            // part — and a selection that determines no version ARN by the image, or by
-            // what of the image could not be resolved.
+            // selection, the resource being accessed is not found. This reader resolves the
+            // PARENT IMAGE first: an `ImageName` nothing is stored under is refused about the
+            // image itself, and a stored image's missing version by that version's own ARN or
+            // by what of the image could not be resolved.
             let region = crate::state::request_region(ctx);
             let selector = crate::state::ImageVersionSelector::from_request(
                 input.version,
                 input.alias.as_deref(),
             );
             let message = selector.not_found_message(
+                crate::state::MissingVersionSubject::ParentImage,
                 &region,
                 &input.image_name,
                 store.images.contains_key(&input.image_name),

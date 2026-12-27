@@ -173,6 +173,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "The ARN of the layer version": a layer's NAME is bounded wherever it appears, and
+        // this member's own expression writes the ARN's name run unbounded, so an ARN carrying
+        // a longer name satisfies the boundary and still names no layer version — a parameter
+        // error stated before anything is looked up
+        // (`crate::state::invalid_layer_version_refusal`), so a caller can tell a mistyped ARN
+        // from a layer it has not published.
+        if let Some(message) = crate::state::invalid_layer_version_refusal(&input.arn) {
+            return Err(
+                GetLayerVersionByArnErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        r#type: None,
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The ARN of the layer version": the boundary has already refused any value
         // outside the two forms the model's `LayerVersionArn` pattern admits, so what
         // reaches here either names a published version or names a version number no

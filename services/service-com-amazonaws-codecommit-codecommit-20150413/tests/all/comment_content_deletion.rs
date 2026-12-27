@@ -94,11 +94,23 @@ fn delete_cases() -> Vec<DeleteCase> {
     ]
 }
 
+/// The after side of the comparison a row is filed under: the fixture's tip
+/// commit, or — where the row names no before commit — the repository's INITIAL
+/// commit, since that is the one comparison a request may name with no before side
+/// at all.
+fn after_side(fixture: &Fixture, case: &DeleteCase) -> String {
+    if case.with_before {
+        fixture.after_commit.clone()
+    } else {
+        fixture.before_commit.clone()
+    }
+}
+
 /// Post one row's comment and report the id it was minted under.
 async fn post(fixture: &Fixture, case: &DeleteCase) -> String {
     let mut input = json!({
         "repositoryName": fixture.repository,
-        "afterCommitId": fixture.after_commit,
+        "afterCommitId": after_side(fixture, case),
         "content": case.content,
         "clientRequestToken": crate::wire::fresh_client_request_token(),
     });
@@ -127,7 +139,7 @@ async fn post(fixture: &Fixture, case: &DeleteCase) -> String {
 async fn read_back(fixture: &Fixture, case: &DeleteCase, comment_id: &str) -> Value {
     let mut input = json!({
         "repositoryName": fixture.repository,
-        "afterCommitId": fixture.after_commit,
+        "afterCommitId": after_side(fixture, case),
     });
     if case.with_before {
         input["beforeCommitId"] = json!(fixture.before_commit);

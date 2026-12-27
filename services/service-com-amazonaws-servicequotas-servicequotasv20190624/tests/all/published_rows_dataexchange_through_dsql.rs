@@ -327,9 +327,9 @@ const ROWS: &[Row] = &[
     // The CONCURRENCY planes of the two remaining job kinds — the jobs that export REVISIONS
     // to Amazon S3, a different plane from the jobs that export assets there, and the jobs
     // that import assets from Amazon Redshift datashares — each published as fixed like the
-    // rest of that class and at the limit stated under its own code. Neither row's own
-    // sentence is among the data available here, so each carries the class's wording and only
-    // the bound is asserted on it.
+    // rest of that class and at the limit stated under its own code. The export row's own
+    // sentence is not among the data available here, so it carries the class's wording and
+    // only the bound is asserted on it.
     Row {
         catalog_worded: true,
         ..row(
@@ -342,18 +342,22 @@ const ROWS: &[Row] = &[
             None,
         )
     },
-    Row {
-        catalog_worded: true,
-        ..row(
-            "dataexchange",
-            "L-9D7AE86C",
-            "Concurrent in progress jobs to import assets from Amazon Redshift datashares",
-            10.0,
-            "None",
-            false,
-            None,
-        )
-    },
+    // The datashare-IMPORT plane of the same class, whose own sentence that listing DOES
+    // state: it names what the job imports — the datashares themselves — where the quota's
+    // name counts the assets the import brings in, so the row publishes the stated sentence
+    // rather than the one its name would word.
+    row(
+        "dataexchange",
+        "L-9D7AE86C",
+        "Concurrent in progress jobs to import assets from Amazon Redshift datashares",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to import Amazon Redshift datashares.",
+        ),
+    ),
     // Two more planes of the job-CONCURRENCY class, published as fixed like the rest of it:
     // the jobs that export assets to Amazon S3, whose sentence spells the counted job status
     // out in full, and the jobs that delete data grants, whose sentence abbreviates it — each
@@ -458,6 +462,56 @@ const ROWS: &[Row] = &[
         "None",
         true,
         Some("The maximum number of data sets per account."),
+    ),
+    // The two Amazon Redshift DATASHARE ASSET planes: the assets ONE REVISION may contain,
+    // published as adjustable in the one form this service words a count of a container in,
+    // and the assets ONE IMPORT JOB may bring in from Redshift, published as fixed at half
+    // that limit in the form it words a per-job asset count in — one kind of asset counted on
+    // two planes, each under its own code.
+    row(
+        "dataexchange",
+        "L-9961D71E",
+        "Amazon Redshift datashare assets per revision",
+        20.0,
+        "None",
+        true,
+        Some(
+            "The maximum number of Amazon Redshift datashare assets that a single revision \
+             can contain.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-2BA57A8A",
+        "Amazon Redshift datashare assets per import job from Redshift",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of Amazon Redshift datashare assets you can import from \
+             Redshift in a single job.",
+        ),
+    ),
+    // The two EVENT ACTION planes, both published as adjustable: the AUTO EXPORT actions of
+    // one data set and the actions of the whole ACCOUNT, two planes of one kind of resource at
+    // limits an order of magnitude apart, each with the sentence published under its own code.
+    row(
+        "dataexchange",
+        "L-7053BE85",
+        "Auto export event actions per data set",
+        5.0,
+        "None",
+        true,
+        Some("The maximum number of auto export event actions per data set."),
+    ),
+    row(
+        "dataexchange",
+        "L-8EB7960E",
+        "Event actions per account",
+        50.0,
+        "None",
+        true,
+        Some("The maximum number of event actions per account."),
     ),
     // Data Pipeline publishes the same measure — UTF-8 bytes — on a field's VALUE and on
     // its NAME, each under its own code with its own limit, beside the retry and

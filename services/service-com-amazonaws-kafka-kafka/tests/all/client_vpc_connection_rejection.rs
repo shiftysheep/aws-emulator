@@ -34,9 +34,10 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    poll_until_active, poll_until_vpc_connection_reports, sleep_past_activation,
-    sleep_past_vpc_connection_activation, sleep_past_vpc_connection_rejection, ClusterRequest,
-    ConnectionRequest, Emulator, Reply, ACCOUNT, REGION,
+    poll_until_active, poll_until_deleted, poll_until_vpc_connection_reports,
+    sleep_past_activation, sleep_past_vpc_connection_activation,
+    sleep_past_vpc_connection_rejection, ClusterRequest, ConnectionRequest, Emulator, Reply,
+    ACCOUNT, REGION,
 };
 
 /// The `VpcConnectionState` a connection in service carries.
@@ -778,6 +779,9 @@ async fn a_cluster_this_endpoint_holds_no_record_of_reaches_no_grant() {
         "case \"a-released-cluster\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what a cluster this endpoint holds no record of answers.
+    poll_until_deleted(&emulator, &released, "a-released-cluster").await;
 
     // `(case, the endpoint's region, the cluster ARN, the connection member)`.
     let mut rows: Vec<(String, &str, String, String)> = vec![

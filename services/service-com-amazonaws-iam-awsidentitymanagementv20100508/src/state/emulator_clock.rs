@@ -54,3 +54,19 @@ pub fn clock_now<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         .unwrap_or_default();
     ::aws_smithy_types::DateTime::from_millis(since_epoch.as_millis() as i64)
 }
+
+/// What the emulator's clock reads, as a wall-clock instant rather than as the modelled
+/// timestamp type ([`clock_now`]).
+///
+/// What a fact decided by COUNTING from the UNIX epoch reads: the time step a one-time pass code
+/// belongs to is `floor(unix seconds / step)`, so it has to be counted from the same clock every
+/// other time-dependent fact of this service is decided against rather than from the process
+/// clock, or a caller and this service disagree about which step they are in. An instant the
+/// modelled timestamp cannot be converted back from — which no reading of this clock is — leaves
+/// the process clock as the reading rather than failing.
+pub fn clock_now_system<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+) -> ::std::time::SystemTime {
+    ::std::time::SystemTime::try_from(clock_now(engine))
+        .unwrap_or_else(|_| ::std::time::SystemTime::now())
+}

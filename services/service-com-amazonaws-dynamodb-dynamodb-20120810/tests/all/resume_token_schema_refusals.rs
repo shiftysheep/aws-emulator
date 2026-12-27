@@ -9,13 +9,9 @@
 //! attribute the schema declares no key for, carries one beside the key, LEAVES A DECLARED
 //! KEY ATTRIBUTE OUT, carries no attribute at all, or carries exactly that schema's key
 //! attributes while stating one of the TABLE's in another TYPE than the schema declares.
-//! The read that DETAILS a mismatch against the TABLE's key schema (`Scan`) states that
-//! mismatch behind the sentence for every token that STATES a key element the schema does not
-//! match — an attribute it declares no key for, a spare attribute beside the key, a declared
-//! element left out, or one of another type — and the sentence alone for a token carrying no
-//! attribute at all; on an INDEX cursor the sentence
-//! stands alone for a cursor SHORT of an element either schema declares, since an index
-//! cursor carries both schemas' key attributes.
+//! Both reads state that one sentence, and nothing after it, for every one of those shapes:
+//! the key schema's own mismatch clause belongs to a `Key` MEMBER rather than behind this
+//! sentence.
 //!
 //! The one element of an index cursor stated further is a key attribute the KEY SCHEMA of the
 //! index being paged declares, carrying another type than the table's `AttributeDefinitions`
@@ -44,11 +40,9 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 const INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's refusal of a token that carries exactly the key attributes of the schema being
-/// paged while stating one of the TABLE's in another type than that schema declares: the
-/// invalid-token sentence with the key schema's own mismatch
-/// behind it, with nothing about the element or the two types in it.
-const TYPE_MISMATCH: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// paged while stating one of the TABLE's in another type than that schema declares: the same
+/// invalid-token sentence, every token that is no key of that schema earning the one message.
+const TYPE_MISMATCH: &str = INVALID;
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a
 /// row both reads state alike.

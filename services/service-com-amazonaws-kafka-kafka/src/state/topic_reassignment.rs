@@ -421,7 +421,7 @@ impl ComAmazonawsKafkaKafkaState {
             topics_to_exclude,
             client_token,
         } = requested;
-        let cluster = self.cluster_in(region, cluster_arn)?;
+        let cluster = self.cluster_in(region, cluster_arn, now)?;
         let cluster_name = cluster.name.clone();
         let cluster_region = cluster.region.clone();
         let cluster_arn = cluster.arn.clone();

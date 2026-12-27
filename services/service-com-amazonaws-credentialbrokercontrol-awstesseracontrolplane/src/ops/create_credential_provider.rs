@@ -182,18 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .identity_center_configuration
                 .as_ref()
                 .map(|configuration| configuration.idc_instance_arn.clone());
-            // Minted here, once, by the create that mints the provider: the secrets
-            // this service manages for it are named with it, and the provider's record
-            // keeps it so a later update writes those same secrets.
-            let secret_discriminator =
-                store.mint_managed_secret_discriminator(&pool_id, &input.name, now);
             crate::state::provider_configuration::PoolContext {
                 engine: &*self.engine,
                 pool_id,
                 pool_arn,
                 encryption_configuration,
                 idc_instance_arn,
-                secret_discriminator,
             }
         };
 
@@ -224,7 +218,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 provider_type,
                 provider_configuration,
                 authorization_server_issuer,
-                managed_secret_discriminator: pool_context.secret_discriminator.clone(),
                 tags,
             },
         );

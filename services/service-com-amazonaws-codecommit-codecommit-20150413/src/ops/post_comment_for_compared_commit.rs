@@ -407,6 +407,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A comparison that names only its after side: admissible only where that
+        // commit is where the repository's history starts, since a comparison's
+        // before side is the version it starts from. The rule and its wording are
+        // `crate::state`'s ([`crate::state::omitted_before_commit_refusal`]), shared
+        // with the read of the same comparison's comments; this only raises the error
+        // THIS operation models for it, before anything is written.
+        if let Some(message) = crate::state::omitted_before_commit_refusal(
+            repository,
+            before_commit_id,
+            &input.after_commit_id,
+        ) {
+            return Err(
+                PostCommentForComparedCommitErrorModeled::InvalidCommitIdException(
+                    InvalidCommitIdException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The blobs of the commented file in each side of the comparison, read out
         // of the two commits' tree snapshots — the same anchoring every operation
         // that posts a comment uses.

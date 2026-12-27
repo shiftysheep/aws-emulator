@@ -10,7 +10,8 @@
 //! `STL_REPLACEMENTS` for the fields a `COPY` replaced an invalid UTF-8
 //! character in,
 //! `PG_TABLE_DEF` for how each column of each table is declared and stored,
-//! `PG_TABLES` for which tables the database holds and who owns them
+//! `PG_TABLES` for which tables the database holds and who owns them,
+//! `PG_CONSTRAINT` for the keys each of them declares
 //! — so the record has to be READABLE as tables of the database the queries ran
 //! in, not merely held somewhere.
 //!
@@ -49,6 +50,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "pg_table_def",
     "pg_tables",
     "pg_user",
+    "pg_constraint",
 ];
 
 /// The schema the system catalog's tables and views live in, which is the name a
@@ -198,6 +200,11 @@ pub struct SystemLog {
     /// `STL_LOAD_ERRORS` reports a load's target as the table's id, and a table
     /// keeps that id for as long as this database holds it.
     table_ids: Vec<String>,
+    /// The namespace ids this database has handed out, by the schema's name:
+    /// `PG_CONSTRAINT` reports the namespace a constraint belongs to as that
+    /// schema's id, and a schema keeps that id for as long as this database
+    /// holds it.
+    namespace_ids: Vec<String>,
 }
 
 impl SystemLog {
@@ -224,6 +231,26 @@ impl SystemLog {
         }
         self.table_ids.push(folded);
         FIRST_TABLE_ID.saturating_add(i64::try_from(self.table_ids.len() - 1).unwrap_or(0))
+    }
+
+    /// The namespace id this database holds the schema `schema` under, minting
+    /// one the first time it is asked for.
+    ///
+    /// A schema is an object of the catalog like a relation is, and the catalog
+    /// numbers it the same way: a name keeps its id for as long as the database
+    /// holds it, so two reads of one schema report one namespace.
+    pub fn namespace_id(&mut self, schema: &str) -> i64 {
+        let folded = schema.to_ascii_lowercase();
+        if let Some(position) = self.namespace_ids.iter().position(|held| *held == folded) {
+            return FIRST_NAMESPACE_ID.saturating_add(i64::try_from(position).unwrap_or(0));
+        }
+        // Bounded by the schemas one database may hold, as the table ids above
+        // are bounded by its tables.
+        if self.namespace_ids.len() >= MAX_NAMESPACE_IDS {
+            return FIRST_NAMESPACE_ID;
+        }
+        self.namespace_ids.push(folded);
+        FIRST_NAMESPACE_ID.saturating_add(i64::try_from(self.namespace_ids.len() - 1).unwrap_or(0))
     }
 
     /// Record one query this database ran.
@@ -267,6 +294,14 @@ const FIRST_TABLE_ID: i64 = 100_000;
 
 /// How many distinct table ids one database hands out.
 const MAX_TABLE_IDS: usize = 4_096;
+
+/// The id the first SCHEMA of a database is given. Numbered above the relation
+/// ids for the same reason those are numbered above the system objects': the
+/// catalog's own object ids start past the ones its own objects hold.
+const FIRST_NAMESPACE_ID: i64 = 200_000;
+
+/// How many distinct namespace ids one database hands out.
+const MAX_NAMESPACE_IDS: usize = 4_096;
 
 /// The system tables `sql` references, which are the ones a statement needs
 /// materialised before it runs.
@@ -326,6 +361,7 @@ pub fn materialise(
             }
             "pg_tables" => materialise_pg_tables(connection, storage)?,
             "pg_user" => materialise_pg_user(connection, storage)?,
+            "pg_constraint" => materialise_pg_constraint(connection, log, storage)?,
             _ => {}
         }
         // Each of these relations belongs to the system catalog's own schema, so
@@ -388,14 +424,7 @@ fn materialise_pg_tables(
     )?;
     // The engine's own catalog: the TABLES this database holds. Its own objects
     // are not tables of the database, so they are none of this.
-    let mut listing = connection.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-         ORDER BY name",
-    )?;
-    let held: Vec<String> = listing
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    drop(listing);
+    let held = held_relations(connection)?;
     let mut insert = connection.prepare(
         "INSERT INTO temp.pg_tables (schemaname, tablename, tableowner, tablespace, \
          hasindexes, hasrules, hastriggers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -440,6 +469,10 @@ pub struct CatalogueFacts<'a> {
     /// The PRINCIPALS the database holds, whose database USERS its catalog of
     /// users reports ([`super::database_principals`]).
     pub principals: &'a super::database_principals::Principals,
+    /// The CONSTRAINTS each table declared, which `PG_CONSTRAINT` reports and
+    /// the engine is handed the table without
+    /// ([`super::table_constraints`]).
+    pub constraints: &'a super::table_constraints::DeclaredConstraints,
 }
 
 impl CatalogueFacts<'_> {
@@ -507,6 +540,283 @@ fn materialise_pg_user(
 /// view reports: the password is not readable through the catalog.
 const MASKED_PASSWORD: &str = "********";
 
+/// `PG_CONSTRAINT`: the catalog relation of the CONSTRAINTS the database's
+/// tables declare.
+///
+/// One row per constraint a `CREATE TABLE` declared, read from the record of
+/// those declarations ([`super::table_constraints`]) and joined to the engine's
+/// own catalog, which is what decides which relations the database still holds
+/// and where each constrained column sits in its table. A table nothing declared
+/// a constraint for is in no answer; a `PRIMARY KEY` and a `UNIQUE` are in one,
+/// because this warehouse catalogues them without enforcing them.
+///
+/// The columns are the ones the relation carries on the PostgreSQL release
+/// Amazon Redshift is based on (8.0.2, the version its own `version()` reports):
+///
+/// * `conname`: the constraint's name, and `connamespace` the id of the schema
+///   it belongs to ([`SystemLog::namespace_id`]).
+/// * `contype`: which constraint it is, one letter
+///   ([`super::table_constraints::ConstraintKind::contype`]).
+/// * `condeferrable`, `condeferred`: false for every one of them. This dialect's
+///   `CREATE TABLE` has no `DEFERRABLE` clause at all, so every constraint it
+///   declares is the non-deferrable kind.
+/// * `conrelid`: the id of the table the constraint is on, which is the id every
+///   other catalogue view reports that table under ([`SystemLog::table_id`]),
+///   and `conkey` the positions of its columns in that table.
+/// * `confrelid` and `confkey`: the referenced table and the positions of its
+///   columns, for a FOREIGN KEY; zero and nothing for the other two kinds, which
+///   refer to nothing. A reference to a relation the database does not hold
+///   reports no referenced table, because there is none.
+/// * `confupdtype`, `confdeltype`: the action a foreign key takes on an update
+///   and on a delete of the referenced row. This dialect's `FOREIGN KEY` carries
+///   no `ON UPDATE`/`ON DELETE` clause, so a foreign key here takes the default
+///   one, which PostgreSQL records as `a` (no action); the other two kinds
+///   record no action at all.
+/// * `confmatchtype`: how a foreign key over several columns matches, which the
+///   same clause-less grammar leaves at PostgreSQL's unspecified match, recorded
+///   as `u`.
+/// * `contypid`: zero. It is "the domain this constraint is on", and this
+///   warehouse has no domains for a constraint to be on.
+/// * `consrc`: null. It carries the expression of a CHECK constraint, and this
+///   dialect's `CREATE TABLE` declares none.
+fn materialise_pg_constraint(
+    connection: &rusqlite::Connection,
+    log: &mut SystemLog,
+    facts: &CatalogueFacts<'_>,
+) -> rusqlite::Result<()> {
+    create(
+        connection,
+        "pg_constraint",
+        "conname VARCHAR(128), connamespace INTEGER, contype VARCHAR(1), \
+         condeferrable BOOLEAN, condeferred BOOLEAN, conrelid INTEGER, contypid INTEGER, \
+         confrelid INTEGER, confupdtype VARCHAR(1), confdeltype VARCHAR(1), \
+         confmatchtype VARCHAR(1), conkey VARCHAR(256), confkey VARCHAR(256), \
+         consrc VARCHAR(4000)",
+    )?;
+    let held = held_relations(connection)?;
+    let mut described: Vec<Vec<rusqlite::types::Value>> = Vec::new();
+    for name in &held {
+        if described.len() >= MAX_REPORTED_CONSTRAINTS {
+            break;
+        }
+        let (schema, table) = super::split_relation(name);
+        let declared = facts.constraints.declared(schema, table);
+        if declared.is_empty() {
+            continue;
+        }
+        let columns = relation_columns(connection, name);
+        for constraint in declared {
+            use rusqlite::types::Value;
+            let referenced = constraint
+                .references
+                .as_ref()
+                .map(|reference| reference.table.join("."))
+                .filter(|referenced| {
+                    held.iter()
+                        .any(|name| name.eq_ignore_ascii_case(referenced))
+                });
+            let referenced_columns = match (&constraint.references, &referenced) {
+                (Some(reference), Some(name)) => {
+                    positions(&relation_columns(connection, name), &reference.columns)
+                }
+                _ => None,
+            };
+            let foreign = constraint.references.is_some();
+            described.push(vec![
+                Value::Text(constraint.name.clone()),
+                Value::Integer(log.namespace_id(schema)),
+                Value::Text(constraint.kind.contype().to_string()),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(log.table_id(name)),
+                Value::Integer(NO_OBJECT),
+                referenced
+                    .as_deref()
+                    .map_or(Value::Integer(NO_OBJECT), |name| {
+                        Value::Integer(log.table_id(name))
+                    }),
+                Value::Text(action(foreign).to_string()),
+                Value::Text(action(foreign).to_string()),
+                Value::Text(match_type(foreign).to_string()),
+                positions(&columns, &constraint.columns)
+                    .map_or(Value::Null, Value::Text),
+                referenced_columns.map_or(Value::Null, Value::Text),
+                Value::Null,
+            ]);
+        }
+    }
+    let mut insert = connection.prepare(
+        "INSERT INTO temp.pg_constraint (conname, connamespace, contype, condeferrable, \
+         condeferred, conrelid, contypid, confrelid, confupdtype, confdeltype, confmatchtype, \
+         conkey, confkey, consrc) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    )?;
+    for row in described {
+        insert.execute(rusqlite::params_from_iter(row))?;
+    }
+    Ok(())
+}
+
+/// The object id a catalog column carries when it names NO object: zero, which
+/// is what PostgreSQL's catalog records in an `oid` column for "none".
+const NO_OBJECT: i64 = 0;
+
+/// How many constraints ONE materialisation of `PG_CONSTRAINT` reports, bounded
+/// here as every other thing a caller can multiply in this module is: the
+/// relation is rebuilt before each statement that reads it, so what it costs to
+/// build is bounded whatever the caller's tables declare.
+const MAX_REPORTED_CONSTRAINTS: usize = 100_000;
+
+/// `confupdtype`/`confdeltype`: the action a foreign key takes, which is
+/// PostgreSQL's `a` (no action) for a declaration that names none, and no action
+/// at all for a constraint that refers to nothing.
+fn action(foreign: bool) -> &'static str {
+    if foreign {
+        "a"
+    } else {
+        " "
+    }
+}
+
+/// `confmatchtype`: how a foreign key over several columns matches, which is
+/// PostgreSQL's `u` (unspecified) for a declaration that names no `MATCH`
+/// clause, and nothing for a constraint that refers to nothing.
+fn match_type(foreign: bool) -> &'static str {
+    if foreign {
+        "u"
+    } else {
+        " "
+    }
+}
+
+/// The relations the ENGINE's own catalog holds, in name order: the TABLES of
+/// this DATABASE, which are the ones every view in this module reports, the ones
+/// a declared constraint can be on, and the ones a relation name resolves to.
+///
+/// The ONE reading of which relations the database holds, so no two views of it
+/// can disagree. The engine's own objects (`sqlite_`) and the temporary
+/// relations of a connection (`pg_temp_`, see [`super::connections`]) are not
+/// relations of the database's catalog, so neither is in any answer built from
+/// it — the same relations the reading the standard catalogue is built from
+/// reports ([`super::wire_front_end::declared_columns_of`]).
+fn held_relations(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let mut listing = connection.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+         AND name NOT LIKE 'pg\\_temp\\_%' ESCAPE '\\' ORDER BY name",
+    )?;
+    let held = listing
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    drop(listing);
+    Ok(held)
+}
+
+/// The columns the relation `name` carries, in the order it declares them, read
+/// off the engine's own answer about that relation. Empty for a relation the
+/// engine cannot prepare a read of.
+fn relation_columns(connection: &rusqlite::Connection, name: &str) -> Vec<String> {
+    let quoted = name.replace('"', "\"\"");
+    let Ok(probe) = connection.prepare(&format!("SELECT * FROM \"{quoted}\" LIMIT 0")) else {
+        return Vec::new();
+    };
+    probe
+        .columns()
+        .map(|column| column.name().to_string())
+        .collect()
+}
+
+/// The POSITIONS of `named` among `columns`, rendered as the array of column
+/// numbers a catalog key column carries (`{1,3}`), counted from one.
+///
+/// `None` when the relation names no column at all, or when one of the named
+/// columns is not among them: a key over a column that is not there holds no
+/// position for it.
+fn positions(columns: &[String], named: &[String]) -> Option<String> {
+    if named.is_empty() {
+        return None;
+    }
+    let mut numbers: Vec<String> = Vec::with_capacity(named.len());
+    for name in named {
+        let at = columns
+            .iter()
+            .position(|held| held.eq_ignore_ascii_case(name))?;
+        numbers.push((at + 1).to_string());
+    }
+    Some(format!("{{{}}}", numbers.join(",")))
+}
+
+/// The engine function a cast to `regclass` is carried out by
+/// ([`super::redshift_sql`] is where the cast is re-spelled as a call to it).
+///
+/// It is no name of the warehouse's own SQL: the leading underscores mark it as
+/// a name this crate writes into a statement of its own, so a statement of the
+/// caller's cannot be mistaken for one that rewriting produced.
+pub const REGCLASS_FUNCTION: &str = "__redshift_regclass";
+
+/// Bind the `regclass` resolution on `connection` to the relations this database
+/// holds NOW.
+///
+/// `<name>::regclass` is how a client names a relation where the catalog wants
+/// its object id: PostgreSQL's `regclass` type takes a relation name on the way
+/// in and holds the id of that relation, which is what `PG_CONSTRAINT.conrelid`
+/// and every other `oid` column of the catalog carries. So the resolution is a
+/// fact of the CATALOG rather than of the arguments, and is bound per statement
+/// for the same reason the session functions are ([`super::functions`]): the
+/// relation a name resolves to is the one the database holds when the statement
+/// runs.
+///
+/// A name the database holds no relation under resolves to nothing, which is the
+/// error PostgreSQL answers such a cast with rather than an id of its own.
+pub fn bind_regclass(
+    connection: &rusqlite::Connection,
+    log: &mut SystemLog,
+) -> rusqlite::Result<()> {
+    let held = held_relations(connection)?;
+    let resolved: Vec<(String, i64)> = held
+        .iter()
+        .map(|name| (name.to_ascii_lowercase(), log.table_id(name)))
+        .collect();
+    connection.create_scalar_function(
+        REGCLASS_FUNCTION,
+        1,
+        ::rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            let written = match ctx.get_raw(0) {
+                ::rusqlite::types::ValueRef::Null => return Ok(None),
+                ::rusqlite::types::ValueRef::Text(bytes)
+                | ::rusqlite::types::ValueRef::Blob(bytes) => {
+                    String::from_utf8_lossy(bytes).into_owned()
+                }
+                ::rusqlite::types::ValueRef::Integer(value) => value.to_string(),
+                ::rusqlite::types::ValueRef::Real(value) => value.to_string(),
+            };
+            let sought = engine_relation_name(&written);
+            resolved
+                .iter()
+                .find(|(held, _id)| *held == sought)
+                .map(|(_held, id)| Some(*id))
+                .ok_or_else(|| {
+                    ::rusqlite::Error::UserFunctionError(
+                        format!("relation \"{written}\" does not exist").into(),
+                    )
+                })
+        },
+    )
+}
+
+/// The ENGINE name a relation written in a `regclass` cast addresses: the name
+/// folded to one case, with the DEFAULT schema's qualifier dropped — this
+/// engine holds a relation of that schema under its bare name
+/// ([`super::redshift_sql::engine_table_name`]), so `public.orders` and `orders`
+/// name one relation, exactly as the search path makes them.
+fn engine_relation_name(written: &str) -> String {
+    let folded = written.trim().to_ascii_lowercase();
+    match folded.split_once('.') {
+        Some((schema, table)) if schema == super::DEFAULT_SCHEMA => table.to_string(),
+        _ => folded,
+    }
+}
+
 /// `PG_TABLE_DEF`: "information about table columns".
 ///
 /// One row per column of each table the database holds, read off the engine's
@@ -531,7 +841,7 @@ fn materialise_table_def(
     )?;
     let mut listing = connection.prepare(
         "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-         ORDER BY name",
+         AND name NOT LIKE 'pg\\_temp\\_%' ESCAPE '\\' ORDER BY name",
     )?;
     let held: Vec<(String, Option<String>)> = listing
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
@@ -627,7 +937,8 @@ fn materialise_table_info(
     // is the same list the Data API's catalog operations read.
     let mut listing = connection.prepare(
         "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') \
-         AND name NOT LIKE 'sqlite_%' ORDER BY name",
+         AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'pg\\_temp\\_%' ESCAPE '\\' \
+         ORDER BY name",
     )?;
     let held: Vec<String> = listing
         .query_map([], |row| row.get::<_, String>(0))?
@@ -1028,14 +1339,7 @@ fn materialise_blocklist(
     // The engine's own catalog: the tables this database holds, which is the
     // same list its catalog operations read. A view stores no block of its own,
     // so only tables are listed.
-    let mut listing = connection.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-         ORDER BY name",
-    )?;
-    let held: Vec<String> = listing
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    drop(listing);
+    let held = held_relations(connection)?;
     let mut blocks: Vec<(i64, Vec<storage_blocks::ColumnStorage>)> = Vec::new();
     for name in held {
         // A relation the engine cannot prepare a read of holds no block this

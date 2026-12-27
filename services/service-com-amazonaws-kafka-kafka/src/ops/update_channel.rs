@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fixed not-found sentence, whatever the rest of the request looks like.
         // Every channel operation applies this gate first, so one ghost cluster
         // yields one refusal across the whole channel surface.
-        if state.cluster_in(&region, &input.cluster_arn).is_none() {
+        if state.cluster_in(&region, &input.cluster_arn, now).is_none() {
             return Err(
                 UpdateChannelErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),

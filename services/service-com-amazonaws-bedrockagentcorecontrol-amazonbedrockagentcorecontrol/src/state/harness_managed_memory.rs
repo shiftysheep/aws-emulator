@@ -165,6 +165,11 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             // memory itself carries: "Customer-managed KMS key. Defaults to Amazon Web
             // Services-owned key", which the memory reports as none of the caller's.
             encryption_key_arn: requested.encryption_key_arn.clone(),
+            // A memory the HARNESS plane mints is created inside this store, which is reached
+            // with no call on another service available, so it holds no grant of its own: the
+            // authorization a memory's key needs is taken where the key can be reached, which
+            // is the memory's own create (`crate::state::memory_encryption_key`).
+            kms_grants: Vec::new(),
             memory_execution_role_arn: None,
             event_expiry_duration,
             created_at: now,

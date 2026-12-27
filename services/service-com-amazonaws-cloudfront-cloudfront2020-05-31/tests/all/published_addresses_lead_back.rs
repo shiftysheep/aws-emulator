@@ -3,17 +3,24 @@
 //! Every address this service PUBLISHES for a client to DIAL leads back to this emulator —
 //! the regression guard for the one rule those members have oscillated on.
 //!
-//! RULE: a member that publishes an address a client then dials — `Distribution$DomainName`
-//! ("the distribution's CloudFront domain name") and `ConnectionGroup$RoutingEndpoint` ("the
-//! routing endpoint, also known as the DNS name, that is assigned to the connection group") —
-//! carries an address THIS emulator answers on: the authority of the listener this service
-//! opened for that resource ([`crate::distribution_lifecycle::is_reachable_authority`]), and
-//! never a name in a zone Amazon Web Services publishes endpoints in — its own service zones,
-//! or the `cloudfront.net` zone CloudFront assigns its resources names in — which resolves
-//! nowhere near the machine this process runs on, so a client handed one reaches no resource
-//! and may leave the emulated environment carrying the credentials it holds.
+//! RULE: a member that publishes an address a client then DIALS — `Distribution$DomainName`
+//! ("the distribution's CloudFront domain name") — carries an address THIS emulator answers on:
+//! the authority of the listener this service opened for that resource
+//! ([`crate::distribution_lifecycle::is_reachable_authority`]), and never a name in a zone
+//! Amazon Web Services publishes endpoints in — its own service zones, or the `cloudfront.net`
+//! zone CloudFront assigns its resources names in — which resolves nowhere near the machine
+//! this process runs on, so a client handed one reaches no resource and may leave the emulated
+//! environment carrying the credentials it holds.
 //!
-//! The rows span what the rule generalises over: WHICH member publishes the address (two
+//! `ConnectionGroup$RoutingEndpoint` is NOT such a member and is held to the other rule: it is
+//! "the routing endpoint (also known as the DNS name) that is assigned to the connection group",
+//! the TARGET a DNS record for a tenant's domain is pointed at rather than an address anything
+//! dials as given, so it carries a host name in CloudFront's own zone
+//! ([`crate::published_routing_endpoint`], which owns that rule) — and the address its tenants'
+//! viewers are served at, which IS dialled, is no modelled member at all. Both are asserted
+//! here, so neither rule can drift into the other's member.
+//!
+//! The rows span what the rule generalises over: WHICH member publishes the value (two
 //! resources, each given a listener of its own by a different create) and the address the
 //! create was REACHED at (the emulator's own endpoint as a loopback LITERAL and as a loopback
 //! NAME, each on a port of its own, and this service's published host in its global and its
@@ -39,6 +46,7 @@ use crate::announced_location_uri::addressed_hosts;
 use crate::distribution_lifecycle::{
     call_from_host, config, emulator, is_reachable_authority, Answer, API_VERSION,
 };
+use crate::published_routing_endpoint::is_dns_name;
 
 /// Whether `host` names a zone no client of this emulator resolves to this process: an
 /// endpoint Amazon Web Services publishes its own services at
@@ -165,8 +173,8 @@ async fn every_published_address_leads_back_to_this_emulator() {
             text(&read, "DomainName")
         );
 
-        // A CONNECTION GROUP publishes the address a tenant's own domain is pointed at, which
-        // is the same kind of value and so follows the same rule.
+        // A CONNECTION GROUP publishes the DNS name a tenant's own domain is pointed at, which
+        // is the other rule: a host name in CloudFront's own zone, and no address at all.
         let group = created(
             &router,
             case,
@@ -176,7 +184,16 @@ async fn every_published_address_leads_back_to_this_emulator() {
         )
         .await;
         let routing_endpoint = text(&group, "RoutingEndpoint");
-        assert_leads_back(case, "ConnectionGroup$RoutingEndpoint", &routing_endpoint);
+        assert!(
+            is_dns_name(&routing_endpoint) && names_a_zone_aws_serves(&routing_endpoint),
+            "case {case}: expected ConnectionGroup$RoutingEndpoint to publish a host name in \
+             CloudFront's own zone, got {routing_endpoint:?}"
+        );
+        assert!(
+            !is_reachable_authority(&routing_endpoint),
+            "case {case}: expected ConnectionGroup$RoutingEndpoint to publish no address \
+             literal, got {routing_endpoint:?}"
+        );
         let group_id = text(&group, "Id");
         let read_group = call_from_host(
             &router,
@@ -199,11 +216,11 @@ async fn every_published_address_leads_back_to_this_emulator() {
             text(&read_group, "RoutingEndpoint")
         );
 
-        // Two resources of this service never publish one another's address: each is served
-        // on a listener of its own.
+        // Two resources of this service never publish one another's value: each is given a
+        // listener of its own, and the two members are not even the same kind of value.
         assert_ne!(
             domain, routing_endpoint,
-            "case {case}: expected each resource to publish an address of its own, got \
+            "case {case}: expected each resource to publish a value of its own, got \
              {domain:?} twice"
         );
     }

@@ -1097,12 +1097,32 @@ async fn an_applied_checkpoint_records_its_updates_and_rotates_the_token() {
             current_token(&engine, function, &name)
         );
         // "Updated execution state information that includes any changes that occurred since
-        // the last checkpoint, such as completed callbacks or expired timers": nothing of
-        // this execution completed between its checkpoints without a checkpoint of its own.
+        // the last checkpoint": nothing of this execution completed between its checkpoints
+        // without a checkpoint of its own, so what the answer reports is the operations THIS
+        // checkpoint's own updates left in a new state — one entry per operation the updates
+        // named, whatever how many updates named it (the whole rule is asserted over its class
+        // in `crate::durable_checkpoint_updated_state`).
+        let mut named: Vec<String> = Vec::new();
+        for update in row.updates.as_array().cloned().unwrap_or_default() {
+            if let Some(id) = update["Id"].as_str().map(str::to_string) {
+                if !named.contains(&id) {
+                    named.push(id);
+                }
+            }
+        }
+        let reported: Vec<String> = applied
+            .json()
+            .pointer("/NewExecutionState/Operations")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|operation| operation["Id"].as_str().map(str::to_string))
+            .collect();
         assert_eq!(
-            applied.json().get("NewExecutionState"),
-            Some(&json!({ "Operations": [] })),
-            "case {:?}: expected the updated state to report no operation, got {}",
+            reported,
+            named,
+            "case {:?}: expected the operations these updates left in a new state, got {}",
             row.case,
             String::from_utf8_lossy(&applied.body)
         );

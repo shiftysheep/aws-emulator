@@ -126,9 +126,12 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
     // of the answer: a standard integration's is the BACKEND answer its own responses map,
     // and a proxy integration's IS the method response.
     let endpoint_type = record.and_then(http_endpoint);
-    let Some(passed_on) =
-        record.and_then(|record| onward_request(record, simulated, SIMULATED_HOP, call, api_id))
-    else {
+    // What the integration REQUEST's own template stated about this call, filled when that
+    // request is built below.
+    let mut stated = mapping_template::StatedOverrides::default();
+    let Some(passed_on) = record.and_then(|record| {
+        onward_request(record, simulated, SIMULATED_HOP, call, api_id, &mut stated)
+    }) else {
         // The integration names no HTTP endpoint at all, so it is performed from the api's
         // own records (or by making the call an AWS integration names).
         return performed_integration(ctx, region, Some(method), call).await;
@@ -219,5 +222,6 @@ pub(crate) async fn performed<Eng: Send + Sync + 'static>(
             sent_headers: Vec::new(),
             received,
         }),
+        stated,
     })
 }

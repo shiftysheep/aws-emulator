@@ -1446,9 +1446,12 @@ async fn list_functions_pages_over_every_version_without_losing_one() {
     }
     make_activation_due(&engine);
 
+    // Every entry of a listing of VERSIONS is named by the version it reports, the
+    // unpublished one included, so the `$LATEST` entry carries the function's ARN qualified
+    // by that label (`crate::qualifier_scope_and_weighted_alias_agreement` states the rule).
     let mut expected: Vec<String> = Vec::new();
     for name in names {
-        expected.push(function_arn(name));
+        expected.push(format!("{}:$LATEST", function_arn(name)));
         expected.push(format!("{}:1", function_arn(name)));
     }
     expected.sort();

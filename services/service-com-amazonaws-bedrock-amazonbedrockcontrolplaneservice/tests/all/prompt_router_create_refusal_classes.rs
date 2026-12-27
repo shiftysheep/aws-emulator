@@ -8,7 +8,8 @@
 //! with that fault's own sentence — a value the service cannot READ is a value this service
 //! cannot take, so it is reported as `ValidationException` in its own requirement; a create
 //! under a `promptRouterName` another LIVE router of the account and region holds asks for a
-//! name a router that already exists has taken, so it is the resource-state `ConflictException`,
+//! name a router that already exists has taken, so it too is reported as
+//! `ValidationException`,
 //! in the
 //! already-exists sentence naming the name asked for and the id of the router holding it; and
 //! a `tags`
@@ -23,9 +24,8 @@
 //!
 //! Grounding: `smithy_query(query="operation",operation="CreatePromptRouter")` declares
 //! `ValidationException` ("Input validation failed. Check your request parameters and retry
-//! the request."), `ConflictException` ("Error occurred because of a conflict while
-//! performing an operation") and `TooManyTagsException` ("The request contains more tags than
-//! can be associated with a resource (50 tags per resource)") all with `@httpError 400`;
+//! the request.") and `TooManyTagsException` ("The request contains more tags than
+//! can be associated with a resource (50 tags per resource)") both with `@httpError 400`;
 //! `promptRouterName` is documented "The name must be unique within your Amazon Web Services
 //! account in the current region"
 //! (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
@@ -338,10 +338,7 @@ async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_bel
             Fault::QualityStep => quality_step_message(),
             Fault::EmptyModels => EMPTY_MODELS_MESSAGE.to_string(),
             Fault::TagQuota => request_list_sentence(),
-            Fault::HeldName => already_exists(
-                &name,
-                crate::prompt_router_name_collision_is_a_conflict::router_id(&held_arn),
-            ),
+            Fault::HeldName => already_exists(&name),
         };
         let stated = reply
             .body

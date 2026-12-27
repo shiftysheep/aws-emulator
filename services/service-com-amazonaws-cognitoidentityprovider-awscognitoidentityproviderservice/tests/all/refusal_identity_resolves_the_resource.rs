@@ -688,9 +688,9 @@ async fn a_secret_hash_is_refused_by_an_app_client_configured_with_no_secret() {
 }
 
 /// RULE: a delete of a user pool domain RESOLVES the pair it was given rather than judging
-/// the name's grammar, so every pair that resolves to no domain of the named pool — a name of
-/// neither documented form, a well-formed name the pool holds no domain under, and one
-/// ANOTHER pool holds — earns the one sentence for a pair that names no domain and no pool.
+/// the name's grammar, so a name of neither documented form and a well-formed name the pool
+/// holds no domain under earn the one sentence for a pair that names no domain and no pool,
+/// while a name ANOTHER pool holds a live domain under is the configuration mismatch it is.
 #[tokio::test]
 async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
     let emulator = emulator();

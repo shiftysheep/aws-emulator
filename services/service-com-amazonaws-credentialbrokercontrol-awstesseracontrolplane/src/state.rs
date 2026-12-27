@@ -299,12 +299,6 @@ pub struct Provider {
     /// held here for the broker's DATA plane, which obtains tokens from that server
     /// and has only the provider's record to learn it from.
     pub authorization_server_issuer: Option<String>,
-    /// The discriminator the secrets this service manages for THIS provider are named
-    /// with ([`managed_secrets::managed_secret_name`]): minted once, by the create
-    /// that minted the provider, and kept here so a later write of the provider's
-    /// material goes into the secret of the same name rather than leaving a second
-    /// secret behind it.
-    pub managed_secret_discriminator: String,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -592,9 +586,6 @@ pub struct NewProvider {
     /// The issuer of the authorization server that configuration names, as the create
     /// derived it ([`provider_configuration::authorization_server_issuer`]).
     pub authorization_server_issuer: Option<String>,
-    /// The discriminator the secrets of this provider are named with, as the create
-    /// minted it ([`ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState::mint_managed_secret_discriminator`]).
-    pub managed_secret_discriminator: String,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -698,10 +689,6 @@ pub struct ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
     /// that is unique across the store satisfies that and keeps a bare id of
     /// another pool's provider from resolving in this one.
     provider_id_seq: u64,
-    /// The counter the discriminator of a provider's managed secrets is derived from,
-    /// so two providers of one name created at the same instant still name distinct
-    /// secrets.
-    secret_mint_seq: u64,
 }
 
 impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
@@ -898,29 +885,6 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         pool.providers.get(pool.provider_client_tokens.get(client_token)?)
     }
 
-    /// Mint the discriminator the managed secrets of a provider named `provider_name`
-    /// in the pool `pool_id` are named with
-    /// ([`managed_secrets::managed_secret_discriminator`]).
-    ///
-    /// Minted ONCE per provider, by the create that mints the provider, and kept on
-    /// its record: every later write of that provider's material goes into the secret
-    /// of the same name, so an update replaces the material the provider reports
-    /// rather than leaving a second secret behind it.
-    pub fn mint_managed_secret_discriminator(
-        &mut self,
-        pool_id: &str,
-        provider_name: &str,
-        at: SystemTime,
-    ) -> String {
-        self.secret_mint_seq = self.secret_mint_seq.wrapping_add(1);
-        managed_secrets::managed_secret_discriminator(
-            pool_id,
-            provider_name,
-            self.secret_mint_seq,
-            at,
-        )
-    }
-
     /// Create the pool `new_pool` names, or replay the one its `clientToken`
     /// already created.
     ///
@@ -1076,7 +1040,6 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             status_reason: None,
             provider_configuration: new_provider.provider_configuration,
             authorization_server_issuer: new_provider.authorization_server_issuer,
-            managed_secret_discriminator: new_provider.managed_secret_discriminator,
             tags: new_provider.tags,
             created_at: now,
             updated_at: now,

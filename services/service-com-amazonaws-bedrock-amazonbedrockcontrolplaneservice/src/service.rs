@@ -494,7 +494,10 @@ fn refused_arn(operation: Option<&str>, violation: &Violation, region: Option<&s
 /// rather than from the clause the member's form broke
 /// ([`crate::state::SelfReadIdentifier::sentence_for`]): a value it read as its own ARN naming
 /// an endpoint this service does not serve is one it will not serve, and a family whose
-/// endpoints this service reads words that refusal its own way. `region` is the region the
+/// endpoints this service reads words that refusal its own way. Such a value is answered
+/// whatever the member's form then made of the resource id inside it — being placed at another
+/// endpoint is one answer however that id reads — so it is covered here beside the values the
+/// entry itself records. `region` is the region the
 /// request addresses, and is `None` where the layer wording the refusal is handed the
 /// violations alone (`override_refusal`), which leaves the sentence for an identifier this
 /// service could not read.
@@ -506,9 +509,12 @@ fn unreadable_identifier(
     region: Option<&str>,
 ) -> Option<String> {
     let identifier = crate::state::self_read_identifier_for(declared, operation)?;
-    identifier
-        .answers(value, pattern_requires_an_arn(declared), outside_the_length)
-        .then(|| identifier.sentence_for(value, region).to_string())
+    let placed_elsewhere = region
+        .zip(identifier.reads_another_endpoint)
+        .is_some_and(|(region, reads)| reads(value, region));
+    (placed_elsewhere
+        || identifier.answers(value, pattern_requires_an_arn(declared), outside_the_length))
+    .then(|| identifier.sentence_for(value, region).to_string())
 }
 
 /// The ONE `@pattern` this service's inputs declare at `member_path`, when every shape the

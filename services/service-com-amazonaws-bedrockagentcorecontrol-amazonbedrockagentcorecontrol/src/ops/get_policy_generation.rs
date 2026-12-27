@@ -198,22 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exists.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // A generation is addressed by its OWN id; the engine id in the path only
-        // routes the lookup to the engine that provided its context. So an id no
-        // generation of this account carries is the modelled 404 for the
-        // GENERATION, named by the `policyGenerationId` the request asked for —
-        // including when the path's engine id names no engine either, where
-        // reporting the engine instead would point the caller at the wrong
-        // resource.
-        let record = store
-            .policy_engines
-            .get(&input.policy_engine_id)
-            .and_then(|engine| engine.policy_generations.get(&input.policy_generation_id))
-            .ok_or_else(|| {
-                GetPolicyGenerationErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_generation_not_found(&input.policy_generation_id),
-                )
-            })?;
+        // A generation is reachable only THROUGH the engine that provides its
+        // context, so the engine is the first resource this read resolves: a
+        // path naming no engine of the account is the modelled 404 for the
+        // ENGINE, and only inside an engine that does exist is a missing
+        // generation reported as the generation
+        // ([`crate::state::read_policy_generation`]).
+        let record = crate::state::read_policy_generation(
+            &store,
+            &input.policy_engine_id,
+            &input.policy_generation_id,
+        )
+        .map_err(GetPolicyGenerationErrorModeled::ResourceNotFoundException)?;
 
         Ok(record.get_output(now))
     }

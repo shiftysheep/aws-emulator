@@ -73,6 +73,10 @@ const AWAITING_ACTION: &str = "AWAITING_ACTION";
 /// The `DeploymentLifecycleHookStatus` of a hook whose action has been taken.
 const SUCCEEDED: &str = "SUCCEEDED";
 
+/// The `DeploymentLifecycleHookStatus` of a hook the deployment did not get past — the one a
+/// `ROLLBACK` action leaves, since that action undoes the deployment at the hook.
+const FAILED: &str = "FAILED";
+
 /// One row of the pause table: the stages a hook is configured for, and the stages the
 /// rollout has to wait at as a result.
 struct PauseCase {
@@ -629,11 +633,15 @@ async fn rollback_puts_the_service_back_on_the_previous_revision() {
             Value::Null,
             "case {case:?}: a rolled-back rollout waits at no stage, got {deployment}"
         );
+        // The hook the rollback was taken on did not PASS: the action taken on it undid the
+        // deployment, which is the hook's own verdict against the revision being rolled out,
+        // so the status it ends in is the failure one — the same status the event this move
+        // publishes is named for ([`crate::pause_hook_rollback_events`]).
         for hook in list(&deployment, "lifecycleHookDetails", case) {
             assert_eq!(
                 hook["status"],
-                json!(SUCCEEDED),
-                "case {case:?}: the hook the rollback was taken on has succeeded, got {hook}"
+                json!(FAILED),
+                "case {case:?}: the hook the rollback was taken on has failed, got {hook}"
             );
         }
 

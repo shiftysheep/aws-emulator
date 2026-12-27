@@ -108,11 +108,13 @@ pub(crate) fn tools() -> [Tool; 2] {
             arn_resource: "code-interpreter",
             network_mode: "SANDBOX",
             not_found_message: |id| format!("Code interpreter with ID {id} does not exist"),
-            // Nothing this crate can cite states a published name or description for the
-            // built-in code interpreter, so it reports the reserved id's own spelling and
-            // no description (`crate::state::SYSTEM_CODE_INTERPRETER_NAME`).
-            published_name: "aws_codeinterpreter_v1",
-            published_description: None,
+            // The name and description AWS answers `ListCodeInterpreters` with for the
+            // built-in sandbox (`crate::state::SYSTEM_CODE_INTERPRETER_NAME` /
+            // `SYSTEM_CODE_INTERPRETER_DESCRIPTION`).
+            published_name: "AgentCore Code Interpreter",
+            published_description: Some(
+                "AWS built-in code interpreter sandbox for secure code execution",
+            ),
             create_body: |name| {
                 json!({"name": name, "networkConfiguration": {"networkMode": "SANDBOX"}})
             },

@@ -164,7 +164,22 @@ pub struct TaskPlacement {
     pub container: ContainerDetail,
     /// The variables AWS Batch itself SETS in that container, over the ones the container
     /// declares ([`super::job_variables`]).
+    ///
+    /// They are what the RUN carries rather than what the registration does: every one of them
+    /// is a value of THIS job (its id, its attempt, its queue, its compute environment, and for
+    /// an array child the index it owns), so they are handed to `RunTask` as the overrides that
+    /// task receives — `ContainerOverride$environment` is "the environment variables to send to
+    /// the container" — and never registered into a task definition, which belongs to the job
+    /// DEFINITION the jobs share.
     pub reserved_environment: Vec<(String, String)>,
+    /// What the registration this placement needs is remembered under
+    /// ([`registration_fingerprint`]): the task definition family and the content the
+    /// registration carries.
+    pub registration_key: String,
+    /// The Amazon ECS task definition revision already registered under
+    /// [`Self::registration_key`], when this store holds one — in which case this placement
+    /// registers nothing and runs that revision.
+    pub registered_task_definition: Option<String>,
     /// The subnets the task's elastic network interface may be created in
     /// (`ComputeResource$subnets`).
     pub subnets: Vec<String>,
@@ -177,6 +192,24 @@ pub struct TaskPlacement {
     /// to propagate the tags from the job or job definition to the corresponding Amazon ECS
     /// task". Empty for a job that asked for no propagation.
     pub tags: Vec<(String, String)>,
+}
+
+/// What this service has REGISTERED, or is registering, for the content one container runs
+/// ([`registration_fingerprint`]).
+///
+/// The revision belongs to the content and not to the job: every job whose container runs that
+/// same thing is a task OF this revision, which is what keeps an array of children one
+/// registration rather than one per child.
+#[derive(Debug, Clone)]
+pub struct TaskDefinitionRegistration {
+    /// The content it was registered from ([`registration_fingerprint`]).
+    pub key: String,
+    /// The revision Amazon ECS answered with, once one has — `None` while a dispatch that
+    /// claimed the registration is still making it.
+    pub arn: Option<String>,
+    /// When that claim was taken, so one no caller ever answered is retaken
+    /// ([`ComAmazonawsBatchAwsbatchv20160810State::claim_task_definition_registration`]).
+    pub claimed_at: i64,
 }
 
 /// ONE step this service owes Amazon ECS for one job.
@@ -214,7 +247,14 @@ impl Step {
 #[derive(Debug, Clone)]
 enum Outcome {
     /// Amazon ECS holds the task, under this ARN.
-    Accepted { task_arn: String },
+    Accepted {
+        task_arn: String,
+        /// The task definition revision this run REGISTERED, when it registered one: the
+        /// store remembers it under the placement's own key
+        /// ([`TaskPlacement::registration_key`]), so the next job whose container runs the
+        /// same thing runs as this revision instead of registering another.
+        registered_task_definition: Option<String>,
+    },
     /// Amazon ECS REFUSED to run it, saying this.
     Refused { reason: String },
     /// The call reached nothing at all, so no container of this job was ever started.
@@ -335,11 +375,15 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         // ([`fargate_reservation_refusal`] is what holds one to the supported pairs); a
         // container stating neither names no size for the task, and nothing is invented for it.
         fargate_task_size(&container)?;
+        let family = job_definition_reference_name(&job.job_definition_arn).to_string();
+        let region = arn_region(&job.job_arn).unwrap_or(DEFAULT_REGION).to_string();
+        let registration_key = registration_fingerprint(&region, &family, &container);
+        let registered_task_definition = self.registered_task_definition(&registration_key);
         Some(TaskPlacement {
             job_id: job.job_id.clone(),
             cluster,
-            region: arn_region(&job.job_arn).unwrap_or(DEFAULT_REGION).to_string(),
-            family: job_definition_reference_name(&job.job_definition_arn).to_string(),
+            region,
+            family,
             subnets: resources.subnets.clone().unwrap_or_default(),
             security_groups: resources.security_group_ids.clone().unwrap_or_default(),
             platform_version: container
@@ -357,8 +401,90 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             // What AWS Batch sets in the container of the job it runs, read off this job's own
             // record at the instant the task is configured ([`super::job_variables`]).
             reserved_environment: self.reserved_job_variables(id),
+            registration_key,
+            registered_task_definition,
             container,
         })
+    }
+
+    /// The Amazon ECS task definition revision this store registered under `key`, when it
+    /// holds one ([`Self::remember_registered_task_definition`]).
+    pub(super) fn registered_task_definition(&self, key: &str) -> Option<String> {
+        self.registered_task_definitions
+            .iter()
+            .find(|registration| registration.key == key)
+            .and_then(|registration| registration.arn.clone())
+    }
+
+    /// Whether the caller is the one to REGISTER the content `key` names, at `now`.
+    ///
+    /// The registration of one content is made once and by one caller: the drains of this
+    /// service run concurrently (the clock pump's and every job-plane call's), so two of them
+    /// placing jobs of one job definition would otherwise register the same content twice and
+    /// the jobs would run as two revisions of it. The first caller to ask takes the claim; the
+    /// others place nothing this pass and are owed their step at the next tick, by which time
+    /// the revision is there to be run. A claim whose caller never answered is retaken after
+    /// [`ecs_task::TASK_DISPATCH_RETRY_AFTER_MILLIS`], the same window a dispatch with no
+    /// answer is retried over, so a lost registration cannot hold a job back for good.
+    pub(super) fn claim_task_definition_registration(&mut self, key: &str, now: i64) -> bool {
+        if let Some(registration) = self
+            .registered_task_definitions
+            .iter_mut()
+            .find(|registration| registration.key == key)
+        {
+            if registration.arn.is_some() {
+                // Already registered: nothing to claim, and the caller runs that revision.
+                return true;
+            }
+            if now.saturating_sub(registration.claimed_at) < TASK_DISPATCH_RETRY_AFTER_MILLIS {
+                return false;
+            }
+            registration.claimed_at = now;
+            return true;
+        }
+        while self.registered_task_definitions.len() >= limits::MAX_REGISTERED_TASK_DEFINITIONS {
+            self.registered_task_definitions.pop_front();
+        }
+        self.registered_task_definitions
+            .push_back(TaskDefinitionRegistration {
+                key: key.to_string(),
+                arn: None,
+                claimed_at: now,
+            });
+        true
+    }
+
+    /// Give up the claim on `key` taken above, which a dispatch that registered nothing — one
+    /// nothing served, or one Amazon ECS refused — leaves behind.
+    pub(super) fn release_task_definition_claim(&mut self, key: &str) {
+        self.registered_task_definitions
+            .retain(|registration| registration.arn.is_some() || registration.key != key);
+    }
+
+    /// Remember that `arn` is the revision registered for the content `key` names, so the next
+    /// job whose container runs the same thing runs as that revision rather than registering
+    /// one of its own.
+    ///
+    /// A ring bounded by [`limits::MAX_REGISTERED_TASK_DEFINITIONS`]: the oldest entry is
+    /// dropped past the bound, and dropping one costs nothing but one more registration.
+    pub(super) fn remember_registered_task_definition(&mut self, key: String, arn: String) {
+        if let Some(registration) = self
+            .registered_task_definitions
+            .iter_mut()
+            .find(|registration| registration.key == key)
+        {
+            registration.arn.get_or_insert(arn);
+            return;
+        }
+        while self.registered_task_definitions.len() >= limits::MAX_REGISTERED_TASK_DEFINITIONS {
+            self.registered_task_definitions.pop_front();
+        }
+        self.registered_task_definitions
+            .push_back(TaskDefinitionRegistration {
+                key,
+                arn: Some(arn),
+                claimed_at: 0,
+            });
     }
 
     /// The tags a job propagating them puts on the Amazon ECS task it runs as: the tags of the
@@ -452,6 +578,10 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 .collect(),
         );
         let mut steps: Vec<Step> = Vec::new();
+        // The registrations THIS call claimed, so the jobs behind the first one are placed too:
+        // the drain performing these steps registers the content once and runs the rest of them
+        // as that same revision ([`settle_job_tasks`]).
+        let mut claimed_here: Vec<String> = Vec::new();
         // The candidate this walk last EXAMINED, which is where the next walk continues from —
         // recorded whether or not that candidate owed a step, so a job that owes none cannot
         // hold the walk at the same place twice.
@@ -489,7 +619,25 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                     if dispatch == JobTaskDispatch::Due || in_flight_expired =>
                 {
                     match self.task_placement(&id) {
-                        Some(placement) => Some(Step::Run(Box::new(placement))),
+                        Some(placement) => {
+                            // The task definition the container runs as is registered ONCE for
+                            // the content it runs ([`registration_fingerprint`]): a job whose
+                            // registration another drain is making places nothing this pass and
+                            // is owed its step at the next tick, by which time that revision is
+                            // there to be run.
+                            if placement.registered_task_definition.is_none()
+                                && !claimed_here.contains(&placement.registration_key)
+                            {
+                                if !self.claim_task_definition_registration(
+                                    &placement.registration_key,
+                                    now,
+                                ) {
+                                    continue;
+                                }
+                                claimed_here.push(placement.registration_key.clone());
+                            }
+                            Some(Step::Run(Box::new(placement)))
+                        }
                         // The capacity that was going to take the task cannot any more — the
                         // environment behind the queue was changed or removed between the
                         // placement falling due and this drain. Nothing is owed to Amazon ECS
@@ -589,10 +737,23 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         now: i64,
     ) {
         match outcome {
-            Outcome::Accepted { task_arn } => {
+            Outcome::Accepted {
+                task_arn,
+                registered_task_definition,
+            } => {
                 let Some(placement) = placed else {
                     return;
                 };
+                // A revision this run registered is remembered under the placement's own key,
+                // so the jobs behind it — the rest of an array's children above all — run as
+                // that revision instead of registering one each
+                // ([`registration_fingerprint`]).
+                if let Some(arn) = registered_task_definition {
+                    self.remember_registered_task_definition(
+                        placement.registration_key.clone(),
+                        arn,
+                    );
+                }
                 if let Some(job) = self.jobs.get_mut(job_id) {
                     job.task_dispatch = JobTaskDispatch::Running;
                     job.task_cluster = Some(placement.cluster.clone());
@@ -638,6 +799,13 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             // performed in this process, like that of every job on capacity that can take no
             // task ([`super::container_run`]).
             Outcome::Unreached => {
+                if let Some(placement) = placed {
+                    // Nothing was registered for the content this job's container runs, so the
+                    // claim on it is given up rather than left to go stale
+                    // ([`Self::claim_task_definition_registration`]).
+                    let key = placement.registration_key.clone();
+                    self.release_task_definition_claim(&key);
+                }
                 if let Some(job) = self.jobs.get_mut(job_id) {
                     job.task_dispatch = JobTaskDispatch::Waiting;
                 }
@@ -1066,6 +1234,11 @@ pub(super) async fn settle_job_tasks(
     // ([`JOB_TASK_POLL_MILLIS`]). One drain takes at most [`MAX_TASK_STEPS_PER_CALL`] steps, so
     // a group can never exceed the number that member admits.
     let mut reads: Vec<ClusterReads> = Vec::new();
+    // The task definition revisions THIS drain registered, so the jobs it places after the first
+    // one run that revision instead of registering the same content again: a wave of an array's
+    // children is placed in one drain, and the store only learns of a registration once the drain
+    // has recorded its outcomes ([`registration_fingerprint`]).
+    let mut registered_here: Vec<(String, String)> = Vec::new();
     for step in steps {
         match step {
             Step::Poll {
@@ -1086,13 +1259,26 @@ pub(super) async fn settle_job_tasks(
                     }),
                 }
             }
+            Step::Run(mut placement) => {
+                if placement.registered_task_definition.is_none() {
+                    placement.registered_task_definition = registered_here
+                        .iter()
+                        .find(|(key, _)| *key == placement.registration_key)
+                        .map(|(_, arn)| arn.clone());
+                }
+                let outcome = run_task(callback, &placement).await;
+                if let Outcome::Accepted {
+                    registered_task_definition: Some(arn),
+                    ..
+                } = &outcome
+                {
+                    registered_here.push((placement.registration_key.clone(), arn.clone()));
+                }
+                answered.push((placement.job_id.clone(), Some(*placement), outcome));
+            }
             step => {
                 let outcome = perform(callback, &step).await;
-                let placed = match &step {
-                    Step::Run(placement) => Some((**placement).clone()),
-                    _ => None,
-                };
-                answered.push((step.job_id().to_string(), placed, outcome));
+                answered.push((step.job_id().to_string(), None, outcome));
             }
         }
     }
@@ -1158,6 +1344,91 @@ async fn perform(callback: &smithy_server_runtime::EmbeddedEmulator, step: &Step
     }
 }
 
+/// What the registration of ONE container is remembered under: the task definition family and
+/// everything the registration carries, in a fixed order, hashed.
+///
+/// WHY a key at all: `RegisterTaskDefinition` "registers a new task definition from the supplied
+/// family and `containerDefinitions`" — every call makes a REVISION — while the task definition
+/// a Batch job runs as belongs to the job DEFINITION its jobs share. So the revision registered
+/// for one container is reused by every job whose container runs the same thing, and the jobs of
+/// one array — which differ only in the variables this service sets per job, handed to `RunTask`
+/// as that task's overrides ([`TaskPlacement::reserved_environment`]) — run as ONE revision.
+///
+/// EVERY value the registration carries is in the key below, so two containers that would
+/// register differently never share a revision: a value added to [`run_task`]'s registration has
+/// to be added here too.
+fn registration_fingerprint(region: &str, family: &str, container: &ContainerDetail) -> String {
+    use ::sha2::Digest;
+
+    let mut content = String::new();
+    // The REGION the registration is made in: a revision belongs to the Amazon ECS of one
+    // Region, so a job of another Region's cluster registers its own.
+    content.push_str(region);
+    content.push('\u{1}');
+    content.push_str(family);
+    content.push('\u{1}');
+    content.push_str(container.image.as_deref().unwrap_or_default());
+    content.push('\u{1}');
+    content.push_str(container.user.as_deref().unwrap_or_default());
+    content.push('\u{1}');
+    content.push_str(container.execution_role_arn.as_deref().unwrap_or_default());
+    content.push('\u{1}');
+    content.push_str(container.job_role_arn.as_deref().unwrap_or_default());
+    for word in container.command.iter().flatten() {
+        content.push('\u{2}');
+        content.push_str(word);
+    }
+    for pair in container.environment.iter().flatten() {
+        content.push('\u{3}');
+        content.push_str(pair.name.as_deref().unwrap_or_default());
+        content.push('\u{4}');
+        content.push_str(pair.value.as_deref().unwrap_or_default());
+    }
+    for secret in container.secrets.iter().flatten() {
+        content.push('\u{5}');
+        content.push_str(&secret.name);
+        content.push('\u{4}');
+        content.push_str(&secret.value_from);
+    }
+    for requirement in container.resource_requirements.iter().flatten() {
+        content.push('\u{6}');
+        content.push_str(&requirement.r#type);
+        content.push('\u{4}');
+        content.push_str(&requirement.value);
+    }
+    if let Some(configuration) = container.log_configuration.as_ref() {
+        content.push('\u{7}');
+        content.push_str(&configuration.log_driver);
+        // The options are a map, so they are read in a fixed order rather than in the one the
+        // map happens to iterate in: two identical configurations have to key alike.
+        let mut options: Vec<(&str, &str)> = configuration
+            .options
+            .iter()
+            .flatten()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        options.sort_unstable();
+        for (name, value) in options {
+            content.push('\u{4}');
+            content.push_str(name);
+            content.push('\u{4}');
+            content.push_str(value);
+        }
+    }
+    if let Some(platform) = container.runtime_platform.as_ref() {
+        content.push('\u{8}');
+        content.push_str(
+            platform
+                .operating_system_family
+                .as_deref()
+                .unwrap_or_default(),
+        );
+        content.push('\u{4}');
+        content.push_str(platform.cpu_architecture.as_deref().unwrap_or_default());
+    }
+    ::hex::encode(::sha2::Sha256::digest(content.as_bytes()))
+}
+
 /// Register the task definition one job's container runs as and RUN it in the cluster behind
 /// the job's compute environment.
 ///
@@ -1188,17 +1459,6 @@ async fn run_task(
             ecs::KeyValuePair::builder()
                 .set_name(pair.name.clone())
                 .set_value(pair.value.clone())
-                .build(),
-        );
-    }
-    // The variables AWS Batch sets itself, AFTER the declared ones: the prefix they carry is
-    // the service's, so a definition that wrote one of those names does not decide what its
-    // container reads for it ([`super::job_variables`]).
-    for (name, value) in &placement.reserved_environment {
-        definition = definition.environment(
-            ecs::KeyValuePair::builder()
-                .name(name)
-                .value(value)
                 .build(),
         );
     }
@@ -1267,16 +1527,25 @@ async fn run_task(
                 .build(),
         );
     }
-    let task_definition_arn = match registration.send().await {
-        Ok(answered) => answered
-            .task_definition()
-            .and_then(|definition| definition.task_definition_arn())
-            .map(str::to_string),
-        Err(error) => return refusal_outcome(&error, "register the task definition"),
+    let registered = match placement.registered_task_definition.clone() {
+        // A revision for this very content is already registered, so the run uses it: one job
+        // definition's jobs — the children of one array above all — are tasks of ONE revision.
+        Some(arn) => Registered::Reused(arn),
+        None => {
+            let answered = match registration.send().await {
+                Ok(answered) => answered
+                    .task_definition()
+                    .and_then(|definition| definition.task_definition_arn())
+                    .map(str::to_string),
+                Err(error) => return refusal_outcome(&error, "register the task definition"),
+            };
+            match answered {
+                Some(arn) => Registered::Registered(arn),
+                None => return Outcome::Unreached,
+            }
+        }
     };
-    let Some(task_definition_arn) = task_definition_arn else {
-        return Outcome::Unreached;
-    };
+    let task_definition_arn = registered.arn().to_string();
     let Ok(awsvpc) = ecs::AwsVpcConfiguration::builder()
         .set_subnets(Some(placement.subnets.clone()))
         .set_security_groups(Some(placement.security_groups.clone()))
@@ -1303,6 +1572,30 @@ async fn run_task(
                 .awsvpc_configuration(awsvpc)
                 .build(),
         );
+    // The variables AWS Batch sets ITSELF are this TASK's, not the task definition's: each of
+    // them is a value of this one job — its id, its attempt, its queue, its compute environment,
+    // and for an array child the index it owns — so they are handed over as the overrides the
+    // task receives (`RunTask$overrides` is "a list of container overrides ... that specify the
+    // name of a container in the specified task definition and the overrides it should receive",
+    // and `ContainerOverride$environment` is "the environment variables to send to the
+    // container"). They sit OVER the ones the container declares, which is the precedence this
+    // service's own variables carry ([`super::job_variables`]).
+    if !placement.reserved_environment.is_empty() {
+        let mut overridden = ecs::ContainerOverride::builder().name(TASK_CONTAINER_NAME);
+        for (name, value) in &placement.reserved_environment {
+            overridden = overridden.environment(
+                ecs::KeyValuePair::builder()
+                    .name(name)
+                    .value(value)
+                    .build(),
+            );
+        }
+        run = run.overrides(
+            ecs::TaskOverride::builder()
+                .container_overrides(overridden.build())
+                .build(),
+        );
+    }
     for (key, value) in &placement.tags {
         run = run.tags(ecs::Tag::builder().key(key).value(value).build());
     }
@@ -1313,7 +1606,10 @@ async fn run_task(
             .and_then(|task| task.task_arn())
             .map(str::to_string)
         {
-            Some(task_arn) => Outcome::Accepted { task_arn },
+            Some(task_arn) => Outcome::Accepted {
+                task_arn,
+                registered_task_definition: registered.newly_registered(),
+            },
             // The call was served but placed nothing: `RunTask` reports why in its own
             // `failures` list ("any failures associated with the call"), which is what the
             // refusal of the run carries.
@@ -1322,6 +1618,33 @@ async fn run_task(
             },
         },
         Err(error) => refusal_outcome(&error, "run the task"),
+    }
+}
+
+/// The task definition revision a run is made with: one this run REGISTERED, or one the store
+/// already held for the same content ([`registration_fingerprint`]).
+#[derive(Debug, Clone)]
+enum Registered {
+    /// This run registered the revision, so the store remembers it for the jobs behind it.
+    Registered(String),
+    /// The revision was already registered for this content, so nothing was registered.
+    Reused(String),
+}
+
+impl Registered {
+    /// The revision the task runs as, either way.
+    fn arn(&self) -> &str {
+        match self {
+            Self::Registered(arn) | Self::Reused(arn) => arn,
+        }
+    }
+
+    /// The revision to remember, which is only one this run registered.
+    fn newly_registered(self) -> Option<String> {
+        match self {
+            Self::Registered(arn) => Some(arn),
+            Self::Reused(_) => None,
+        }
     }
 }
 

@@ -239,16 +239,78 @@ pub fn a_gated_report() -> &'static Expected {
         .expect("the catalog publishes a report")
 }
 
+/// The series the catalog reports for a key whose published series no recording discloses:
+/// the catalog's own label for those rows, which `src/state/keyed_reports.rs` states for the
+/// whole class. Spelled here so a row reseeded into another class fails this table.
+pub const KEYED_SERIES: &str = "AWS Artifact";
+
+/// The version numbers a report publishes when the recorded key names its `N`-th: 1 up to
+/// `N`, because `VersionAttribute` is `@range(min: 1)` and a report publishes every version
+/// from its first to its newest
+/// (`smithy_query(query="shape",shape="VersionAttribute")`).
+const fn ascending<const N: usize>() -> [i64; N] {
+    let mut published = [0i64; N];
+    let mut index = 0usize;
+    let mut version = 1i64;
+    while index < N {
+        published[index] = version;
+        index += 1;
+        version += 1;
+    }
+    published
+}
+
+/// The published version runs the rows below carry, one per length a recorded key reports.
+const V1: [i64; 1] = ascending();
+/// See [`V1`].
+const V2: [i64; 2] = ascending();
+/// See [`V1`].
+const V3: [i64; 3] = ascending();
+/// See [`V1`].
+const V4: [i64; 4] = ascending();
+/// See [`V1`].
+const V5: [i64; 5] = ascending();
+/// See [`V1`].
+const V6: [i64; 6] = ascending();
+/// See [`V1`].
+const V7: [i64; 7] = ascending();
+/// See [`V1`].
+const V9: [i64; 9] = ascending();
+/// See [`V1`].
+const V13: [i64; 13] = ascending();
+/// See [`V1`].
+const V14: [i64; 14] = ascending();
+/// See [`V1`].
+const V15: [i64; 15] = ascending();
+/// See [`V1`].
+const V16: [i64; 16] = ascending();
+/// See [`V1`].
+const V20: [i64; 20] = ascending();
+/// See [`V1`].
+const V22: [i64; 22] = ascending();
+/// See [`V1`].
+const V23: [i64; 23] = ascending();
+/// See [`V1`].
+const V31: [i64; 31] = ascending();
+/// See [`V1`].
+const V32: [i64; 32] = ascending();
+/// See [`V1`].
+const V61: [i64; 61] = ascending();
+
 /// The catalog the emulator serves, in the ascending report-id order `ListReports` uses.
 ///
 /// AWS Artifact has no `CreateReport`: the catalog is service-owned, so these rows are
 /// the published report set. They are spelled out here, independently of the seed in
 /// `src/state.rs`, so a changed or fabricated catalog fails these suites rather than
-/// quietly redefining what they assert. Every row is a report whose PUBLISHED IDENTITY a
-/// recording of a live `ListReports` discloses — the id AWS publishes it under and the
-/// title, series and category published for that id — because a row keyed by anything else
-/// is an entry the service does not publish (see `programme_reports` and
-/// `accessibility_reports` in `src/state.rs`).
+/// quietly redefining what they assert. Every row is a report a recording of a live
+/// `ListReports` KEYS by ARN — that key is the publisher's own statement that the report
+/// exists, at that many published versions, which is what admits the row; a row keyed by
+/// anything else is an entry the service does not publish (see `programme_reports`,
+/// `accessibility_reports` and `keyed_reports` in `src/state.rs`). Where the same recording
+/// also discloses the published title, series and category of a key, the row carries those
+/// published values; where it discloses none of them, the row carries what the catalog
+/// states for the key — a title naming the report id, the [`KEYED_SERIES`] label and the
+/// category most of the catalog carries — rather than being left out of the inventory.
 ///
 /// A published title is spelled as it is published, punctuation included: the recorded
 /// entry of the accessibility-conformance class is titled
@@ -297,6 +359,32 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 0,
         period_width_is_recorded: true,
         versions: &[1, 2, 3],
+    },
+    // The rows the recorded listing KEYS without disclosing a published member of them: the
+    // id and the version count below are read off the key
+    // `arn:aws:artifact:us-east-1::report/<id>:<version>`, and the title, series, category,
+    // acceptance class and period width are what the catalog states for such a key
+    // (`src/state/keyed_reports.rs`). They are rows of this table because the enumeration has
+    // to report them: a key the inventory drops is a 200 a client reads as "no such report".
+    Expected {
+        id: "report-2qxiJVQcB8Y6i4h4",
+        name: "AWS Artifact report report-2qxiJVQcB8Y6i4h4",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V13,
+    },
+    Expected {
+        id: "report-4y9GefzXYQ9Akd9A",
+        name: "AWS Artifact report report-4y9GefzXYQ9Akd9A",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V5,
     },
     Expected {
         id: "report-5eevElBv6MyRmQsD",
@@ -366,6 +454,16 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: true,
         versions: &[1],
     },
+    Expected {
+        id: "report-9RNhIQWolrSBhJxz",
+        name: "AWS Artifact report report-9RNhIQWolrSBhJxz",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V23,
+    },
     // The recorded catalog keys `report-ACMviMe3x6fbaA9b:3`, `report-Cd8YrsCXl2dESBcz:2` and
     // `report-Ci1od57vfDdFobb2:1` name these three rows and disclose their version counts.
     // Each of those entries reports an `acceptanceType` that is not the click-through value
@@ -398,6 +496,22 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 3,
         period_width_is_recorded: true,
         versions: &[1, 2],
+    },
+    // The recorded catalog entry keyed `report-AgbrChD2I7XfDGTs:7` discloses this report's
+    // whole published identity: the title below, the `ISO` series, the category,
+    // `PASSTHROUGH` acceptance, `PUBLISHED` state, `PUBLIC` visibility, seven published
+    // versions, the publisher's description and the validity the entry reports
+    // (`periodStart` `2024-11-15T00:00:00Z`, `periodEnd` `2027-11-14T00:00:00Z`, so the
+    // width beside it is a recorded one).
+    Expected {
+        id: "report-AgbrChD2I7XfDGTs",
+        name: "ISO/IEC 42001:2023 Certificate",
+        series: "ISO",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: true,
+        versions: &V7,
     },
     // The recorded catalog entry keyed `report-CBwlYI1PGW4jKnah:2` discloses this report's
     // title, its `ISO` series, two published versions, `PUBLISHED` state and `PUBLIC`
@@ -449,6 +563,16 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: false,
         versions: &[1],
     },
+    Expected {
+        id: "report-DqSUP2IRJj2cKe6w",
+        name: "AWS Artifact report report-DqSUP2IRJj2cKe6w",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
+    },
     // The recorded catalog entry keyed `report-DqUA3nN9SgiaZDRm:1` discloses this report's
     // whole published identity: the title below, the `ACR` series, the category,
     // `PASSTHROUGH` acceptance, one published version, that class's published description and
@@ -462,6 +586,16 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 3,
         period_width_is_recorded: true,
         versions: &[1],
+    },
+    Expected {
+        id: "report-EDeEjVGX4MLA2dAZ",
+        name: "AWS Artifact report report-EDeEjVGX4MLA2dAZ",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
     },
     // The recorded catalog entry keyed `report-EoPCqoQjoEEMygkU:1` discloses this report's
     // whole published identity: the title below, the `ACR` series, the category, the
@@ -478,6 +612,16 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: true,
         versions: &[1],
     },
+    Expected {
+        id: "report-F4SvcHaoI6BDjNk7",
+        name: "AWS Artifact report report-F4SvcHaoI6BDjNk7",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V7,
+    },
     // The recorded catalog entry keyed `report-G1t3WuRDBH148xiD:1` discloses this report's
     // title, acceptance type, one published version and a `periodStart` of
     // `2025-07-01T00:00:00Z` — the mid-year batch of the per-product class. Its title
@@ -492,6 +636,306 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 0,
         period_width_is_recorded: true,
         versions: &[1],
+    },
+    Expected {
+        id: "report-LIE0oFai46aosWjf",
+        name: "AWS Artifact report report-LIE0oFai46aosWjf",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V61,
+    },
+    Expected {
+        id: "report-Lp48Ohx8OLFSTTWT",
+        name: "AWS Artifact report report-Lp48Ohx8OLFSTTWT",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V16,
+    },
+    Expected {
+        id: "report-NLA8MHchjPXwUepK",
+        name: "AWS Artifact report report-NLA8MHchjPXwUepK",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V4,
+    },
+    Expected {
+        id: "report-NLRDCoa1e9TWSmU0",
+        name: "AWS Artifact report report-NLRDCoa1e9TWSmU0",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V16,
+    },
+    Expected {
+        id: "report-OFftmmcKOnaBCVxb",
+        name: "AWS Artifact report report-OFftmmcKOnaBCVxb",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V3,
+    },
+    Expected {
+        id: "report-PNCmhRXJDTe5l0na",
+        name: "AWS Artifact report report-PNCmhRXJDTe5l0na",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
+    },
+    Expected {
+        id: "report-Qkuzy9w83mWdvBdQ",
+        name: "AWS Artifact report report-Qkuzy9w83mWdvBdQ",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V2,
+    },
+    Expected {
+        id: "report-Rc5aqCV2uF6KMfiX",
+        name: "AWS Artifact report report-Rc5aqCV2uF6KMfiX",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V2,
+    },
+    Expected {
+        id: "report-RnPJYy3ZfXeCO9tx",
+        name: "AWS Artifact report report-RnPJYy3ZfXeCO9tx",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V5,
+    },
+    Expected {
+        id: "report-S7DWZKRNsZRr2XhM",
+        name: "AWS Artifact report report-S7DWZKRNsZRr2XhM",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V5,
+    },
+    Expected {
+        id: "report-Uwv3bgJchwOtKyff",
+        name: "AWS Artifact report report-Uwv3bgJchwOtKyff",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V6,
+    },
+    Expected {
+        id: "report-YqH0I3h2duVCCe5N",
+        name: "AWS Artifact report report-YqH0I3h2duVCCe5N",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V3,
+    },
+    Expected {
+        id: "report-a0ZbPJTGOMtrezay",
+        name: "AWS Artifact report report-a0ZbPJTGOMtrezay",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V16,
+    },
+    Expected {
+        id: "report-dOnbHSbqi1Wpco4F",
+        name: "AWS Artifact report report-dOnbHSbqi1Wpco4F",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V3,
+    },
+    Expected {
+        id: "report-dnvDmaVUXFt5N4ZJ",
+        name: "AWS Artifact report report-dnvDmaVUXFt5N4ZJ",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V20,
+    },
+    Expected {
+        id: "report-dtu65Skvph7SOGMV",
+        name: "AWS Artifact report report-dtu65Skvph7SOGMV",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V15,
+    },
+    Expected {
+        id: "report-e6IIVwXArAieqo1R",
+        name: "AWS Artifact report report-e6IIVwXArAieqo1R",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V4,
+    },
+    Expected {
+        id: "report-f5YazP77z5C7Urto",
+        name: "AWS Artifact report report-f5YazP77z5C7Urto",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
+    },
+    Expected {
+        id: "report-fKrDN0SZZokcr6rx",
+        name: "AWS Artifact report report-fKrDN0SZZokcr6rx",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V32,
+    },
+    Expected {
+        id: "report-ig8j78ju8n2l2d3o",
+        name: "AWS Artifact report report-ig8j78ju8n2l2d3o",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V16,
+    },
+    Expected {
+        id: "report-n0igy4PijhPKnsIF",
+        name: "AWS Artifact report report-n0igy4PijhPKnsIF",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V22,
+    },
+    Expected {
+        id: "report-nxC25NXo3fOkPSG3",
+        name: "AWS Artifact report report-nxC25NXo3fOkPSG3",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
+    },
+    Expected {
+        id: "report-oCvIwaMbY3AkM3rz",
+        name: "AWS Artifact report report-oCvIwaMbY3AkM3rz",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
+    },
+    Expected {
+        id: "report-oSb1cpkvkB2w1GDc",
+        name: "AWS Artifact report report-oSb1cpkvkB2w1GDc",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
+    },
+    Expected {
+        id: "report-pMuIoxgVQUTXLcGa",
+        name: "AWS Artifact report report-pMuIoxgVQUTXLcGa",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V31,
+    },
+    Expected {
+        id: "report-tM4OILzSqSvXmk06",
+        name: "AWS Artifact report report-tM4OILzSqSvXmk06",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V3,
+    },
+    Expected {
+        id: "report-toXMAUq5hU4Vur08",
+        name: "AWS Artifact report report-toXMAUq5hU4Vur08",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V14,
+    },
+    Expected {
+        id: "report-vgfbgyx4XYCEhanh",
+        name: "AWS Artifact report report-vgfbgyx4XYCEhanh",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V15,
+    },
+    Expected {
+        id: "report-xyc0nJFcDsfKvSV7",
+        name: "AWS Artifact report report-xyc0nJFcDsfKvSV7",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V9,
+    },
+    Expected {
+        id: "report-yAXlZy0I5WGmD1TV",
+        name: "AWS Artifact report report-yAXlZy0I5WGmD1TV",
+        series: KEYED_SERIES,
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &V1,
     },
 ];
 

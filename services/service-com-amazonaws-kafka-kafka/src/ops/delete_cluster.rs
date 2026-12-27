@@ -8,10 +8,13 @@
 //! untouched, so a caller racing the provisioning window cannot destroy a cluster
 //! mid-flight. `currentVersion`, when the request supplies it, must
 //! match the cluster's stored `CurrentVersion` — that is the optimistic-concurrency
-//! check that keeps a delete from racing an update. The cluster then leaves the
-//! registry, so the next reader no longer sees it: that is what the bootstrap plan
-//! for this service specifies (describe after delete answers 404), rather than the
-//! real service's longer-lived `DELETING` window.
+//! check that keeps a delete from racing an update. The cluster then moves to
+//! `DELETING` and STAYS in the registry: the deletion is asynchronous, so every
+//! reader of the cluster keeps resolving it and reports that state until the clock
+//! owes its removal ([`crate::state::CLUSTER_DELETION_DELAY`]), after which — and
+//! only then — the readers answer `NotFoundException`. That is what lets a caller
+//! observe a deletion in flight at all, and what corroborates the `State` this
+//! operation answers with.
 //!
 //! A `ClusterArn` that is not shaped like an MSK cluster ARN is a
 //! `BadRequestException` naming the version pre-condition the request asked for
@@ -192,17 +195,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything read and written on the record is done under ONE guard, in a scope of its
         // own: the hop below is awaited, and a lock held across an await would make this future
         // non-`Send`.
-        let released_interfaces = {
+        let (released_interfaces, reported_state) = {
             let mut state = state.lock();
+            let now = std::time::SystemTime::now();
 
             // Resolved through the settling lookup: the version checked below is
             // the cluster's own, and a completed update changes it, so the delete
             // must see the transitions the clock already owed this cluster.
-            let Some(cluster) = state.settled_cluster_in(
-                &region,
-                &input.cluster_arn,
-                std::time::SystemTime::now(),
-            ) else {
+            let Some(cluster) = state.settled_cluster_in(&region, &input.cluster_arn, now) else {
                 return Err(
                     DeleteClusterErrorModeled::NotFoundException(NotFoundException {
                         invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
@@ -268,13 +268,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // The interfaces this service created for the cluster's brokers, read off the
-            // record before it is removed: they exist FOR those nodes and are released in the
+            // record as the delete is accepted: they exist FOR those nodes, which the
+            // teardown takes out of service from this instant, and are released in the
             // service that OWNS them, below, once the store is released
-            // ([`crate::state::broker_interfaces`]).
-            state
-                .unregister_cluster(&input.cluster_arn)
-                .map(|cluster| cluster.provisioned_broker_interface_ids())
-                .unwrap_or_default()
+            // ([`crate::state::broker_interfaces`]). The cluster's own record stays
+            // resolvable in `DELETING` until the clock owes its removal.
+            let released = cluster.provisioned_broker_interface_ids();
+            // The state this call ANSWERS with is read off the record the delete just
+            // wrote, so it is the state every reader of the cluster now reports rather
+            // than a value written out here. The cluster was resolved under THIS guard at
+            // THIS instant, so the write resolves it again; a registry that somehow no
+            // longer held it would be a server fault rather than a state to invent.
+            let Some(deleting) = state.begin_cluster_deletion(&region, &input.cluster_arn, now)
+            else {
+                return Err(DeleteClusterErrorModeled::InternalServerErrorException(
+                    InternalServerErrorException {
+                        invalid_parameter: None,
+                        message: Some(
+                            "the cluster this delete accepted is no longer registered".to_string(),
+                        ),
+                    },
+                )
+                .into());
+            };
+            (released, deleting.state.clone())
         };
         crate::state::broker_interfaces::release_broker_interfaces(
             ctx,
@@ -284,7 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
         Ok(DeleteClusterOutput {
             cluster_arn: Some(input.cluster_arn),
-            state: Some("DELETING".to_string()),
+            state: Some(reported_state),
         })
     }
 }

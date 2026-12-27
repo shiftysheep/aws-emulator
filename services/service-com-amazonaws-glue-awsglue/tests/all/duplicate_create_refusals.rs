@@ -24,7 +24,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::error_messages::assert_refusal;
-use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
+use crate::wire::{
+    call, catalog_refusal_document, emulator, error_code, error_message, ok, ACCOUNT_ID,
+};
 
 /// A role ARN a job definition can carry.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/sim2real-glue-job-role";
@@ -141,7 +143,9 @@ fn collisions() -> Vec<Collision> {
             operation: "CreateGlossary",
             body: glossary_body,
             code: "AlreadyExistsException",
-            message: |name| format!("A glossary with name '{name}' already exists."),
+            message: |name| {
+                catalog_refusal_document(&format!("A glossary with name '{name}' already exists."))
+            },
         },
         Collision {
             case: "connection",
@@ -212,9 +216,10 @@ async fn a_duplicate_create_answers_the_service_wording_for_that_resource() {
     }
 }
 
-/// The business catalog's refusal carries its SENTENCE in `Message`, so a client reads the
-/// collision it asked about directly and finds the glossary it asked for named there — not a
-/// nested envelope it would have to parse a second time.
+/// The business catalog's refusal carries the CATALOG's own refusal body in `Message` — the
+/// document `{"Message":"<sentence>"}` that catalog wrote, carried out by the front end in
+/// front of it — and the sentence that document states names the glossary the client asked
+/// for.
 #[tokio::test]
 async fn a_duplicate_glossary_create_carries_its_sentence_as_the_message() {
     let router = emulator();
@@ -227,18 +232,25 @@ async fn a_duplicate_glossary_create_carries_its_sentence_as_the_message() {
             "case {case}: a duplicate glossary name must be refused with 400, got {status} \
              with {body}"
         );
+        let sentence = format!("A glossary with name '{name}' already exists.");
         let message = error_message(&body);
         assert_eq!(
             message,
-            format!("A glossary with name '{name}' already exists."),
+            catalog_refusal_document(&sentence),
             "case {case}: the refusal must name the glossary it asked for, got {body}"
         );
-        let nested = serde_json::from_str::<Value>(&message)
+        let stated = serde_json::from_str::<Value>(&message)
             .ok()
-            .and_then(|parsed| parsed.get("Message").cloned());
-        assert!(
-            nested.is_none(),
-            "case {case}: Message must not carry a nested refusal body, got {nested:?}"
+            .and_then(|parsed| {
+                parsed
+                    .get("Message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        assert_eq!(
+            stated,
+            Some(sentence.clone()),
+            "case {case}: the document must state the sentence {sentence:?}, got {stated:?}"
         );
     }
 }

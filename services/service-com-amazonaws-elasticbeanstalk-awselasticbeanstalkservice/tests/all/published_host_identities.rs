@@ -39,7 +39,7 @@
 //! address `published_environment_name.rs`'s; what this suite adds is the
 //! pair of FORMS and what each of them addresses.
 
-use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status_in_region, Answer, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{
     assert_published_address, assert_published_cname, CNAME_ZONE, TEST_REGION,
 };
@@ -340,7 +340,14 @@ async fn an_environment_publishes_two_own_addresses() {
         // "Ready: Environment is available to have an action performed on it" —
         // waited for as the CONDITION the environment reaches, never as a fixed
         // time.
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        wait_for_status_in_region(
+            &emulator,
+            row.region,
+            case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
 
         let cname = described(&emulator, case, row.region, row.environment_name, "CNAME").await;
         let endpoint =
@@ -468,7 +475,14 @@ async fn the_published_pair_is_the_plane_addressing_it_is_served_on() {
     };
     let launched = launch(&emulator, &row).await;
     let environment_id = launched.expect("EnvironmentId", case).to_string();
-    wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+    wait_for_status_in_region(
+        &emulator,
+        row.region,
+        case,
+        row.environment_name,
+        eb::state::STATUS_READY,
+    )
+    .await;
 
     let cname = described(&emulator, case, TEST_REGION, row.environment_name, "CNAME").await;
     let endpoint =
@@ -546,7 +560,14 @@ async fn every_operation_reporting_an_environment_publishes_the_same_pair() {
     };
     let launched = launch(&emulator, &row).await;
     launched.expect("EnvironmentId", case);
-    wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+    wait_for_status_in_region(
+        &emulator,
+        row.region,
+        case,
+        row.environment_name,
+        eb::state::STATUS_READY,
+    )
+    .await;
 
     let cname = described(&emulator, case, TEST_REGION, row.environment_name, "CNAME").await;
     let endpoint =
@@ -576,7 +597,14 @@ async fn every_operation_reporting_an_environment_publishes_the_same_pair() {
     ] {
         // An update has to finish before the environment can be terminated:
         // "Ready" is the CONDITION each call waits for, never a fixed time.
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        wait_for_status_in_region(
+            &emulator,
+            row.region,
+            case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
         let answered = ok_in(&emulator, case, TEST_REGION, action, &params).await;
         assert_eq!(
             answered.value("CNAME"),

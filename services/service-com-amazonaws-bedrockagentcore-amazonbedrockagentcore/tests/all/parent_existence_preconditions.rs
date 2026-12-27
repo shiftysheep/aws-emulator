@@ -738,7 +738,9 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             "case {case:?}: expected {RESOURCE_NOT_FOUND}, got {refused:?}"
         );
         let expected = if harness {
-            format!("Harness {agent} not found.")
+            // The harness invocation plane states FIXED text for a harness it did not
+            // resolve, naming the resource kind and no identifier of the request.
+            agentcore::state::HARNESS_NOT_FOUND_MESSAGE.to_string()
         } else {
             format!("No endpoint or agent found with qualifier '{qualifier}' for agent '{agent}'")
         };

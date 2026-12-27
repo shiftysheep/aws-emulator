@@ -18,8 +18,14 @@
 //! create and the update, the two operations that carry a `ServiceVolumeConfiguration`), and
 //! whether the role the configuration names is one this account's IAM holds. The role is made
 //! the way a client makes it, through IAM's own API against the same shared engine.
+//!
+//! The refusal's WORDING is a requirement of its own: Amazon ECS states both the role it could
+//! not act as and the remedy — the trust relationship that role needs with Amazon ECS — so the
+//! second test here asserts the whole sentence, over both calls and over the forms a role ARN
+//! takes, since the ARN is the only part of it the request supplies.
 
 use serde_json::json;
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{create_cluster, iam, list, ok, refusal, string, ACCOUNT, SIGNED_REGION};
 use crate::mutating_request_authorization::emulator;
@@ -74,6 +80,66 @@ fn volume_configurations(role: &str) -> serde_json::Value {
 const UNABLE_TO_ASSUME_HEAD: &str =
     "ECS was unable to assume the configured ECS Infrastructure Role '";
 
+/// The WHOLE sentence Amazon ECS words that refusal with, about the role the request named: the
+/// fixed text it opens with, that role quoted inside it, and the remedy clause it closes with —
+/// the trust relationship the role that was passed has to have with Amazon ECS, which is the
+/// one thing the caller can act on. RECORDED wording; the role's ARN is its only variable part.
+fn unable_to_assume_sentence(role_arn: &str) -> String {
+    format!(
+        "{UNABLE_TO_ASSUME_HEAD}{role_arn}'. Please verify that the role being passed has the \
+         proper trust relationship with Amazon ECS."
+    )
+}
+
+/// The trust document the role this account HOLDS carries, admitting the principal Amazon ECS
+/// manages a resource of the account as.
+fn ecs_trust_policy() -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": ECS_PRINCIPAL },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string()
+}
+
+/// What every row of this suite configures a volume on: the cluster, the infrastructure role
+/// this account's IAM HOLDS, and the revision declaring the volume a configuration names
+/// ("To configure a volume at launch time, use this task definition revision and specify a
+/// `volumeConfigurations` object when calling the `CreateService`, `UpdateService` ... APIs" —
+/// `Volume$configuredAtLaunch`).
+async fn cluster_role_and_revision(router: &MultiServiceRouter, case: &str) {
+    create_cluster(router, CLUSTER, case).await;
+    iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", HELD_ROLE.to_string()),
+            ("AssumeRolePolicyDocument", ecs_trust_policy()),
+        ],
+        case,
+    )
+    .await;
+    ok(
+        router,
+        "RegisterTaskDefinition",
+        json!({
+            "family": FAMILY,
+            "volumes": [{ "name": VOLUME, "configuredAtLaunch": true }],
+            "containerDefinitions": [{
+                "name": "web",
+                "image": "public.ecr.aws/nginx/nginx:latest",
+                "memory": 128,
+                "mountPoints": [{ "sourceVolume": VOLUME, "containerPath": "/data" }],
+            }],
+        }),
+        case,
+    )
+    .await;
+}
+
 /// Assert that `message` is the refusal Amazon ECS words for an infrastructure role it cannot
 /// act as, about the role the REQUEST named: its established fixed text, and the role's own ARN
 /// quoted inside it. The sentence's wording beyond that is not asserted here — this pins what
@@ -104,47 +170,7 @@ fn deployed_configurations(service: &serde_json::Value) -> &serde_json::Value {
 async fn a_volume_configuration_resolves_its_role_against_the_accounts_own_records() {
     let case = "the account's own records";
     let router = emulator();
-    create_cluster(&router, CLUSTER, case).await;
-    iam(
-        &router,
-        "CreateRole",
-        &[
-            ("RoleName", HELD_ROLE.to_string()),
-            (
-                "AssumeRolePolicyDocument",
-                json!({
-                    "Version": "2012-10-17",
-                    "Statement": [{
-                        "Effect": "Allow",
-                        "Principal": { "Service": ECS_PRINCIPAL },
-                        "Action": "sts:AssumeRole",
-                    }],
-                })
-                .to_string(),
-            ),
-        ],
-        case,
-    )
-    .await;
-    ok(
-        &router,
-        "RegisterTaskDefinition",
-        json!({
-            "family": FAMILY,
-            // "To configure a volume at launch time, use this task definition revision and
-            // specify a `volumeConfigurations` object when calling the `CreateService`,
-            // `UpdateService` ... APIs" (`Volume$configuredAtLaunch`).
-            "volumes": [{ "name": VOLUME, "configuredAtLaunch": true }],
-            "containerDefinitions": [{
-                "name": "web",
-                "image": "public.ecr.aws/nginx/nginx:latest",
-                "memory": 128,
-                "mountPoints": [{ "sourceVolume": VOLUME, "containerPath": "/data" }],
-            }],
-        }),
-        case,
-    )
-    .await;
+    cluster_role_and_revision(&router, case).await;
 
     // The CREATE: a role the account holds no record of names nothing Amazon ECS could create
     // the volume as, so the service is not created at all.
@@ -254,4 +280,100 @@ async fn a_volume_configuration_resolves_its_role_against_the_accounts_own_recor
         &volume_configurations(&role_arn(HELD_ROLE)),
         "case {case:?}: expected the updated service to carry the configuration, got {updated}"
     );
+}
+
+/// The role ARNs the rows below configure the volume with, none of them a role this account's
+/// IAM holds: one sentence has to come back for every one of them, differing only in the ARN it
+/// quotes.
+///
+/// They span the forms an IAM role ARN takes — a bare role name, a role under a path
+/// (`com.amazonaws.iam#pathType`, a `/`-delimited path the ARN carries before the name), a role
+/// of ANOTHER account, a name at the longest IAM admits (`com.amazonaws.iam#roleNameType`,
+/// length 1-64) and one using the punctuation that type's pattern admits
+/// (`^[\w+=,.@-]+$`) — because the ARN is echoed, so a row that changes its shape or its length
+/// is what would catch a message assembled from anything but the request's own value.
+fn unheld_role_arns() -> Vec<(&'static str, String)> {
+    vec![
+        ("a bare role name", role_arn(UNHELD_ROLE)),
+        (
+            "a role under an IAM path",
+            format!("arn:aws:iam::{ACCOUNT}:role/ecs/infrastructure/{UNHELD_ROLE}"),
+        ),
+        (
+            "a role of another account",
+            "arn:aws:iam::210987654321:role/ecsEbsAbsentRole".to_string(),
+        ),
+        (
+            "a role name at the longest IAM admits",
+            role_arn(&"e".repeat(64)),
+        ),
+        (
+            "a role name using the punctuation IAM admits",
+            role_arn("ecs+ebs=role,v1.0@infra-2"),
+        ),
+    ]
+}
+
+/// RULE: a call that configures a service-managed Amazon EBS volume with an infrastructure role
+/// Amazon ECS cannot act as is refused `InvalidParameterException` carrying the WHOLE sentence
+/// Amazon ECS words that refusal with — its fixed opening text, the role the request named
+/// quoted inside it, and the remedy clause naming the trust relationship that role needs with
+/// Amazon ECS — whichever call carried the configuration and whatever ARN it named.
+///
+/// The rows span the two operations that carry a `ServiceVolumeConfiguration` and the ARN forms
+/// of [`unheld_role_arns`]; the sentence is asserted whole, since a client that displays or
+/// matches the refusal loses the only part that states the cause when its second sentence is
+/// dropped.
+#[tokio::test]
+async fn an_unassumable_infrastructure_role_is_refused_with_the_whole_sentence() {
+    let case = "the refusal's wording";
+    let router = emulator();
+    cluster_role_and_revision(&router, case).await;
+    // The service the update rows address, created with the role this account holds.
+    ok(
+        &router,
+        "CreateService",
+        json!({
+            "cluster": CLUSTER,
+            "serviceName": SERVICE,
+            "taskDefinition": FAMILY,
+            "desiredCount": 0,
+            "volumeConfigurations": volume_configurations(&role_arn(HELD_ROLE)),
+        }),
+        case,
+    )
+    .await;
+
+    for (index, (form, role)) in unheld_role_arns().into_iter().enumerate() {
+        for operation in ["CreateService", "UpdateService"] {
+            let case = format!("{operation} with {form}");
+            let request = if operation == "CreateService" {
+                json!({
+                    "cluster": CLUSTER,
+                    "serviceName": format!("{SERVICE}{index}"),
+                    "taskDefinition": FAMILY,
+                    "desiredCount": 0,
+                    "volumeConfigurations": volume_configurations(&role),
+                })
+            } else {
+                json!({
+                    "cluster": CLUSTER,
+                    "service": SERVICE,
+                    "volumeConfigurations": volume_configurations(&role),
+                })
+            };
+            let (code, message) = refusal(&router, operation, request, &case).await;
+            assert_eq!(
+                code, INVALID_PARAMETER_EXCEPTION,
+                "case {case:?}: expected the modelled class of a bad parameter, got {code:?} \
+                 with {message:?}"
+            );
+            assert_eq!(
+                message,
+                unable_to_assume_sentence(&role),
+                "case {case:?}: expected the whole refusal Amazon ECS words for a role it \
+                 cannot act as, got {message:?}"
+            );
+        }
+    }
 }

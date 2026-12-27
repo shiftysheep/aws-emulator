@@ -164,9 +164,11 @@ pub(crate) fn seed_studio_owner(
             name: user_profile_name.to_string(),
             single_sign_on_user_identifier: None,
             single_sign_on_user_value: None,
-            // Seeded the way a create that carried no `UserSettings` leaves a profile: with
-            // no settings collection at all.
-            user_settings: None,
+            // Seeded with the settings a create leaves a profile that named none of its own:
+            // the one member SageMaker resolves for a profile
+            // (`state::resolved_user_settings`), so a seeded owner reads back like a created
+            // one.
+            user_settings: Some(state::resolved_user_settings(UserSettings::default())),
             // Seeded in a domain with no home volume, so this profile holds no identity in
             // one either.
             home_efs_file_system_uid: None,
@@ -422,15 +424,22 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 continue;
             }
             if member == "UserSettings" {
-                // Every setting the create carried is replayed as stored, and nothing
-                // beside them; the suite that drives a profile's settings
-                // (`tests/all/studio_user_profile_identity`) pins that a create carrying
-                // none leaves the member absent.
-                assert_eq!(
-                    described.get(member),
-                    Some(value),
-                    "case {case}: UserSettings must be replayed as stored, got {described}"
-                );
+                // Every setting the create carried is replayed as stored, beside the one
+                // member SageMaker resolves for every profile; the suite that drives a
+                // profile's settings (`tests/all/studio_user_profile_identity`) pins which
+                // value that member takes.
+                let settings = described
+                    .get(member)
+                    .and_then(Value::as_object)
+                    .unwrap_or_else(|| panic!("case {case}: no UserSettings in {described}"));
+                for (sent, carried) in value.as_object().expect("the settings are an object") {
+                    assert_eq!(
+                        settings.get(sent),
+                        Some(carried),
+                        "case {case}: UserSettings.{sent} must be replayed as stored, got \
+                         {described}"
+                    );
+                }
                 continue;
             }
             assert_eq!(

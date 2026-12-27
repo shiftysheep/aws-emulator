@@ -85,3 +85,39 @@ pub async fn served_image_path<Eng: Send + Sync + 'static>(
         ecr_store::repository_uri(&authority, &reference.repository_name)
     )
 }
+
+/// The registry path this service REPORTS for the repository `repository` in `region` when the
+/// path is one IT composes rather than one a caller wrote: the address this emulator answers
+/// its own container registry at, one `/`, and that repository's name.
+///
+/// [`served_image_path`] rewrites the authority of a reference the CALLER supplied, and leaves a
+/// reference addressing a registry this emulator serves no address for exactly as it was
+/// written, because there is no address of this emulator that serves another registry. A path
+/// this service composes itself has no such author: the only registry whose address this
+/// emulator can hand a client is its own, so a composed path is written on that address from the
+/// start rather than on a host only genuine AWS answers — a client that splits the value on its
+/// first `/` and dials what precedes it reaches this emulator, which is the whole of what a
+/// registry path is for.
+///
+/// The authority is the one Amazon ECR of this emulator PUBLISHES its repositories at
+/// (`Repository$repositoryUri`'s own authority), so a composed path and a repository's own URI
+/// name one registry at one address; an emulator with no registry store mounted to publish one
+/// is left with the endpoint the caller reached this emulator on, the one address such a caller
+/// is known to reach.
+///
+/// Called on the WRITE path that records the value, like every other registry path this service
+/// reports, so each reader replays one resolution instead of composing an address of its own.
+pub async fn served_repository_path<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    repository: &str,
+) -> String {
+    let authority = match ecr_store::service_state(engine) {
+        Some(registry) => {
+            ecr_store::published_registry_authority(engine, &registry, ctx, region).await
+        }
+        None => ::service_common::data_plane_addressing::emulator_endpoint_authority(ctx),
+    };
+    ecr_store::repository_uri(&authority, repository)
+}

@@ -74,20 +74,10 @@ pub(super) const PARAMETER_ENGINE_MEMCACHED: &str = "memcached";
 /// See [`PARAMETER_ENGINE_MEMCACHED`].
 pub(super) const PARAMETER_ENGINE_REDIS: &str = "redis";
 
-/// The minor version of a family line that covers every minor of its major
-/// (`redis7` covers every Redis OSS 7.x), so every parameter that major
-/// introduced belongs to it.
-pub(super) const ANY_MINOR: i32 = i32::MAX;
-
-/// Each published family's parameter catalog, the version its parameters are
-/// selected by, and the FLOOR of its version line.
+/// Each published family's parameter catalog and the FLOOR of its version line.
 ///
 /// A family's parameters are its ENGINE's, which is why each row names the
-/// catalog the family draws on. The selecting version is the HIGHEST engine
-/// version the family's line covers, because a family carries every parameter
-/// any version on its line introduced: `redis6.x` covers Redis OSS 6.0 through
-/// 6.2, and `redis7` / `valkey7` / `valkey8` / `valkey9` cover every minor of
-/// their major — see [`ANY_MINOR`].
+/// catalog the family draws on.
 ///
 /// The floor is the OLDEST engine release of that line the service publishes
 /// parameters for, and it is what a parameter of the family reports as its
@@ -105,37 +95,78 @@ pub(super) const ANY_MINOR: i32 = i32::MAX;
 /// ([`patch_release`]: Valkey 7.2 is 7.2.6) rather than the `.0` of the line,
 /// a release that line never had.
 ///
+/// The CEILING of a line is not stated here: it is the highest release the
+/// service publishes for that line, read off the engine-version catalog itself
+/// ([`family_line_ceiling`]), so the two cannot come to disagree about which
+/// releases a family covers.
+///
 /// The family names are [`PARAMETER_GROUP_FAMILIES`], this service's published
 /// set; this table says what each of them MEANS to the parameter catalog.
-pub const FAMILY_LINES: [(&str, &str, (i32, i32), &str); PARAMETER_GROUP_FAMILIES.len()] = [
-    ("memcached1.4", PARAMETER_ENGINE_MEMCACHED, (1, 4), "1.4.5"),
-    ("memcached1.5", PARAMETER_ENGINE_MEMCACHED, (1, 5), "1.5.10"),
-    (
-        "memcached1.6",
-        PARAMETER_ENGINE_MEMCACHED,
-        (1, ANY_MINOR),
-        "1.6.6",
-    ),
-    ("redis2.6", PARAMETER_ENGINE_REDIS, (2, 6), "2.6.13"),
-    ("redis2.8", PARAMETER_ENGINE_REDIS, (2, 8), "2.8.6"),
-    ("redis3.2", PARAMETER_ENGINE_REDIS, (3, 2), "3.2.4"),
-    ("redis4.0", PARAMETER_ENGINE_REDIS, (4, ANY_MINOR), "4.0.9"),
-    ("redis5.0", PARAMETER_ENGINE_REDIS, (5, ANY_MINOR), "5.0.0"),
-    ("redis6.x", PARAMETER_ENGINE_REDIS, (6, ANY_MINOR), "6.0.5"),
-    ("redis7", PARAMETER_ENGINE_REDIS, (7, ANY_MINOR), "7.0.0"),
-    ("valkey7", PARAMETER_ENGINE_REDIS, (7, ANY_MINOR), "7.2.6"),
-    ("valkey8", PARAMETER_ENGINE_REDIS, (8, ANY_MINOR), "8.0.0"),
-    ("valkey9", PARAMETER_ENGINE_REDIS, (9, ANY_MINOR), "9.0.0"),
+pub const FAMILY_LINES: [(&str, &str, &str); PARAMETER_GROUP_FAMILIES.len()] = [
+    ("memcached1.4", PARAMETER_ENGINE_MEMCACHED, "1.4.5"),
+    ("memcached1.5", PARAMETER_ENGINE_MEMCACHED, "1.5.10"),
+    ("memcached1.6", PARAMETER_ENGINE_MEMCACHED, "1.6.6"),
+    ("redis2.6", PARAMETER_ENGINE_REDIS, "2.6.13"),
+    ("redis2.8", PARAMETER_ENGINE_REDIS, "2.8.6"),
+    ("redis3.2", PARAMETER_ENGINE_REDIS, "3.2.4"),
+    ("redis4.0", PARAMETER_ENGINE_REDIS, "4.0.9"),
+    ("redis5.0", PARAMETER_ENGINE_REDIS, "5.0.0"),
+    ("redis6.x", PARAMETER_ENGINE_REDIS, "6.0.5"),
+    ("redis7", PARAMETER_ENGINE_REDIS, "7.0.0"),
+    ("valkey7", PARAMETER_ENGINE_REDIS, "7.2.6"),
+    ("valkey8", PARAMETER_ENGINE_REDIS, "8.0.0"),
+    ("valkey9", PARAMETER_ENGINE_REDIS, "9.0.0"),
 ];
 
+/// The version LINE a family's name names, as the engine-version catalog spells
+/// it: `memcached1.4` is the 1.4 line, `redis6.x` the 6 line and `valkey8` the 8
+/// line.
+///
+/// A family's name is its engine followed by the line it covers (see
+/// [`PARAMETER_GROUP_FAMILIES`]), so the line is the name with the engine
+/// stripped off its front, and the `x` ElastiCache writes for "every minor of
+/// this major" stands for the major alone.
+fn family_version_line(family: &str) -> &str {
+    let line = family.strip_prefix(family_engine(family)).unwrap_or(family);
+    line.strip_suffix(".x").unwrap_or(line)
+}
+
+/// The HIGHEST engine release `family`'s line covers, as the `(major, minor)`
+/// pair a parameter's minimum engine version is selected by.
+///
+/// A family publishes the parameters of the releases its own line REALLY has, so
+/// the ceiling is the highest version of that family's engine the service offers
+/// on that line ([`CACHE_ENGINE_VERSIONS`], matched the way a request naming a
+/// line matches a release, [`version_matches`]) — the Redis OSS 7 line is 7.0
+/// and 7.1, and Valkey is published from 7.2 up, so a setting the engine
+/// introduced in 7.2 belongs to the Valkey families and not to the Redis OSS 7
+/// one. Reading it off that catalog rather than restating it here is what keeps
+/// the releases a family's catalog covers and the releases a cluster of that
+/// family may RUN from drifting apart.
+///
+/// A line the catalog no longer offers any release for — the retired Redis OSS
+/// lines below 4.0 — is covered by its floor alone, the release this service
+/// publishes parameters for it from; and the ceiling is never below the floor.
+fn family_line_ceiling(family: &str, floor: &str) -> (i32, i32) {
+    let engine = family_engine(family);
+    let line = family_version_line(family);
+    CACHE_ENGINE_VERSIONS
+        .iter()
+        .filter(|row| row.engine == engine && version_matches(line, row.engine_version))
+        .map(|row| version_rank(row.engine_version))
+        .max()
+        .unwrap_or_else(|| version_rank(floor))
+        .max(version_rank(floor))
+}
+
 /// The parameter catalog `family` draws on, the version its parameters are
-/// selected by and the floor of its version line, or `None` when no published
-/// family carries that name.
+/// selected by ([`family_line_ceiling`]) and the floor of its version line, or
+/// `None` when no published family carries that name.
 pub fn family_line(family: &str) -> Option<(&'static str, (i32, i32), &'static str)> {
     FAMILY_LINES
         .iter()
-        .find(|(name, _, _, _)| *name == family)
-        .map(|(_, engine, version, floor)| (*engine, *version, *floor))
+        .find(|(name, _, _)| *name == family)
+        .map(|(name, engine, floor)| (*engine, family_line_ceiling(name, floor), *floor))
 }
 
 /// The `Parameter$MinimumEngineVersion` a family reports for a parameter its
@@ -1915,7 +1946,13 @@ pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 78] = [
     ("cache.m5.xlarge", 13_891_534_134, 4),
     ("cache.m5.2xlarge", 27_966_763_008, 8),
     ("cache.m5.4xlarge", 56_513_323_008, 16),
-    ("cache.m5.12xlarge", 170_314_407_936, 48),
+    // The published capacity of the 12xlarge general-purpose size. The figure is
+    // the published table's own and not an interpolation of the ladder: it is
+    // the same share of the size's memory as the 24xlarge row below carries of
+    // its own (the Memcached table publishes this node's cache as 160900
+    // mebibytes, which is this capacity), where a figure read off the ladder
+    // would sit above it.
+    ("cache.m5.12xlarge", 168_715_849_728, 48),
     ("cache.m5.24xlarge", 337_499_914_240, 96),
     // The Graviton general-purpose families carry the memory of the M5 size
     // they correspond to, which is why their rows repeat those capacities.
@@ -1927,8 +1964,11 @@ pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 78] = [
     // has no size of: it is the figure the published table states for them and
     // not an interpolation between the 4xlarge and the 12xlarge rows.
     ("cache.m6g.8xlarge", 111_325_552_312, 32),
-    ("cache.m6g.12xlarge", 170_314_407_936, 48),
-    ("cache.m6g.16xlarge", 225_757_691_904, 64),
+    ("cache.m6g.12xlarge", 168_715_849_728, 48),
+    // The published capacity of the Graviton 16xlarge sizes, which the M5 family
+    // has no size of either; see `cache.m6g.8xlarge` above. The Memcached table
+    // publishes this node's cache as 214577 mebibytes, which is this capacity.
+    ("cache.m6g.16xlarge", 225_000_292_352, 64),
     ("cache.m7g.large", 6_854_542_745, 2),
     ("cache.m7g.xlarge", 13_891_534_134, 4),
     ("cache.m7g.2xlarge", 27_966_763_008, 8),
@@ -1936,8 +1976,8 @@ pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 78] = [
     // The M7g size carries the memory of the M6g size it corresponds to; see
     // `cache.m6g.8xlarge` above.
     ("cache.m7g.8xlarge", 111_325_552_312, 32),
-    ("cache.m7g.12xlarge", 170_314_407_936, 48),
-    ("cache.m7g.16xlarge", 225_757_691_904, 64),
+    ("cache.m7g.12xlarge", 168_715_849_728, 48),
+    ("cache.m7g.16xlarge", 225_000_292_352, 64),
     ("cache.r3.large", 14_260_633_600, 2),
     ("cache.r3.xlarge", 30_513_561_600, 4),
     ("cache.r3.2xlarge", 62_495_129_600, 8),
@@ -1992,10 +2032,9 @@ pub(super) fn node_type_capacity(cache_node_type: &str) -> Option<(i64, i64)> {
         .map(|(_, memory_bytes, vcpus)| (*memory_bytes, *vcpus))
 }
 
-/// Whether a parameter group family of `engine` on `line` publishes a value for
-/// `cache_node_type`: it does unless that node type's family is one new nodes
-/// cannot be created on, or one the node-type catalogue gates on an engine
-/// version whose release the line does not reach.
+/// Whether a parameter catalog publishes a node-type-scoped value for
+/// `cache_node_type`: it does for every node type a NEW cluster can be created
+/// on, and for no other.
 ///
 /// A node-type-scoped value is what a caller SIZES a cluster from — it is the
 /// node type's own capacity, or a published share of it — so the node types a
@@ -2004,45 +2043,24 @@ pub(super) fn node_type_capacity(cache_node_type: &str) -> Option<(i64, i64)> {
 /// "Previous generation: (not recommended. Existing clusters are still
 /// supported but creation of new clusters is not supported for these types.)",
 /// which is
-/// [`crate::ops::list_allowed_node_type_modifications::NodeTypeFamily::current_generation`]
+/// [`crate::ops::list_allowed_node_type_modifications::is_creatable_node_type`]
 /// — the same reading the set of node types a cluster may be SCALED across
-/// answers from — so a family nothing new runs on publishes no per-node-type
-/// default, on any line.
-///
-/// The gate is the catalogue's, not a second reading of it: whether a node type
-/// family has a floor at all is
-/// [`crate::ops::list_allowed_node_type_modifications::NodeTypeFamily::version_gated`]
-/// and the release is
-/// [`crate::ops::list_allowed_node_type_modifications::version_gated_floor`]'s,
-/// the same selection the gate on what a CLUSTER of an engine version may run
-/// answers from (`family_runs_engine`) — so what a cluster may run and what a
-/// line's catalog reports a value for cannot come to disagree. A family the
-/// catalogue gives no floor runs on every line this service publishes.
-///
-/// A family's catalog has no version finer than its LINE, so the comparison is
-/// the line's own ([`version_rank`]): a line that CONTAINS the gated release
-/// reaches it — the Memcached 1.5 line carries 1.5.16 and the Redis OSS 5 line
-/// carries 5.0.6 — and a line below it does not.
-///
-/// The size is not part of the question — a generation and a floor belong to the
-/// whole node type family — so both readings are the catalogue's own match on
-/// the family a name belongs to
-/// ([`crate::ops::list_allowed_node_type_modifications::node_type_family`]),
+/// answers from, and the catalogue's own match on the family a name belongs to,
 /// which is what keeps a family whose prefix EXTENDS another's (the data tiering
-/// `cache.r6gd` beside `cache.r6g`) from borrowing that one's generation or
-/// floor.
-pub(super) fn node_type_on_line(cache_node_type: &str, engine: &str, line: (i32, i32)) -> bool {
-    use crate::ops::list_allowed_node_type_modifications::{node_type_family, version_gated_floor};
-
-    node_type_family(cache_node_type).is_some_and(|family| {
-        if !family.current_generation {
-            return false;
-        }
-        if !family.version_gated {
-            return true;
-        }
-        version_gated_floor(engine).is_none_or(|floor| version_rank(floor) <= line)
-    })
+/// `cache.r6gd` beside `cache.r6g`) from borrowing that one's generation. So a
+/// family nothing new runs on publishes no per-node-type default.
+///
+/// The question is the NODE's, not the engine release's: the value a row carries
+/// for a node type is that node type's own capacity, which no engine version
+/// changes, and the published per-node-type tables are the ENGINE's rather than
+/// one line's — so every family of an engine publishes the same node types, the
+/// lines whose releases predate a node type family included. Which node types a
+/// cluster of a given engine version may be CREATED on is the separate question
+/// the catalogue's engine-version gate answers, where a request's node type is
+/// validated against the engine it names
+/// ([`crate::ops::list_allowed_node_type_modifications::family_runs_engine`]).
+pub(super) fn publishes_node_type_value(cache_node_type: &str) -> bool {
+    crate::ops::list_allowed_node_type_modifications::is_creatable_node_type(cache_node_type)
 }
 
 /// The value the parameter `name` takes on a node type of this capacity, or
@@ -2262,6 +2280,32 @@ pub fn parameter_marker_name(marker: &str) -> Option<String> {
     let decoded =
         ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, marker).ok()?;
     String::from_utf8(decoded).ok()
+}
+
+/// The record a parameter read's `Marker` names as the position to resume AFTER,
+/// or the sentence a value that names no record of the catalog is refused with.
+///
+/// Two forms name one, as they do for the listings keyed by a resource identifier
+/// (`crate::state::marker_position`): the token this read mints, which is the
+/// base64 of the record its page ended at, and that record's own NAME, which is a
+/// value inside the identifier grammar this service judges the parameter by
+/// (`crate::state::invalid_marker_message`) — a parameter's name is one of those
+/// identifiers. Either way the value has to name a record the requested family
+/// PUBLISHES, which is what `published` answers: the catalog a position indexes
+/// into is the one the request itself selects, so a reference to a record that
+/// catalog does not hold resumes nothing.
+pub fn parameter_marker_position(
+    marker: &str,
+    published: impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    if let Some(name) = parameter_marker_name(marker).filter(|name| published(name)) {
+        return Ok(name);
+    }
+    let named = marker.to_ascii_lowercase();
+    if is_valid_identifier(marker, PARAMETER_GROUP_NAME_MAX_LEN) && published(&named) {
+        return Ok(named);
+    }
+    Err(invalid_marker_message())
 }
 
 /// One page of a family's parameter catalog.
@@ -2572,8 +2616,9 @@ pub(super) fn published_on_line(name: &str, line: (i32, i32)) -> bool {
 /// minimum engine version it has INSIDE this family, which is the family's line
 /// floor for a parameter older than the line — see
 /// [`family_minimum_engine_version`] — and a row whose value the cache node
-/// type fixes carries one value per node type that line can RUN, so two
-/// families of one engine differ there too ([`node_type_on_line`]).
+/// type fixes carries one value per node type a new cluster is created on
+/// ([`publishes_node_type_value`]), which is the same list for every family
+/// because the value is the NODE's capacity rather than the line's.
 pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, ParameterRecord>> {
     let (engine, line, floor) = family_line(family)?;
     let rows = if engine == PARAMETER_ENGINE_MEMCACHED {
@@ -2584,20 +2629,18 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
     let mut parameters = BTreeMap::new();
     // The node types a node-type-specific parameter carries a value for are the
     // node types this service publishes a capacity for ([`NODE_TYPE_CAPACITIES`])
-    // that a new cluster can be created on and that this family's engine LINE
-    // can run ([`node_type_on_line`]), because
-    // the value IS that capacity or a published share of it: a node type family
-    // the service publishes only from a later release onwards has no value on a
-    // line below it, which is why an older line's list is narrower than a newer
-    // one's. It depends on the family alone, so it is taken once here. The
-    // parameter's own `AllowedValues` bounds what a customer may SET, not what a
-    // node type fixes, so a node type whose capacity sits above that range still
-    // reports it; and the reserved-cache-node offering catalog, which prices a
-    // subset of these node types, does not decide which of them have parameters
-    // either.
+    // that a new cluster can be created on ([`publishes_node_type_value`]),
+    // because the value IS that capacity or a published share of it: it is the
+    // node's own figure, which the engine release a cluster runs does not
+    // change, so every family publishes the same node types. It depends on
+    // nothing about the group, so it is taken once here. The parameter's own
+    // `AllowedValues` bounds what a customer may SET, not what a node type
+    // fixes, so a node type whose capacity sits above that range still reports
+    // it; and the reserved-cache-node offering catalog, which prices a subset of
+    // these node types, does not decide which of them have parameters either.
     let mut published: Vec<(&'static str, i64, i64)> = NODE_TYPE_CAPACITIES
         .iter()
-        .filter(|(cache_node_type, _, _)| node_type_on_line(cache_node_type, engine, line))
+        .filter(|(cache_node_type, _, _)| publishes_node_type_value(cache_node_type))
         .copied()
         .collect();
     // The pairs are published in the order of the cache node type NAME, which is

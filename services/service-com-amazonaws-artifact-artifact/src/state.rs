@@ -134,6 +134,10 @@ use programme_reports::SEED;
 /// acceptance: the documents AWS serves only once the term governing them has been
 /// accepted, which [`seed_catalog`] materialises beside [`SEED`].
 mod nda_reports;
+/// The rows of the published report catalog the record KEYS without disclosing the
+/// publisher's own title, description or period text for them, which [`seed_catalog`]
+/// materialises beside [`SEED`].
+mod keyed_reports;
 
 /// What [`seed_catalog`] has to preserve on the way from the class files into the store:
 /// every published report the classes hold, under its own published identity.
@@ -3411,6 +3415,17 @@ const T2023JUN: u64 = 1_685_577_600;
 /// Seconds since the Unix epoch at 2024-05-31T00:00:00Z.
 const T2024MAY31: u64 = 1_717_113_600;
 
+// A certificate letter covers the validity the audit that granted it fixed, which is neither
+// of the cycles above: the recorded catalog entry of the management-system certification
+// seeded in [`programme_reports`] reports `periodStart` 2024-11-15 and `periodEnd`
+// 2027-11-14 — the three-year validity such a certificate is granted for — so that report's
+// versions carry the two instants the constants below spell.
+
+/// Seconds since the Unix epoch at 2024-11-15T00:00:00Z.
+const T2024NOV15: u64 = 1_731_628_800;
+/// Seconds since the Unix epoch at 2027-11-14T00:00:00Z.
+const T2027NOV14: u64 = 1_826_150_400;
+
 // A certification runs on the anniversary cycle of the day it was issued: its window opens
 // when the certificate is granted and closes when the next one is. The recorded catalog
 // entry of the health-data certification seeded in [`programme_reports`] opens on 21 April
@@ -3454,9 +3469,15 @@ struct SeedVersion {
 }
 
 /// One seeded report, before it becomes a [`Report`].
-struct SeedReport {
-    id: &'static str,
-    name: &'static str,
+///
+/// Borrowed rather than `'static` throughout: most classes of the inventory spell their rows
+/// out as static tables, while [`keyed_reports`] composes a row's file names and version
+/// cycle from the key it is seeded on, so that class hands [`materialise`] a row it owns for
+/// the length of the call. One row type either way, so every class is materialised by the
+/// same code.
+struct SeedReport<'row> {
+    id: &'row str,
+    name: &'row str,
     /// The report's PUBLISHED description — the text the publisher writes about the
     /// document, which is what `ReportSummary$description` and `ReportDetail$description`
     /// report. Both target `LongStringAttribute` (`@length(min: 1, max: 2048)`,
@@ -3466,21 +3487,21 @@ struct SeedReport {
     ///
     /// One per REPORT rather than per version: a description describes the document, and
     /// the window one version covers is reported by that version's own period members.
-    description: &'static str,
-    series: &'static str,
-    category: &'static str,
-    acceptance_type: &'static str,
+    description: &'row str,
+    series: &'row str,
+    category: &'row str,
+    acceptance_type: &'row str,
     /// The file name each version's report document is published under. The version
     /// lives in the document's PATH, so two versions of one report publish the same
     /// file name and different documents.
-    document_object: &'static str,
+    document_object: &'row str,
     /// The file name of the TERM document governing this report, which is also the
     /// term's identity: a grant minted under it covers every report it governs.
-    term_object: &'static str,
+    term_object: &'row str,
     /// The width this row's published reporting-period boundaries are recorded at — see
     /// [`Report::period_fraction`], which this becomes.
     period_fraction: ::service_common::date_time_json::FractionalSeconds,
-    versions: &'static [SeedVersion],
+    versions: &'row [SeedVersion],
 }
 
 /// Every report in the catalog is published by AWS, under the AWS product.
@@ -3495,9 +3516,11 @@ fn at(seconds: u64) -> SystemTime {
 
 /// Build the catalog from every class the published inventory holds: the one row per
 /// compliance programme in [`SEED`], the one row per evaluated product in
-/// [`accessibility_reports::ACCESSIBILITY_SEED`], and the rows whose record fixes the
-/// click-through acceptance in [`nda_reports::NDA_SEED`]. A report belongs to the catalog
-/// whatever class seeds it, so every one of them is materialised here and `ListReports`
+/// [`accessibility_reports::ACCESSIBILITY_SEED`], the rows whose record fixes the
+/// click-through acceptance in [`nda_reports::NDA_SEED`], and the rows the published record
+/// keys without disclosing the publisher's own prose for them
+/// ([`keyed_reports::keyed_catalog`]). A report belongs to the catalog whatever class seeds
+/// it, so every one of them is materialised here and `ListReports`
 /// enumerates the union — which is why the union spans both of `AcceptanceType`'s values
 /// rather than leaving one of its classes with nothing to list, each row carrying the value
 /// the record for its own key fixes rather than one the file it is seeded in chose.
@@ -3507,48 +3530,55 @@ fn seed_catalog() -> BTreeMap<String, Report> {
     SEED.iter()
         .chain(accessibility_reports::ACCESSIBILITY_SEED.iter())
         .chain(nda_reports::NDA_SEED.iter())
-        .map(|seed| {
-            let report = Report {
-                term: Document::new(seed.term_object, term_document(seed).into_bytes()),
-                id: seed.id.to_string(),
-                name: seed.name.to_string(),
-                series: seed.series.to_string(),
-                category: seed.category.to_string(),
-                company_name: COMPANY_NAME.to_string(),
-                product_name: PRODUCT_NAME.to_string(),
-                acceptance_type: seed.acceptance_type.to_string(),
-                // Every report AWS publishes in the Artifact catalog is visible to every
-                // account; a report scoped to one customer is not part of this catalog.
-                visibility: VISIBILITY_PUBLIC.to_string(),
-                period_fraction: seed.period_fraction,
-                versions: seed
-                    .versions
-                    .iter()
-                    .map(|version| {
-                        (
-                            version.version,
-                            ReportVersion {
-                                version: version.version,
-                                state: "PUBLISHED".to_string(),
-                                upload_state: "COMPLETE".to_string(),
-                                status_message: Some(UPLOAD_COMPLETE_MESSAGE.to_string()),
-                                description: seed.description.to_string(),
-                                period_start: at(version.period_start),
-                                period_end: at(version.period_end),
-                                published_at: at(version.published_at),
-                                sequence_number: version.sequence_number,
-                                document: Document::new(
-                                    seed.document_object,
-                                    report_document(seed, version),
-                                ),
-                            },
-                        )
-                    })
-                    .collect(),
-            };
-            (report.id.clone(), report)
-        })
+        .map(materialise)
+        .chain(keyed_reports::keyed_catalog())
+        .map(|report| (report.id.clone(), report))
         .collect()
+}
+
+/// One seeded row as the store holds it: the record every projection of that report reads.
+///
+/// The ONE materialisation of a catalog row, so a class added to the inventory cannot bind
+/// its members differently from the classes beside it.
+fn materialise(seed: &SeedReport<'_>) -> Report {
+    Report {
+        term: Document::new(seed.term_object, term_document(seed).into_bytes()),
+        id: seed.id.to_string(),
+        name: seed.name.to_string(),
+        series: seed.series.to_string(),
+        category: seed.category.to_string(),
+        company_name: COMPANY_NAME.to_string(),
+        product_name: PRODUCT_NAME.to_string(),
+        acceptance_type: seed.acceptance_type.to_string(),
+        // Every report AWS publishes in the Artifact catalog is visible to every
+        // account; a report scoped to one customer is not part of this catalog.
+        visibility: VISIBILITY_PUBLIC.to_string(),
+        period_fraction: seed.period_fraction,
+        versions: seed
+            .versions
+            .iter()
+            .map(|version| {
+                (
+                    version.version,
+                    ReportVersion {
+                        version: version.version,
+                        state: "PUBLISHED".to_string(),
+                        upload_state: "COMPLETE".to_string(),
+                        status_message: Some(UPLOAD_COMPLETE_MESSAGE.to_string()),
+                        description: seed.description.to_string(),
+                        period_start: at(version.period_start),
+                        period_end: at(version.period_end),
+                        published_at: at(version.published_at),
+                        sequence_number: version.sequence_number,
+                        document: Document::new(
+                            seed.document_object,
+                            report_document(seed, version),
+                        ),
+                    },
+                )
+            })
+            .collect(),
+    }
 }
 
 /// The term document governing one seeded report.
@@ -3557,7 +3587,7 @@ fn seed_catalog() -> BTreeMap<String, Report> {
 /// document states the acceptance the emulator records rather than inventing an
 /// agreement. Accepting it through `GetTermForReport` is what mints the `termToken`
 /// `GetReport` requires.
-fn term_document(seed: &SeedReport) -> String {
+fn term_document(seed: &SeedReport<'_>) -> String {
     format!(
         "AWS Artifact term document for {name} ({series})\n\
          \n\
@@ -3582,7 +3612,7 @@ fn term_document(seed: &SeedReport) -> String {
 /// document a PDF reader opens rather than bytes shaped like one. What the page SAYS is
 /// the stored record — an AWS Artifact report's real contents are AWS's, and nothing
 /// here invents them.
-fn report_document(seed: &SeedReport, version: &SeedVersion) -> Vec<u8> {
+fn report_document(seed: &SeedReport<'_>, version: &SeedVersion) -> Vec<u8> {
     pdf_page(&[
         format!("{} - version {}", seed.name, version.version),
         String::new(),

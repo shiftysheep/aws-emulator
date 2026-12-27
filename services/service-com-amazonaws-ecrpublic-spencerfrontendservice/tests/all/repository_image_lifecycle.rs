@@ -47,6 +47,13 @@ mod repository_state;
 #[path = "repository_image_lifecycle/repository_association.rs"]
 mod repository_association;
 
+/// Putting a PREMIUM repository INTO this registry (`CreatePremiumRepository`), and what the
+/// registry then holds for it. A child module of this suite for the reason [`image_status`]
+/// is one: it drives the same front door through the helpers below, and the `#[path]` names
+/// its file because this suite's own module path is set by one (see `tests/all.rs`).
+#[path = "repository_image_lifecycle/premium_repository_create.rs"]
+mod premium_repository_create;
+
 /// Taking a PREMIUM repository out of this registry (`DeletePremiumRepository`), and what
 /// the registry holds afterwards. A child module of this suite for the reason
 /// [`image_status`] is one: it drives the same front door through the helpers below, and the

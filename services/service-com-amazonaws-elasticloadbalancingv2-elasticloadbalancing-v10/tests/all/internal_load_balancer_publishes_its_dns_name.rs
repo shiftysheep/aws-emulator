@@ -21,9 +21,7 @@
 //!
 //! What this suite adds beside its siblings: `load_balancer_dns_name_form` tables the FORM of the
 //! name for every family, scheme and Region, and `published_dns_name_is_a_host_name` judges the
-//! two values read together. This one pins WHICH of them each scheme publishes, that the `Name`
-//! travels into the name with its letters as written, and that the name beside the published
-//! value is a name a caller can build a longer one from and still be answered.
+//! two values read together.
 //!
 //! The rows differ along what the rule generalises over: the `Scheme` (`internal`,
 //! `internet-facing`, and a family that carries none), the FAMILY (the Application form puts the
@@ -32,8 +30,12 @@
 //! and how many subnets the load balancer is placed across. No row asserts a literal port or a
 //! literal generated id: the core assigns the one and the service mints the other.
 //!
+//! This one pins WHICH value each scheme publishes — the address for every one of them — that the
+//! `Name` travels into the name beside it with its letters as written, and that the name is one a
+//! caller can build a longer one from and still be answered.
+//!
 //! The wire harness (`emulator`, `action`, `call_in_region`, `p`) is `provisioning_loop`'s, the
-//! readings of a published value (`publishes_its_name`, `dialable_address`,
+//! readings of a published value (`dialable_address`,
 //! `is_reachable_authority`, `published_host`) are `load_balancer_dns_name_form`'s and the
 //! data-plane request is `alb_data_plane`'s `send`; nothing here restates them.
 
@@ -45,7 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::alb_data_plane::{send, settle};
 use crate::load_balancer_dns_name_form::{
-    dialable_address, is_reachable_authority, published_host, publishes_its_name,
+    dialable_address, is_reachable_authority, published_host,
 };
 use crate::provisioning_loop::{action, call_in_region, emulator, p};
 
@@ -303,29 +305,17 @@ async fn a_load_balancer_publishes_the_address_it_is_served_at_and_mints_its_nam
         settle(&engine, &arn, std::time::SystemTime::now() - std::time::Duration::from_secs(1));
         let name = published_host(&engine, &published);
 
-        // WHICH of the two values the load balancer publishes follows from who its clients are.
-        match publishes_its_name(row.scheme) {
-            true => {
-                assert_eq!(
-                    published, name,
-                    "case {case:?}: expected the name it publishes as its DNSName"
-                );
-                assert_is_its_published_name(row, &published);
-            }
-            false => {
-                assert!(
-                    is_reachable_authority(&published),
-                    "case {case:?}: expected the address this emulator serves it at, got \
-                     {published:?}"
-                );
-                assert_ne!(
-                    published, name,
-                    "case {case:?}: expected the address rather than the name it is given"
-                );
-                // The name is still minted for it, in the same form.
-                assert_is_its_published_name(row, &name);
-            }
-        }
+        // The value is the address this emulator serves it at, whatever the scheme.
+        assert!(
+            is_reachable_authority(&published),
+            "case {case:?}: expected the address this emulator serves it at, got {published:?}"
+        );
+        assert_ne!(
+            published, name,
+            "case {case:?}: expected the address rather than the name it is given"
+        );
+        // The name is still minted for it, in the same form.
+        assert_is_its_published_name(row, &name);
 
         // Whichever value it published, a later read reports that one.
         assert_eq!(

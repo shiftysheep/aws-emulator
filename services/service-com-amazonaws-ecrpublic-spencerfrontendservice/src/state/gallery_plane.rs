@@ -462,7 +462,7 @@ fn open_upload(
     now: ::std::time::SystemTime,
 ) -> Answer {
     let mut held = store.lock();
-    if !held.is_this_registry(alias) || !held.repositories.contains_key(repository_name) {
+    if !held.is_this_registry(alias) || !held.holds_repository_name(repository_name) {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     }
     // The same ceiling the control plane's own upload endpoint is held to: an upload is a record
@@ -558,7 +558,7 @@ fn serve_upload_session(
     // control plane's own completion is held to (`super::layer_storage`), read before this
     // blob is stored.
     let retained_in_registry = held.retained_layer_bytes();
-    let Some(repository) = held.repositories.get_mut(repository_name) else {
+    let Some(repository) = held.repository_by_name_mut(repository_name) else {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     };
     if repository.layers.len() >= super::MAX_LAYERS_PER_REPOSITORY
@@ -667,7 +667,7 @@ fn put_manifest(
     if !held.is_this_registry(alias) {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     }
-    let Some(repository) = held.repositories.get_mut(repository_name) else {
+    let Some(repository) = held.repository_by_name_mut(repository_name) else {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     };
     let missing_blob = referenced_blobs
@@ -926,7 +926,7 @@ fn serve_manifest(
     if !held.is_this_registry(alias) {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     }
-    let Some(repository) = held.repositories.get(repository_name) else {
+    let Some(repository) = held.repository_by_name(repository_name) else {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     };
     // A reference is a tag or a digest, exactly as an `ImageIdentifier` is, and it is resolved
@@ -979,8 +979,7 @@ fn serve_blob(
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     }
     let bytes = held
-        .repositories
-        .get(repository_name)
+        .repository_by_name(repository_name)
         .and_then(|repository| repository.layers.get(&addressed))
         .map(|layer| layer.bytes.clone());
     drop(held);
@@ -1008,7 +1007,7 @@ fn serve_tags(store: &Store, alias: &str, repository_name: &str) -> Answer {
     if !held.is_this_registry(alias) {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     }
-    let Some(repository) = held.repositories.get(repository_name) else {
+    let Some(repository) = held.repository_by_name(repository_name) else {
         return registry_error(404, "NAME_UNKNOWN", "repository name not known to registry");
     };
     let tags: Vec<String> = repository.tag_index.keys().cloned().collect();

@@ -530,12 +530,22 @@ async fn listing_recorders_reports_state_without_changing_it() {
             again, first,
             "case {case:?}: a second read must report the same summaries, got {again:?}"
         );
+        // The LISTING summarises every recorder this account holds, while the unnamed
+        // DESCRIBE reports the customer managed ones only ("If a configuration recorder
+        // is not specified, this operation returns details for the customer managed
+        // configuration recorder configured for the account, if applicable",
+        // `smithy_query(query="doc", shape="DescribeConfigurationRecorders")`), so what
+        // the describe must still report is the seeds linked to no service.
+        let customer_managed = recorders
+            .iter()
+            .filter(|seed| seed.service_principal.is_none())
+            .count();
         assert_eq!(
             described["ConfigurationRecorders"]
                 .as_array()
                 .map(Vec::len)
                 .unwrap_or_default(),
-            count,
+            customer_managed,
             "case {case:?}: listing must leave the recorders describable, got {described}"
         );
     }

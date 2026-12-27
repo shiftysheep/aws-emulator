@@ -34,7 +34,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// A router with just this service mounted on a fresh engine — no Amazon FSx to ask.
-fn datasync_only() -> MultiServiceRouter {
+pub(crate) fn datasync_only() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -45,7 +45,7 @@ fn datasync_only() -> MultiServiceRouter {
 }
 
 /// One `awsJson1_1` DataSync call, returning the HTTP status and the parsed response body.
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     operation: &str,
     body: serde_json::Value,
@@ -81,7 +81,7 @@ async fn call(
 }
 
 /// A DataSync call that must succeed, returning its body.
-async fn ok(
+pub(crate) async fn ok(
     router: &MultiServiceRouter,
     operation: &str,
     body: serde_json::Value,
@@ -96,7 +96,7 @@ async fn ok(
 }
 
 /// A required string member of a response body.
-fn string(body: &serde_json::Value, member: &str, case: &str) -> String {
+pub(crate) fn string(body: &serde_json::Value, member: &str, case: &str) -> String {
     body[member]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a string {member}, got {body}"))
@@ -104,7 +104,7 @@ fn string(body: &serde_json::Value, member: &str, case: &str) -> String {
 }
 
 /// The modelled `LocationArn` shape: `…:location/loc-[0-9a-z]{17}`.
-fn assert_location_arn(arn: &str, case: &str) {
+pub(crate) fn assert_location_arn(arn: &str, case: &str) {
     let prefix = format!(
         "arn:aws:datasync:{SIGNED_REGION}:{}:location/loc-",
         engine::emulator_account_id()
@@ -123,16 +123,24 @@ fn filesystem_arn_of(region: &str, account: &str, file_system_id: &str) -> Strin
     format!("arn:aws:fsx:{region}:{account}:file-system/{file_system_id}")
 }
 
-/// The `CreateLocationFsxLustre` body for `arn`, with the required `SecurityGroupArns` every
-/// case carries unchanged — so the only thing a row varies is the file system reference.
-fn create_request(arn: &str) -> serde_json::Value {
+/// The `CreateLocationFsxLustre` body for `arn`, reached through the security group
+/// `security_group_arn` — which every case carries unchanged, so the only thing a row varies
+/// is the file system reference.
+pub(crate) fn create_request(arn: &str, security_group_arn: &str) -> serde_json::Value {
     serde_json::json!({
         "FsxFilesystemArn": arn,
-        "SecurityGroupArns": [format!(
-            "arn:aws:ec2:{SIGNED_REGION}:{}:security-group/sg-0123456789abcdef0",
-            engine::emulator_account_id()
-        )],
+        "SecurityGroupArns": [security_group_arn],
     })
+}
+
+/// A `SecurityGroupArns` entry for a group nothing created, for the cases where Amazon EC2 is
+/// not mounted to be asked about it. The form is the member's own `@pattern`
+/// (`^arn:(aws|aws-cn|…):ec2:[a-z\-0-9]*:[0-9]{12}:security-group/sg-[a-f0-9]+$`).
+fn unresolvable_security_group_arn() -> String {
+    format!(
+        "arn:aws:ec2:{SIGNED_REGION}:{}:security-group/sg-0123456789abcdef0",
+        engine::emulator_account_id()
+    )
 }
 
 /// How DataSync words a refusal of a file system reference Amazon FSx does not hold.
@@ -151,12 +159,12 @@ enum Expected {
 /// This service, this emulator's own Amazon FSx — the owner of file systems — and Amazon EC2,
 /// which owns the subnets a file system is placed in, mounted on ONE engine, with the
 /// in-process callback the DataSync handler resolves a reference over.
-struct WithAmazonFsx {
-    router: MultiServiceRouter,
+pub(crate) struct WithAmazonFsx {
+    pub(crate) router: MultiServiceRouter,
 }
 
 impl WithAmazonFsx {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -176,7 +184,7 @@ impl WithAmazonFsx {
 
     /// The in-process callback every client below is driven over — the very seam the DataSync
     /// handler resolves a file system through. No socket is opened.
-    fn callback(&self) -> EmbeddedEmulator {
+    pub(crate) fn callback(&self) -> EmbeddedEmulator {
         EmbeddedEmulator::from_router(self.router.clone())
     }
 
@@ -200,7 +208,7 @@ impl WithAmazonFsx {
     }
 
     /// An Amazon EC2 client for `region` over that callback.
-    fn ec2(&self, region: &str) -> ::aws_sdk_ec2::Client {
+    pub(crate) fn ec2(&self, region: &str) -> ::aws_sdk_ec2::Client {
         let callback = self.callback();
         let config = ::aws_sdk_ec2::Config::builder()
             .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
@@ -216,6 +224,31 @@ impl WithAmazonFsx {
             )
             .build();
         ::aws_sdk_ec2::Client::from_conf(config)
+    }
+
+    /// One security group the account has in `region`, as the ARN of a group the service that
+    /// OWNS security groups reports: the default VPC's own group, which EC2 materialises for
+    /// every Region. Nothing here mints an id.
+    pub(crate) async fn account_security_group_arn(&self, region: &str) -> String {
+        let described = self
+            .ec2(region)
+            .describe_security_groups()
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("EC2 must report the security groups of {region}: {error:?}")
+            });
+        let group_id = described
+            .security_groups()
+            .iter()
+            .filter_map(::aws_sdk_ec2::types::SecurityGroup::group_id)
+            .next()
+            .unwrap_or_else(|| panic!("the account must have a security group in {region}"))
+            .to_string();
+        format!(
+            "arn:aws:ec2:{region}:{}:security-group/{group_id}",
+            engine::emulator_account_id()
+        )
     }
 
     /// One subnet the account has in `region`, as the service that OWNS subnets reports it:
@@ -243,7 +276,7 @@ impl WithAmazonFsx {
 
     /// One FSx for Lustre file system Amazon FSx mints in `region`, reported as the two values
     /// that service answered with: its ARN and its id. Nothing here derives either.
-    async fn create_file_system(&self, region: &str, token: &str) -> (String, String) {
+    pub(crate) async fn create_file_system(&self, region: &str, token: &str) -> (String, String) {
         let subnet = self.account_subnet(region).await;
         let created = self
             .fsx(region)
@@ -310,7 +343,7 @@ impl WithAmazonFsx {
     }
 
     /// The location ARNs DataSync now holds, in creation order.
-    async fn held_locations(&self, case: &str) -> Vec<String> {
+    pub(crate) async fn held_locations(&self, case: &str) -> Vec<String> {
         let listed = ok(&self.router, "ListLocations", serde_json::json!({}), case).await;
         listed["Locations"]
             .as_array()
@@ -420,13 +453,16 @@ async fn create_location_fsx_lustre_resolves_the_file_system_in_amazon_fsx() {
     ];
 
     let mut accepted: Vec<String> = Vec::new();
+    // Every case names the same security group of the account — one Amazon EC2 really holds —
+    // so what a row varies is the file system reference and nothing else.
+    let security_group_arn = aws.account_security_group_arn(SIGNED_REGION).await;
     for (case, arn, expected) in rows {
         match expected {
             Expected::Accepted => {
                 let created = ok(
                     &aws.router,
                     "CreateLocationFsxLustre",
-                    create_request(&arn),
+                    create_request(&arn, &security_group_arn),
                     case,
                 )
                 .await;
@@ -435,8 +471,12 @@ async fn create_location_fsx_lustre_resolves_the_file_system_in_amazon_fsx() {
                 accepted.push(location_arn);
             }
             Expected::Refused => {
-                let (status, parsed) =
-                    call(&aws.router, "CreateLocationFsxLustre", create_request(&arn)).await;
+                let (status, parsed) = call(
+                    &aws.router,
+                    "CreateLocationFsxLustre",
+                    create_request(&arn, &security_group_arn),
+                )
+                .await;
                 assert_eq!(
                     status, 400,
                     "case {case:?}: expected CreateLocationFsxLustre to answer 400, got {status} \
@@ -483,11 +523,12 @@ async fn an_accepted_file_system_is_what_the_stored_location_reports() {
     let (arn, file_system_id) = aws
         .create_file_system(SIGNED_REGION, "preflight-roundtrip")
         .await;
+    let security_group_arn = aws.account_security_group_arn(SIGNED_REGION).await;
 
     let created = ok(
         &aws.router,
         "CreateLocationFsxLustre",
-        create_request(&arn),
+        create_request(&arn, &security_group_arn),
         case,
     )
     .await;
@@ -524,7 +565,13 @@ async fn nothing_is_refused_when_amazon_fsx_cannot_be_asked() {
     ];
     for arn in arns {
         let case = format!("no Amazon FSx mounted, {arn}");
-        let created = ok(&router, "CreateLocationFsxLustre", create_request(&arn), &case).await;
+        let created = ok(
+            &router,
+            "CreateLocationFsxLustre",
+            create_request(&arn, &unresolvable_security_group_arn()),
+            &case,
+        )
+        .await;
         assert_location_arn(&string(&created, "LocationArn", &case), &case);
     }
 }

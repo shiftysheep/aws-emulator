@@ -216,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster this endpoint's region does not hold answers the service's one
         // fixed not-found sentence before anything about the channel reference is
         // judged.
-        if state.cluster_in(&region, &input.cluster_arn).is_none() {
+        if state.cluster_in(&region, &input.cluster_arn, now).is_none() {
             return Err(
                 DeleteChannelErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),

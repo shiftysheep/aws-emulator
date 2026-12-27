@@ -195,6 +195,11 @@ mod hosted_ui;
 /// Which address an app client REGISTERED a request's stated `redirect_uri` or `logout_uri`
 /// names, which is the one comparison this service makes between the two.
 mod registered_redirect_uri;
+/// How every paginated listing of this service pages: the bound on a page, the opaque
+/// `NextToken` naming the key the next page resumes after, and the page itself
+/// ([`pagination`]).
+mod pagination;
+pub use pagination::*;
 pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
@@ -696,8 +701,7 @@ pub fn new_password_required_challenge_parameters(
     required_attributes: &[String],
     user_attributes: &BTreeMap<String, String>,
 ) -> HashMap<String, String> {
-    let mut parameters = HashMap::new();
-    parameters.insert(USER_ID_FOR_SRP.to_string(), username.to_string());
+    let mut parameters = named_user_challenge_parameters(username);
     parameters.insert(
         REQUIRED_ATTRIBUTES.to_string(),
         ::serde_json::Value::Array(
@@ -726,6 +730,30 @@ pub fn new_password_required_challenge_parameters(
 
 /// The `ChallengeParameters` entry naming the user a challenge is outstanding for.
 const USER_ID_FOR_SRP: &str = "USER_ID_FOR_SRP";
+
+/// The `ChallengeParameters` entries that name the user an OUTSTANDING challenge is
+/// for, which every challenge these sign-in operations answer with carries.
+///
+/// A challenge response "requires `USERNAME`" whatever challenge it answers
+/// (`ChallengeResponses` in this service's model), and the caller that has to make
+/// that call is the one being served the challenge: the parameters of a challenge
+/// therefore name the user it is for under that same entry, so a client driving the
+/// sequence reads the name of the user out of the challenge it was just served rather
+/// than having to carry it from a request the challenge did not echo. The SRP legs name
+/// the same user under `USER_ID_FOR_SRP` — "in SRP challenges, Amazon Cognito returns
+/// the username attribute in `USER_ID_FOR_SRP`" (this service's model) — and both
+/// entries carry the username as the pool STORES it, which is the name the pool resolves
+/// the response by.
+///
+/// ONE place builds them, so no challenge of this service names its user differently
+/// from another.
+#[must_use]
+pub fn named_user_challenge_parameters(username: &str) -> HashMap<String, String> {
+    let mut parameters = HashMap::new();
+    parameters.insert(USER_ID_FOR_SRP.to_string(), username.to_string());
+    parameters.insert(CHALLENGE_USERNAME.to_string(), username.to_string());
+    parameters
+}
 
 /// The `ChallengeParameters` entry listing the attributes a challenge response must
 /// supply.
@@ -1451,25 +1479,18 @@ pub const DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE: &str =
 pub const POOL_ALREADY_HAS_DOMAIN_MESSAGE: &str = "User pool already has a domain configured.";
 
 /// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
-/// for is a name the pool it NAMES already holds — the same domain again.
+/// for is a name that is already in use — the same domain again on the pool the
+/// request names, or a name ANOTHER user pool holds.
 ///
 /// What the refusal reports is that the NAME is taken, which is why it is
 /// answered ahead of the one-domain-per-pool refusal
 /// ([`POOL_ALREADY_HAS_DOMAIN_MESSAGE`]) a pool already configured with a domain
 /// of that kind earns for any OTHER name: a request repeating a name is told the
-/// name exists whatever else the pool holds. Fixed text in full, with no
-/// variable part, so the sentence reports neither the domain nor the pool.
+/// name exists whatever else the pool holds. One taken name is ONE class however
+/// the name came to be taken: the sentence is fixed text in full, with no
+/// variable part, so it reports neither the domain nor the pool — and so says
+/// nothing about a pool the caller may not own.
 pub const DOMAIN_ALREADY_EXISTS_MESSAGE: &str = "Domain already exists.";
-
-/// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
-/// for is one ANOTHER user pool already holds.
-///
-/// A domain string resolves to one pool, so the name is not free — but it is the
-/// configuration of a pool the caller may not own. The sentence is fixed text in
-/// full: it reports only that the name is held elsewhere, and names neither the
-/// domain nor the pool holding it, so it discloses nothing about that pool.
-pub const DOMAIN_OF_ANOTHER_POOL_EXISTS_MESSAGE: &str =
-    "Domain already associated with another user pool.";
 
 // ---------------------------------------------------------------------------
 // User pool replicas
@@ -2403,16 +2424,17 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
     }
 
-    /// Record the device a completed sign-in presented and answer the
-    /// `AuthenticationResult.NewDeviceMetadata` that sign-in owes.
+    /// Record the device a completed sign-in was made from: it fills in the
+    /// `AuthenticationResult.NewDeviceMetadata` that sign-in owes on `issued`, and
+    /// binds the tokens `issued` carries to that device.
     ///
     /// `DeviceConfigurationType`: "When you provide a value for any property of
     /// `DeviceConfiguration`, you activate the device remembering for the user
     /// pool", and `NewDeviceMetadataType` is "Information that your user pool
     /// responds with in `AuthenticationResult` when you configure it to remember
     /// devices and a user signs in with an unrecognized device" (this service's
-    /// model). So a pool that stores NO `DeviceConfiguration` answers `None`,
-    /// whatever the sign-in presented, and so does a sign-in that presented a
+    /// model). So a pool that stores NO `DeviceConfiguration` reports no metadata,
+    /// whatever the sign-in presented, and neither does a sign-in that presented a
     /// `DEVICE_KEY` this user already holds — that device is recognized, and only
     /// its last-authenticated instant moves. Anything else is an unrecognized
     /// device: a device is stored for the user and its key, beside the pool's
@@ -2436,25 +2458,63 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         presented_device_key: Option<&str>,
         origin: &DeviceOrigin,
         now: SystemTime,
-    ) -> Option<NewDeviceMetadataType> {
-        let pool = self.user_pools.get_mut(user_pool_id)?;
+        issued: &mut AuthenticationResultType,
+    ) {
+        let Some(pool) = self.user_pools.get_mut(user_pool_id) else {
+            return;
+        };
         // A pool that provided no `DeviceConfiguration` activated no device
-        // remembering, so it answers nothing whatever the sign-in presented.
-        pool.device_configuration.as_ref()?;
+        // remembering, so it answers nothing whatever the sign-in presented and the
+        // tokens it issued are bound to no device.
+        if pool.device_configuration.is_none() {
+            return;
+        }
         let region = pool.region.clone();
         let device_group_key = pool.device_group_key.clone();
-        let user = pool.user_mut(username)?;
-        if let Some(device) = presented_device_key.and_then(|key| user.devices.get_mut(key)) {
-            device.last_authenticated_date = Some(now);
-            device.last_ip_used = origin.address.clone();
-            return None;
+        let Some(user) = pool.user_mut(username) else {
+            return;
+        };
+        let device_key = match presented_device_key.and_then(|key| user.devices.get_mut(key)) {
+            // A device this user already holds is recognized: only its
+            // last-authenticated instant and the address it was reached from move, and
+            // the caller is told of no new device.
+            Some(device) => {
+                device.last_authenticated_date = Some(now);
+                device.last_ip_used = origin.address.clone();
+                device.device_key.clone()
+            }
+            None => {
+                let device_key = new_device_key(&region);
+                user.store_device(Device::signed_in(device_key.clone(), origin, now));
+                issued.new_device_metadata = Some(NewDeviceMetadataType {
+                    device_key: Some(device_key.clone()),
+                    device_group_key: Some(device_group_key),
+                });
+                device_key
+            }
+        };
+        // The tokens of this sign-in are the ones issued FROM that device, which is
+        // what a later refresh of the session is read against
+        // ([`Self::resolve_refresh_token`]).
+        self.bind_sign_in_device(issued, &device_key);
+    }
+
+    /// Record that the tokens of one sign-in were issued from the device
+    /// `device_key`, on every record of the triple, so each of them states the device
+    /// the session belongs to however it is later presented.
+    fn bind_sign_in_device(&mut self, issued: &AuthenticationResultType, device_key: &str) {
+        for token in [
+            issued.access_token.as_ref(),
+            issued.id_token.as_ref(),
+            issued.refresh_token.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(record) = self.issued_tokens.get_mut(token) {
+                record.device_key = Some(device_key.to_string());
+            }
         }
-        let device_key = new_device_key(&region);
-        user.store_device(Device::signed_in(device_key.clone(), origin, now));
-        Some(NewDeviceMetadataType {
-            device_key: Some(device_key),
-            device_group_key: Some(device_group_key),
-        })
     }
 
     /// Forget the outstanding sign-in state of `username` in `user_pool_id`:
@@ -2876,6 +2936,16 @@ pub struct TokenRecord {
     pub issued_at: SystemTime,
     pub expires_at: SystemTime,
     pub revoked: bool,
+    /// The device the SIGN-IN these tokens belong to was made from, on a pool that
+    /// remembers devices: the device a sign-in registered for an unrecognized client
+    /// or the one it presented a key for
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::track_sign_in_device`]),
+    /// and `None` for a sign-in made on a pool that remembers no device and for a
+    /// token no sign-in of a user issued. It is what a later REFRESH of this sign-in
+    /// is read against, because a pool that remembers devices refreshes a session only
+    /// while the device that session was issued to is confirmed
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::resolve_refresh_token`]).
+    pub device_key: Option<String>,
     /// When refresh token rotation stops this REFRESH token authorizing a token
     /// refresh, once a rotation has replaced it; `None` for a token no rotation
     /// has replaced. Recorded rather than deleted, so a refresh with the
@@ -3517,12 +3587,18 @@ const CSV_HEADER_TRAILING_COLUMNS: [&str; 3] = [
 ];
 
 /// How many digits a minted verification code carries: Amazon Cognito's
-/// verification messages carry a six-digit code.
+/// messages carry a six-digit code in place of their template's `{####}`
+/// placeholder — the confirmation of a sign-up, the authorisation of a password
+/// reset, the verification of an attribute, and the one-time password an MFA
+/// challenge delivers over either message medium.
 const VERIFICATION_CODE_LENGTH: usize = 6;
 
-/// How many digits a minted sign-in one-time password carries: Amazon Cognito's
-/// `EMAIL_OTP` and `SMS_OTP` challenges deliver an eight-digit one-time
-/// password.
+/// How many digits a minted sign-in one-time password carries: the password-less
+/// one-time password that stands IN FOR a password as a FIRST authentication
+/// factor of a choice-based (`USER_AUTH`) sign-in — the `EMAIL_OTP` and
+/// `SMS_OTP` challenges a `PREFERRED_CHALLENGE` or a `SELECT_CHALLENGE` answer
+/// raises — is eight digits, where a code delivered BESIDE a password (an MFA
+/// challenge's) is [`VERIFICATION_CODE_LENGTH`].
 const SIGN_IN_OTP_CODE_LENGTH: usize = 8;
 
 /// A fresh verification code: [`VERIFICATION_CODE_LENGTH`] decimal digits.
@@ -4492,7 +4568,9 @@ impl LimitLookupFailure {
 /// what lets a caller tell a limit it has already set from one this call moved.
 /// A limit this account has provisioned NOTHING for is in no such state,
 /// whatever rate that limit is enforced at, so its FIRST provisioning is stored
-/// at every rate of the range — the included rate among them.
+/// at every rate of the range — the included rate among them, which the model
+/// admits: "the value must be between the default limit and your account-level
+/// maximum limit in Service Quotas" (`UpdateProvisionedLimit`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateRefusal {
     /// The requested rate is below the rate the limit includes, which is the
@@ -4550,6 +4628,9 @@ impl RateRefusal {
 /// The one sentence a request for the rate this account has already provisioned
 /// is refused with. It carries no category, no rate and no bound, so it is the
 /// same sentence for every limit and every rate.
+///
+/// Recorded behaviour: the sentence ends without a full stop, which is this
+/// service's own wording and not a typo to correct.
 pub const SAME_AS_PROVISIONED_MESSAGE: &str =
     "Requested value is the same as the current provisioned limit";
 
@@ -4771,184 +4852,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
 // ---------------------------------------------------------------------------
 // Pagination
 //
-// Every paginated listing of this service pages the same way: over a stable
-// ascending order of keys, with an OPAQUE `NextToken` naming the key the next
-// page resumes strictly after.
+// Every paginated listing of this service pages the same way, which is stated
+// once in [`pagination`].
 // ---------------------------------------------------------------------------
-
-/// The most items one page of a paginated listing holds, and what a request
-/// that asks for no page size gets: `QueryLimitType`'s modelled range is 0..60
-/// (this service's model, e.g. `AdminListGroupsForUser.Limit`), so 60 is the
-/// most a caller can ask for.
-pub const MAX_QUERY_LIMIT: i32 = 60;
-
-/// Marks a `NextToken` as one THIS service minted, so a token it never minted
-/// is refused on its prefix rather than on whether its bytes happen to decode.
-const PAGE_TOKEN_PREFIX: &str = "cognito-idp-page-1:";
-
-/// Separates a page token's listing scope from the key it resumes after. ASCII
-/// unit separator: `PaginationKey`'s pattern is `^[\S]+$`, but the token is
-/// base64-encoded before it reaches the wire, so the separator only has to be a
-/// byte no scope carries.
-const PAGE_TOKEN_SEPARATOR: char = '\u{1f}';
-
-/// A `NextToken` that resumes `scope`'s listing strictly after `last_key`.
-///
-/// `scope` names the listing the token belongs to — the operation plus the
-/// resource whose items it pages — so a token one listing issued names no page
-/// of another. The token is base64-encoded with `aws_smithy_types::base64`, the
-/// codec the wire protocols already carry, which keeps it opaque to the caller
-/// and free of the whitespace `PaginationKey`'s pattern `^[\S]+$` excludes.
-#[must_use]
-pub fn encode_page_token(scope: &str, last_key: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!(
-        "{PAGE_TOKEN_PREFIX}{scope}{PAGE_TOKEN_SEPARATOR}{last_key}"
-    ))
-}
-
-/// The key `token` resumes `scope`'s listing after, or `None` when `token` is
-/// not a token this service minted for that listing.
-#[must_use]
-pub fn decode_page_token(scope: &str, token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
-    let body = decoded.strip_prefix(PAGE_TOKEN_PREFIX)?;
-    let (token_scope, last_key) = body.split_once(PAGE_TOKEN_SEPARATOR)?;
-    (token_scope == scope).then(|| last_key.to_string())
-}
-
-/// One page of a paginated listing: the keys it serves and the `NextToken` the
-/// page after it resumes at, absent when this page is the last one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Page {
-    pub keys: Vec<String>,
-    pub next_token: Option<String>,
-}
-
-/// The message an `InvalidParameterException` carries for a pagination token that
-/// names no page of the listing it was presented to.
-///
-/// Amazon Cognito reports a token it cannot resume a listing from in FIXED text
-/// that names neither the token nor the resource the listing was over: a token is
-/// a value the caller holds already and the pool it belonged to is not something
-/// the refusal discloses. It does not word that sentence identically in every list
-/// API — the group listing answers
-/// [`PAGINATION_TOKEN_INVALID_RETRY_MESSAGE`] — so an operation names the sentence
-/// ITS OWN API answers, and this is the one the rest of them answer.
-pub const PAGINATION_TOKEN_INVALID_MESSAGE: &str = "Invalid pagination token given.";
-
-/// The same refusal as the group listing (`ListGroups`) words it: the sentence that
-/// also tells the caller what to do about it. See
-/// [`PAGINATION_TOKEN_INVALID_MESSAGE`].
-pub const PAGINATION_TOKEN_INVALID_RETRY_MESSAGE: &str =
-    "Provided pagination token is invalid. Check the token and try your request again.";
-
-/// The same refusal as the terms listing words it: the sentence that reports the token
-/// as one the listing was PROVIDED rather than one it was given, and carries no full
-/// stop. See [`PAGINATION_TOKEN_INVALID_MESSAGE`].
-pub const PAGINATION_TOKEN_INVALID_PROVIDED_MESSAGE: &str = "Invalid pagination token provided";
-
-/// The listing a device page token belongs to, as the refusal of a token that does not
-/// decode NAMES it ([`pagination_token_decode_failure_message`]): the device listing
-/// itself, which is the operation the administrative wrapper lists through as well.
-pub const DEVICE_LISTING_OPERATION: &str = "ListDevices";
-
-/// The message an `InvalidParameterException` carries for a pagination token the
-/// listing `operation` could not DECODE — as against one whose VALUE the listing
-/// read and found names no page of it ([`PAGINATION_TOKEN_INVALID_MESSAGE`]).
-///
-/// A pagination token is an opaque value this service encoded, so a token inside
-/// the member's modelled bounds that does not decode at all is reported as that:
-/// the failure is named per operation, with the listing the token was presented
-/// to quoted in it, and the rest of the sentence is fixed. An administrative
-/// wrapper over a listing names the listing operation, which is the one the token
-/// indexes into.
-#[must_use]
-pub fn pagination_token_decode_failure_message(operation: &str) -> String {
-    format!(
-        "Pagination token exception in operation '{operation}': \
-         decoding error; possible tampering detected"
-    )
-}
-
-/// How many items a listing serves for `limit`.
-///
-/// `QueryLimitType`'s modelled range (0..60) is refused at the boundary before
-/// a handler runs, so the cap here never changes a request the framework
-/// accepted. A request that asks for no limit takes the modelled maximum, and
-/// so does one that asks for `0`: a page that may hold no item terminates no
-/// pagination loop, and this service's model already reads a submitted `0` as
-/// "no value" elsewhere (`PasswordPolicyType.TemporaryPasswordValidityDays`).
-#[must_use]
-pub fn page_size(limit: Option<i32>) -> usize {
-    let maximum = MAX_QUERY_LIMIT as usize;
-    match limit {
-        Some(limit) if limit > 0 => (limit as usize).min(maximum),
-        _ => maximum,
-    }
-}
-
-/// The page of `keys` that `limit` and `next_token` ask for in `scope`'s
-/// listing, or `None` when `next_token` is not a token this listing minted —
-/// which the calling operation refuses with its own modelled error.
-///
-/// `keys` must be in the listing's stable ASCENDING order; the page resumes at
-/// the first key strictly after the one the token names, so a key deleted
-/// between two pages neither repeats nor skips the keys around it.
-#[must_use]
-pub fn page_of(
-    scope: &str,
-    keys: &[String],
-    limit: Option<i32>,
-    next_token: Option<&str>,
-) -> Option<Page> {
-    page_of_up_to(scope, keys, page_size(limit), next_token)
-}
-
-/// The same page for a listing whose page size its own MODEL fixes rather than a
-/// request's `Limit` member: at most `size` keys, resumed from `next_token` the
-/// way [`page_of`] resumes one.
-#[must_use]
-pub fn page_of_up_to(
-    scope: &str,
-    keys: &[String],
-    size: usize,
-    next_token: Option<&str>,
-) -> Option<Page> {
-    let start = match next_token {
-        None => 0,
-        Some(token) => {
-            let after = decode_page_token(scope, token)?;
-            keys.partition_point(|key| key <= &after)
-        }
-    };
-    Some(page_from(scope, keys, size, start))
-}
-
-/// The FIRST page of `keys` for `limit` in `scope`'s listing: the page a request
-/// that resumes from no token asks for.
-///
-/// The same page [`page_of`] answers a request carrying no `NextToken`, without
-/// the `Option` a token that resumes nothing would be reported through — for the
-/// listing whose whole set is one page, which mints no token to resume from.
-#[must_use]
-pub fn first_page_of(scope: &str, keys: &[String], limit: Option<i32>) -> Page {
-    page_from(scope, keys, page_size(limit), 0)
-}
-
-/// The page of `keys` holding at most `size` of them that begins at `start`,
-/// with the token the page after it resumes at.
-fn page_from(scope: &str, keys: &[String], size: usize, start: usize) -> Page {
-    let end = start.saturating_add(size).min(keys.len());
-    let served = keys.get(start..end).unwrap_or_default().to_vec();
-    let next_token = match served.last() {
-        Some(last) if end < keys.len() => Some(encode_page_token(scope, last)),
-        _ => None,
-    };
-    Page {
-        keys: served,
-        next_token,
-    }
-}
 
 /// Whether `c` counts as a symbol for a password policy: anything that is
 /// neither a letter nor a digit.

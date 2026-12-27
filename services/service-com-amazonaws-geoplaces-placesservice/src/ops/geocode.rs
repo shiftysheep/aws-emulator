@@ -34,10 +34,12 @@
 //!   secondary designators ([`crate::state::RelatedPlaces`]): its
 //!   `SecondaryAddresses` for a main address, its `MainAddress` for a result of
 //!   type Secondary Address.
-//! * `Intersections` asks for the streets crossing at the result
-//!   (`Address.Intersection`), which only a place of type Intersection has; this
-//!   catalog holds its streets as the addresses on them rather than as crossings,
-//!   so that member stays absent whether or not it is asked for.
+//! * `Intersections` reports the street crossings near the result
+//!   ([`crate::state::NearbyIntersections`]): the places of type Intersection the
+//!   catalog holds on the result's own street, nearest first, each with its own
+//!   handle, title, address and position, its `RouteDistance` from the result's
+//!   routing position, and its `Distance` from the position this request biased
+//!   towards where it named one.
 //!
 //! One request member this catalog cannot distinguish on:
 //!
@@ -408,6 +410,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Scored,
             Option<TranslationDetails>,
             crate::state::RelatedPlaces,
+            crate::state::NearbyIntersections,
         );
         let page: Vec<PagedResult> = crate::state::copied_out(state, |state| {
             crate::state::page_records(state, &candidates)
@@ -423,7 +426,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // read out beside the result's own and projected below.
                     let related =
                         state.related_places(&place, features, political_view.as_deref());
-                    (place, candidate, translations, related)
+                    // So are the crossings near each result, which are records
+                    // of the catalog in their own right.
+                    let crossings =
+                        state.intersections_near(&place, features, political_view.as_deref());
+                    (place, candidate, translations, related, crossings)
                 })
                 .collect()
         });
@@ -444,7 +451,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let address_names_mode = input.address_names_mode.as_deref();
         let result_items = page
             .iter()
-            .map(|(place, candidate, translations, related)| {
+            .map(|(place, candidate, translations, related, crossings)| {
                 // How this query matched THIS place, component by component: what
                 // `MatchScores` and `ParsedQuery` report. Neither is gated behind
                 // `AdditionalFeatures` (whose enum is TimeZone | Access |
@@ -493,6 +500,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // relation, both asked for by the same feature.
                     main_address: related.main_address(rendering),
                     secondary_addresses: related.secondary_addresses(rendering),
+                    // "All Intersections that are near the provided address":
+                    // the crossings the catalog holds on this result's own
+                    // street, nearest first, each measured from the position
+                    // this request biased towards where it named one.
+                    intersections: crossings.intersections(rendering, bias),
                     political_view: political_view.clone(),
                     match_scores: Some(match_scores(&explanation)),
                     parsed_query: parsed_query(&explanation),

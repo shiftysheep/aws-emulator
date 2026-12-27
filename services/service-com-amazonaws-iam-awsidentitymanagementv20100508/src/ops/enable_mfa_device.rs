@@ -12,9 +12,19 @@
 //!
 //! The two authentication codes are AUTHENTICATED rather than taken on trust: they have to be
 //! the pass codes a device provisioned with this device's own seed emits in two consecutive
-//! time steps ([`crate::state::virtual_mfa_device_answers_in_sequence`]), so a request that did
+//! time steps ([`crate::state::virtual_mfa_device_enrolment_step`]), so a request that did
 //! not come from the holder of the seed enables nothing and is refused
 //! `InvalidAuthenticationCode` (HTTP 403).
+//!
+//! A pair the device emitted a WHILE BEFORE the request is handled is still that device's, and
+//! AWS states what it does: "if you generate the codes and then wait too long to submit the
+//! request, the MFA device successfully associates with the user but the MFA device becomes out
+//! of sync" (`$AuthenticationCode1`) — so the pair is looked for over the enrolment span
+//! ([`crate::state::PASS_CODE_ENROLMENT_DRIFT_STEPS`]) and a late pair associates the device,
+//! leaving its holder to resync it (`ResyncMFADevice`) rather than to enrol it again. The step
+//! the pair belongs to is counted from the emulator's own clock
+//! ([`crate::state::clock_now_system`]), the one every other time-dependent fact of this service
+//! is decided against.
 //!
 //! ---
 //!
@@ -279,15 +289,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The codes are AUTHENTICATED against the device's own seed (see the module docs):
-        // two codes in a row, so what the request proves is that its sender holds a device
-        // whose clock runs with this one. Nothing is enabled when they do not.
-        if !crate::state::virtual_mfa_device_answers_in_sequence(
+        // The codes are AUTHENTICATED against the device's own seed (see the module docs): two
+        // codes in a row, so what the request proves is that its sender holds a device
+        // provisioned with that seed. The pair is looked for over the enrolment span, because a
+        // pair generated before the request was submitted is still the device's and AWS
+        // associates the device for it; nothing is enabled when no step of that span emits it.
+        let now = crate::state::clock_now_system(&*self.engine);
+        if crate::state::virtual_mfa_device_enrolment_step(
             &device.base32_string_seed,
             &input.authentication_code1,
             &input.authentication_code2,
-            ::std::time::SystemTime::now(),
-        ) {
+            now,
+        )
+        .is_none()
+        {
+            ::tracing::info!(
+                audit = true,
+                operation = "EnableMFADevice",
+                outcome = "refused_invalid_authentication_code",
+                caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+                user_name = %input.user_name,
+                serial_number = %input.serial_number,
+                "no MFA device was enabled"
+            );
             return Err(
                 EnableMFADeviceErrorModeled::InvalidAuthenticationCodeException(
                     InvalidAuthenticationCodeException {
@@ -300,12 +324,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // What the account keeps: the device assigned to that user, from this instant — "the
         // date and time on which the virtual MFA device was enabled"
-        // (`VirtualMFADevice$EnableDate`), which every later read of the device reports.
-        let enabled_at = crate::state::now();
+        // (`VirtualMFADevice$EnableDate`), which every later read of the device reports. Read
+        // from the clock the codes above were decided against, so one call reports one instant.
+        let enabled_at = crate::state::clock_now(&*self.engine);
         if let Some(record) = store.virtual_mfa_devices.get_mut(&input.serial_number) {
             record.user_key = Some(user_key);
             record.enable_date = Some(enabled_at);
         }
+
+        ::tracing::info!(
+            audit = true,
+            operation = "EnableMFADevice",
+            outcome = "enabled",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            user_name = %input.user_name,
+            serial_number = %input.serial_number,
+            "an MFA device was enabled for a user"
+        );
+
         Ok(EnableMFADeviceOutput)
     }
 }

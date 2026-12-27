@@ -753,6 +753,8 @@ async fn get_user_refuses_a_token_that_names_no_signed_in_user() {
                     issued_at: now - Duration::from_secs(60),
                     expires_at,
                     revoked,
+                    // Planted for a sign-in that names no device.
+                    device_key: None,
                     rotated_out_at: None,
                 }
             };

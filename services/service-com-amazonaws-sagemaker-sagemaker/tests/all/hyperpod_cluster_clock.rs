@@ -544,13 +544,10 @@ async fn a_delete_leaves_the_cluster_deleting_until_its_teardown_falls_due() {
                 assert_eq!(
                     message(&refused),
                     // The cluster is addressed by name in one case and by ARN in the other,
-                    // and each lookup words its own refusal — an operation whose subject is
-                    // something inside the cluster (the node inventory, a node batch) states
-                    // the ARN form's condition alone.
-                    match target {
-                        "DescribeCluster" | "DeleteCluster" => sm::cluster_not_found(&identifier),
-                        _ => sm::node_scoped_cluster_not_found(&identifier),
-                    },
+                    // and each lookup words its own refusal — the sentence belongs to the
+                    // lookup that answered, so every operation that resolves the identifier
+                    // states the same one.
+                    sm::cluster_not_found(&identifier),
                     "case {case:?} by_arn={by_arn} {target}: refusal message, got {refused}"
                 );
             }

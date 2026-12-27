@@ -1033,9 +1033,9 @@ async fn a_duplicate_trigger_create_is_a_mismatch_only_when_the_definition_diffe
 // ---------------------------------------------------------------------------
 
 /// `GetAssetType` for an identifier this catalog defines no asset type under is
-/// `EntityNotFoundException` whose `Message` is the SENTENCE naming that identifier — the way
-/// every refusal of this surface is put on the wire, so a client reads a sentence and not a
-/// nested document.
+/// `EntityNotFoundException` whose `Message` is the CATALOG's own refusal body around the
+/// sentence naming that identifier — the document `{"Message":"<sentence>"}`, the way every
+/// refusal of this surface about an entity is put on the wire.
 ///
 /// The rows differ along how the identifier misses: never defined, the name of an asset type
 /// the store no longer holds, a recased name, a name that only prefixes a defined one, and
@@ -1090,16 +1090,25 @@ async fn the_asset_type_miss_names_the_identifier_in_a_sentence() {
         )
         .await;
         let message = error_message(&body);
+        let sentence = format!("Asset type {identifier} not found.");
         assert_eq!(
             message,
-            format!("Asset type {identifier} not found."),
+            crate::wire::catalog_refusal_document(&sentence),
             "case {case}: unexpected refusal wording, got {body}"
         );
-        // The wording is a sentence, not a document a client has to parse a second time to
-        // reach it.
-        assert!(
-            serde_json::from_str::<Value>(&message).is_err(),
-            "case {case}: Message must be a sentence, not a nested document: {message}"
+        // The document states the sentence itself, which is the text a client is told.
+        let stated = serde_json::from_str::<Value>(&message)
+            .ok()
+            .and_then(|parsed| {
+                parsed
+                    .get("Message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        assert_eq!(
+            stated,
+            Some(sentence.clone()),
+            "case {case}: expected the sentence {sentence:?}, got {stated:?} in {message}"
         );
     }
 

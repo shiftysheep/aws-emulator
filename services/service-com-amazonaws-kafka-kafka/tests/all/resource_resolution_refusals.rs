@@ -440,17 +440,16 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
     }
 }
 
-/// RULE 2: the resource a request is ADDRESSED to is resolved before the request
-/// body is read, so a `SecretArnList` entry the association cannot read as a
-/// Secrets Manager secret reference answers only once the cluster the batch
-/// addresses has resolved: while that cluster resolves to nothing the absence is
-/// what answers, for the association exactly as for the DISASSOCIATION, which
-/// reads no entry at all (it answers every entry that names no association of the
-/// cluster per item)
+/// RULE 2: what the REQUEST ALONE decides is settled before the resource it is
+/// addressed to is resolved, so a `SecretArnList` entry the association cannot
+/// read as a Secrets Manager secret reference answers ahead of the cluster the
+/// batch addresses — while the DISASSOCIATION, which reads no entry at all (it
+/// answers every entry that names no association of the cluster per item), is
+/// answered about that cluster
 /// (`scram_secret_reference_order.rs` carries the table over both kinds of
 /// unreadable entry).
 #[tokio::test]
-async fn a_scram_batch_answers_the_cluster_miss_before_an_unreadable_secret() {
+async fn a_scram_batch_answers_an_unreadable_secret_before_the_cluster_miss() {
     let emulator = Emulator::new();
     let ghost = ghost_cluster("scram-order-ghost");
     let live = emulator
@@ -495,41 +494,33 @@ async fn a_scram_batch_answers_the_cluster_miss_before_an_unreadable_secret() {
             .await;
         assert_not_found(&reply, &case, "clusterArn", &ghost);
 
-        // The ASSOCIATION reads every entry, but only once the cluster the batch
-        // addresses has resolved: the absence answers a ghost cluster whatever the
-        // list carries, and the list answers for a cluster the endpoint holds.
-        let case =
-            format!("BatchAssociateScramSecret with {list_case} against an absent cluster");
-        let reply = emulator
-            .call(
-                "POST",
-                &format!("/v1/clusters/{}/scram-secrets", pct(&ghost)),
-                Some(json!({ "secretArnList": secrets })),
-            )
-            .await;
-        assert_not_found(&reply, &case, "clusterArn", &ghost);
-
-        let case = format!("BatchAssociateScramSecret with {list_case} against a live cluster");
-        let reply = emulator
-            .call(
-                "POST",
-                &format!("/v1/clusters/{}/scram-secrets", pct(&live)),
-                Some(json!({ "secretArnList": secrets })),
-            )
-            .await;
-        assert_eq!(
-            (reply.status, reply.error_code()),
-            (400, "BadRequestException"),
-            "case {case}: expected the parameter refusal of an unreadable entry, got {} {}",
-            reply.status,
-            reply.body
-        );
-        assert_eq!(
-            reply.at("/invalidParameter").as_str(),
-            Some("secretArnList"),
-            "case {case}: expected the refusal to name secretArnList, got {}",
-            reply.body
-        );
+        // The ASSOCIATION reads every entry before it resolves anything: the
+        // unreadable entry answers whichever cluster the batch names, the one this
+        // endpoint holds no record of included.
+        for (cluster_case, cluster) in [("an absent", &ghost), ("a live", &live)] {
+            let case =
+                format!("BatchAssociateScramSecret with {list_case} against {cluster_case} cluster");
+            let reply = emulator
+                .call(
+                    "POST",
+                    &format!("/v1/clusters/{}/scram-secrets", pct(cluster)),
+                    Some(json!({ "secretArnList": secrets })),
+                )
+                .await;
+            assert_eq!(
+                (reply.status, reply.error_code()),
+                (400, "BadRequestException"),
+                "case {case}: expected the parameter refusal of an unreadable entry, got {} {}",
+                reply.status,
+                reply.body
+            );
+            assert_eq!(
+                reply.at("/invalidParameter").as_str(),
+                Some("secretArnList"),
+                "case {case}: expected the refusal to name secretArnList, got {}",
+                reply.body
+            );
+        }
     }
 
     // The other side of the rule, so the rows above are not a blanket answer: a

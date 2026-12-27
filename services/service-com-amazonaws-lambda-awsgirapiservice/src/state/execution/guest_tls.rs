@@ -18,6 +18,16 @@
 //!   verification modes and flags, the option bits, the error classes and the purposes a
 //!   context is built for — are all here, so a module that imports `ssl` to name one of
 //!   them, or to catch one of its errors, imports and runs;
+//! * the EXTENSION module the layer is written over ([`SSL_EXTENSION_SOURCE`]): a Python
+//!   standard library states its TLS layer over an extension module (`_ssl`), and a program
+//!   that imports that name is asking whether the interpreter it is running on HAS a TLS
+//!   library under it. This one does — the handshakes below are negotiated by the library
+//!   this process is built with — so the module is supplied on the import path too, exactly
+//!   as the extensions the compression half of the library is written over are
+//!   ([`super::guest_compression`]), and the objects it publishes are this layer's OWN
+//!   rather than a second implementation of them. What stays unregistered is the engine
+//!   pool's native extension of that name ([`super::python`]), so nothing a program reaches
+//!   through either holds a host socket, a host descriptor or a host certificate store;
 //! * a CONTEXT is real settings held in memory: what `create_default_context` builds,
 //!   what a caller then changes on it and what it reads back are this module's own, and
 //!   the language's own refusals of an inconsistent pair (verification off while the host
@@ -60,17 +70,21 @@ pub const ENVIRONMENT_CA_BUNDLE_PATH: &str = "/etc/ssl/certs/ca-certificates.crt
 /// See [`ENVIRONMENT_CA_BUNDLE_PATH`].
 pub const ENVIRONMENT_CA_DIRECTORY_PATH: &str = "/etc/ssl/certs";
 
-/// The modules of the standard library this half of the runtime supplies: the TLS layer.
+/// The modules of the standard library this half of the runtime supplies: the TLS layer and
+/// the EXTENSION module it is written over.
 ///
 /// Resolved with the socket interface it is built on, before the frozen standard library
-/// and after the deployment package's own entries — so this IS the `ssl` a handler
-/// imports, and a package shipping its own still wins.
+/// and after the deployment package's own entries — so these ARE the `ssl` and the `_ssl` a
+/// handler imports, and a package shipping its own still wins.
 #[must_use]
 pub fn runtime_stdlib_modules() -> Vec<PackageModule> {
-    vec![PackageModule {
-        path: "ssl.py".to_string(),
-        source: SSL_SOURCE.to_string(),
-    }]
+    [("ssl.py", SSL_SOURCE), ("_ssl.py", SSL_EXTENSION_SOURCE)]
+        .into_iter()
+        .map(|(path, source)| PackageModule {
+            path: path.to_string(),
+            source: source.to_string(),
+        })
+        .collect()
 }
 
 /// `ssl`: the TLS layer of this runtime.
@@ -1181,6 +1195,195 @@ def get_server_certificate(
     with _socket.create_connection(addr, timeout=timeout) as sock:
         with context.wrap_socket(sock, server_hostname=host) as wrapped:
             return DER_cert_to_PEM_cert(wrapped.getpeercert(True))
+"#;
+
+/// `_ssl`: the EXTENSION module the TLS layer above is written over.
+///
+/// A Python standard library states its TLS layer over an extension of this name, so a program
+/// that names it — a handler, a client library deciding whether the interpreter it is running
+/// on can speak TLS at all, or a module of the library itself — must be able to import it on a
+/// runtime whose `ssl` works. The objects it publishes are the layer's OWN, read off
+/// [`SSL_SOURCE`] rather than written a second time here, so the two cannot drift apart; what
+/// it adds is the handful of names only the extension carries — the generator calls, the
+/// default store the layer would verify against, and the X.509 objects it names. How much one
+/// read of that generator answers is bounded by the HOST ([`super::host_posix`]), as it is for
+/// every other read of it a program makes.
+const SSL_EXTENSION_SOURCE: &str = r#"
+"""The TLS extension module this runtime's TLS layer is written over."""
+
+import os as _os
+
+import ssl as _layer
+
+# Every object below is the TLS layer's OWN: this module is that layer's extension face rather
+# than a second implementation of it, so a context built, an error caught or a constant read
+# through `_ssl` is the very object `ssl` reads. Nothing here reaches a host socket, a host
+# descriptor or a host certificate store — the layer's containment is the layer's.
+
+# The objects the layer is written over.
+_SSLContext = _layer.SSLContext
+_SSLSocket = _layer.SSLSocket
+MemoryBIO = _layer.MemoryBIO
+SSLSession = _layer.SSLSession
+
+# The errors it raises.
+SSLError = _layer.SSLError
+SSLZeroReturnError = _layer.SSLZeroReturnError
+SSLWantReadError = _layer.SSLWantReadError
+SSLWantWriteError = _layer.SSLWantWriteError
+SSLSyscallError = _layer.SSLSyscallError
+SSLEOFError = _layer.SSLEOFError
+SSLCertVerificationError = _layer.SSLCertVerificationError
+
+# The constants, as an extension publishes them: plain integers, which is what the layer's own
+# enumerations are built out of.
+CERT_NONE = int(_layer.CERT_NONE)
+CERT_OPTIONAL = int(_layer.CERT_OPTIONAL)
+CERT_REQUIRED = int(_layer.CERT_REQUIRED)
+
+PROTOCOL_SSLv23 = int(_layer.PROTOCOL_SSLv23)
+PROTOCOL_TLS = int(_layer.PROTOCOL_TLS)
+PROTOCOL_TLSv1 = int(_layer.PROTOCOL_TLSv1)
+PROTOCOL_TLSv1_1 = int(_layer.PROTOCOL_TLSv1_1)
+PROTOCOL_TLSv1_2 = int(_layer.PROTOCOL_TLSv1_2)
+PROTOCOL_TLS_CLIENT = int(_layer.PROTOCOL_TLS_CLIENT)
+PROTOCOL_TLS_SERVER = int(_layer.PROTOCOL_TLS_SERVER)
+
+# The protocol VERSIONS a context's bounds are stated in, under the names the extension
+# publishes them with.
+PROTO_MINIMUM_SUPPORTED = int(_layer.TLSVersion.MINIMUM_SUPPORTED)
+PROTO_SSLv3 = int(_layer.TLSVersion.SSLv3)
+PROTO_TLSv1 = int(_layer.TLSVersion.TLSv1)
+PROTO_TLSv1_1 = int(_layer.TLSVersion.TLSv1_1)
+PROTO_TLSv1_2 = int(_layer.TLSVersion.TLSv1_2)
+PROTO_TLSv1_3 = int(_layer.TLSVersion.TLSv1_3)
+PROTO_MAXIMUM_SUPPORTED = int(_layer.TLSVersion.MAXIMUM_SUPPORTED)
+
+SSL_ERROR_NONE = int(_layer.SSL_ERROR_NONE)
+SSL_ERROR_SSL = int(_layer.SSL_ERROR_SSL)
+SSL_ERROR_WANT_READ = int(_layer.SSL_ERROR_WANT_READ)
+SSL_ERROR_WANT_WRITE = int(_layer.SSL_ERROR_WANT_WRITE)
+SSL_ERROR_WANT_X509_LOOKUP = int(_layer.SSL_ERROR_WANT_X509_LOOKUP)
+SSL_ERROR_SYSCALL = int(_layer.SSL_ERROR_SYSCALL)
+SSL_ERROR_ZERO_RETURN = int(_layer.SSL_ERROR_ZERO_RETURN)
+SSL_ERROR_WANT_CONNECT = int(_layer.SSL_ERROR_WANT_CONNECT)
+SSL_ERROR_EOF = int(_layer.SSL_ERROR_EOF)
+SSL_ERROR_INVALID_ERROR_CODE = int(_layer.SSL_ERROR_INVALID_ERROR_CODE)
+
+OP_ALL = _layer.OP_ALL
+OP_NO_SSLv2 = _layer.OP_NO_SSLv2
+OP_NO_SSLv3 = _layer.OP_NO_SSLv3
+OP_NO_TLSv1 = _layer.OP_NO_TLSv1
+OP_NO_TLSv1_1 = _layer.OP_NO_TLSv1_1
+OP_NO_TLSv1_2 = _layer.OP_NO_TLSv1_2
+OP_NO_TLSv1_3 = _layer.OP_NO_TLSv1_3
+OP_NO_COMPRESSION = _layer.OP_NO_COMPRESSION
+OP_NO_TICKET = _layer.OP_NO_TICKET
+OP_NO_RENEGOTIATION = _layer.OP_NO_RENEGOTIATION
+OP_CIPHER_SERVER_PREFERENCE = _layer.OP_CIPHER_SERVER_PREFERENCE
+OP_SINGLE_DH_USE = _layer.OP_SINGLE_DH_USE
+OP_SINGLE_ECDH_USE = _layer.OP_SINGLE_ECDH_USE
+OP_ENABLE_MIDDLEBOX_COMPAT = _layer.OP_ENABLE_MIDDLEBOX_COMPAT
+OP_IGNORE_UNEXPECTED_EOF = _layer.OP_IGNORE_UNEXPECTED_EOF
+OP_LEGACY_SERVER_CONNECT = _layer.OP_LEGACY_SERVER_CONNECT
+
+VERIFY_DEFAULT = _layer.VERIFY_DEFAULT
+VERIFY_CRL_CHECK_LEAF = _layer.VERIFY_CRL_CHECK_LEAF
+VERIFY_CRL_CHECK_CHAIN = _layer.VERIFY_CRL_CHECK_CHAIN
+VERIFY_X509_STRICT = _layer.VERIFY_X509_STRICT
+VERIFY_ALLOW_PROXY_CERTS = _layer.VERIFY_ALLOW_PROXY_CERTS
+VERIFY_X509_TRUSTED_FIRST = _layer.VERIFY_X509_TRUSTED_FIRST
+VERIFY_X509_PARTIAL_CHAIN = _layer.VERIFY_X509_PARTIAL_CHAIN
+
+HAS_SNI = _layer.HAS_SNI
+HAS_ECDH = _layer.HAS_ECDH
+HAS_ALPN = _layer.HAS_ALPN
+HAS_NPN = _layer.HAS_NPN
+HAS_PSK = _layer.HAS_PSK
+HAS_SSLv2 = _layer.HAS_SSLv2
+HAS_SSLv3 = _layer.HAS_SSLv3
+HAS_TLSv1 = _layer.HAS_TLSv1
+HAS_TLSv1_1 = _layer.HAS_TLSv1_1
+HAS_TLSv1_2 = _layer.HAS_TLSv1_2
+HAS_TLSv1_3 = _layer.HAS_TLSv1_3
+HAS_NEVER_CHECK_COMMON_NAME = _layer.HAS_NEVER_CHECK_COMMON_NAME
+
+# The library the sessions are negotiated by, which the layer above states for both of them.
+OPENSSL_VERSION = _layer.OPENSSL_VERSION
+OPENSSL_VERSION_NUMBER = _layer.OPENSSL_VERSION_NUMBER
+OPENSSL_VERSION_INFO = _layer.OPENSSL_VERSION_INFO
+_OPENSSL_API_VERSION = _layer.OPENSSL_VERSION_INFO
+
+# The X.509 objects this layer names: the extended key usages a context is built for
+# (`ssl.Purpose`'s own identifiers), each with the short name, the long name and the numeric
+# identifier published for it — OpenSSL's object table (`obj_mac.h`), where `NID_server_auth`
+# is 129 and `NID_client_auth` is 130.
+_OBJECTS = (
+    (129, "serverAuth", "TLS Web Server Authentication", _layer.Purpose.SERVER_AUTH.oid),
+    (130, "clientAuth", "TLS Web Client Authentication", _layer.Purpose.CLIENT_AUTH.oid),
+)
+
+
+def txt2obj(txt, name=False):
+    """The X.509 object `txt` names: its numeric identifier, its short and long names and its
+    dotted identifier.
+
+    `txt` is the dotted identifier, or a short or long name as well when `name` is set — the
+    forms an extension reads one by. An object this layer names none of is refused rather than
+    answered with one nothing published.
+    """
+    named = str(txt)
+    for held in _OBJECTS:
+        if named == held[3] or (name and named in (held[1], held[2])):
+            return held
+    raise ValueError("unknown object '%s'" % (named,))
+
+
+def nid2obj(nid):
+    """The same object, by its numeric identifier."""
+    number = int(nid)
+    for held in _OBJECTS:
+        if number == held[0]:
+            return held
+    raise ValueError("unknown NID %i" % (number,))
+
+
+def get_default_verify_paths():
+    """The default certificate store a context would verify against, as the extension reports
+    it: the variable each half is read out of, and the path this execution environment
+    publishes it at.
+
+    The reading is the layer's own, so a context loading the default store and a program
+    asking where that store is are answered out of the same place.
+    """
+    held = _layer.get_default_verify_paths()
+    return (
+        held.openssl_cafile_env,
+        held.openssl_cafile,
+        held.openssl_capath_env,
+        held.openssl_capath,
+    )
+
+
+def RAND_status():
+    """Whether the generator the layer's randomness is drawn from is seeded, which it is."""
+    return 1
+
+
+def RAND_add(string, entropy):
+    """Add `string` to that generator, which is the host's own and takes no seeding."""
+    if not isinstance(string, (str, bytes, bytearray, memoryview)):
+        raise TypeError("string must be text or bytes")
+    float(entropy)
+    return None
+
+
+def RAND_bytes(num):
+    """`num` cryptographically strong random bytes, from that same generator."""
+    count = int(num)
+    if count < 0:
+        raise ValueError("num must be positive")
+    return _os.urandom(count)
 "#;
 
 #[cfg(test)]

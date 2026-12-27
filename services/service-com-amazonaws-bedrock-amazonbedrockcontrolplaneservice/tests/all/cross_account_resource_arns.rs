@@ -3,13 +3,16 @@
 //! The ACCOUNT field of a resource ARN a caller submits, end to end over the same
 //! `MultiServiceRouter` the emulator boots (`crate::support`).
 //!
-//! THE RULE UNDER TEST: **an ARN of this service's own namespace whose 12-digit account field
-//! is not the account this endpoint serves names a resource of SOMEBODY ELSE, so the request
-//! is refused with the modelled `AccessDeniedException` (403) and this service's own sentence
-//! for that class — "The provided resource ARN is from a different account." — before the
-//! resource it names is resolved at all; the SAME ARN under this account is answered by the
-//! family's own lookup instead.** The refusal is therefore a property of the ARN's account
-//! field and not of whether anything is stored under it: a client can tell "this resource
+//! THE RULE UNDER TEST: **a resource ARN of one of this service's own families is a name the
+//! service MINTED for the account that owns the resource, so an ARN this account's endpoint
+//! could not have issued — one whose 12-digit account field is not the account this endpoint
+//! serves, or, on the operations recorded reading it that way, one carrying a resource id this
+//! account's endpoint never issued — names a resource of SOMEBODY ELSE and is refused with the
+//! modelled `AccessDeniedException` (403) and this service's own sentence for that class —
+//! "The provided resource ARN is from a different account." — before the resource it names is
+//! resolved at all; an ARN this account WAS issued is answered by the family's own lookup
+//! instead, whether or not the resource is still there.** The refusal is therefore a property
+//! of the ARN and not of whether anything is stored under it: a client can tell "this resource
 //! belongs to another account and you may not reach it" from "no such resource".
 //!
 //! The rows span what the rule generalises over rather than the one recorded request:
@@ -19,6 +22,8 @@
 //! * the RESOURCE FAMILY whose ARN is carried
 //!   (`crate::state::CROSS_ACCOUNT_READ_RESOURCE_TYPES`);
 //! * the foreign ACCOUNT's digits, and the control of this account's own;
+//! * whether the resource id inside the ARN is one this account's endpoint ISSUED, never
+//!   issued, or issued and since deleted;
 //! * and, for a resource this account really holds, the same read answered 200 under its own
 //!   ARN and 403 under the identical ARN with the account field swapped.
 //!
@@ -56,6 +61,11 @@ struct Call {
     method: &'static str,
     /// The request path and body addressing `arn`.
     request: fn(&str) -> (String, Option<Value>),
+    /// Whether this operation is recorded reading WHO the ARN was issued to, so an ARN of
+    /// this account carrying a resource id this endpoint never issued draws the same refusal
+    /// as one of another account. Every other operation of the same family keeps the answer
+    /// its own lookup gives such an ARN.
+    attributes_unissued_ids: bool,
 }
 
 /// The ARN of `resource_type` that `account` holds in the Region these suites address.
@@ -76,12 +86,14 @@ fn calls() -> Vec<Call> {
                     None,
                 )
             },
+            attributes_unissued_ids: true,
         },
         Call {
             case: "GetAutomatedReasoningPolicy",
             resource_type: "automated-reasoning-policy",
             method: "GET",
             request: |arn| (format!("/automated-reasoning-policies/{}", label(arn)), None),
+            attributes_unissued_ids: false,
         },
         Call {
             // A WRITE: the account is read in front of every operation, not only the reads.
@@ -89,6 +101,7 @@ fn calls() -> Vec<Call> {
             resource_type: "automated-reasoning-policy",
             method: "DELETE",
             request: |arn| (format!("/automated-reasoning-policies/{}", label(arn)), None),
+            attributes_unissued_ids: false,
         },
         Call {
             // A child listing, addressed by the parent's ARN.
@@ -101,6 +114,7 @@ fn calls() -> Vec<Call> {
                     None,
                 )
             },
+            attributes_unissued_ids: false,
         },
         Call {
             // The ARN in the BODY rather than in the URI: `TaggableResourcesArn` admits a
@@ -117,6 +131,7 @@ fn calls() -> Vec<Call> {
                     })),
                 )
             },
+            attributes_unissued_ids: false,
         },
         Call {
             case: "GetCustomModelDeployment",
@@ -131,6 +146,7 @@ fn calls() -> Vec<Call> {
                     None,
                 )
             },
+            attributes_unissued_ids: true,
         },
         Call {
             case: "DeleteCustomModelDeployment",
@@ -145,6 +161,7 @@ fn calls() -> Vec<Call> {
                     None,
                 )
             },
+            attributes_unissued_ids: false,
         },
         Call {
             case: "GetAdvancedPromptOptimizationJob",
@@ -156,6 +173,7 @@ fn calls() -> Vec<Call> {
                     None,
                 )
             },
+            attributes_unissued_ids: true,
         },
         Call {
             case: "StopAdvancedPromptOptimizationJob",
@@ -167,6 +185,7 @@ fn calls() -> Vec<Call> {
                     None,
                 )
             },
+            attributes_unissued_ids: false,
         },
     ]
 }
@@ -226,12 +245,17 @@ async fn an_arn_of_another_account_is_refused_before_the_resource_it_names_is_re
             }
         }
 
-        // The CONTROL: the same ARN under the account this endpoint serves names a resource
-        // this account could hold, so it is answered by the family's own lookup — never by
-        // the cross-account refusal — even though nothing is stored under it.
+        // The CONTROL, for the ARN under the account this endpoint serves whose resource id
+        // nothing ever issued: an operation recorded reading WHO the ARN was issued to
+        // attributes it to another account all the same — the id is not one this endpoint
+        // minted — while every other operation of the same family answers its own lookup.
         let own = arn(ACCOUNT, call.resource_type);
         let case = format!("{} / this account", call.case);
         let reply = issue(&emu, &call, &own).await;
+        if call.attributes_unissued_ids {
+            assert_refused(&case, &reply);
+            continue;
+        }
         assert_ne!(
             reply.status, 403,
             "case {case:?}: an ARN of this account is not a cross-account refusal, got {} {:?}",
@@ -244,6 +268,66 @@ async fn an_arn_of_another_account_is_refused_before_the_resource_it_names_is_re
             reply.body
         );
     }
+}
+
+#[tokio::test]
+async fn an_arn_this_account_was_issued_is_answered_by_the_familys_own_lookup() {
+    let emu = emulator();
+
+    // The other half of the attribution, on the operations that read it: an ARN carrying a
+    // resource id this account's endpoint DID issue is this caller's to ask about, so it is
+    // resolved rather than attributed — served while the resource is there, and reported as
+    // the resource being gone once it is not (`crate::automated_reasoning_policy_definition_export`
+    // drives the deleted half).
+    let policy_arn = create_policy(&emu, "issued policy").await;
+    let exported = emu
+        .call(
+            "GET",
+            &format!(
+                "/automated-reasoning-policies/{}/export",
+                label(&policy_arn)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        exported.status, 200,
+        "case \"the export of a policy this account was issued\": it must be served, got {} {:?}",
+        exported.status, exported.body
+    );
+
+    // And the same for a job of the second family, whose ARN this service mints on the create
+    // that accepts the job.
+    let created = emu
+        .call(
+            "POST",
+            "/advanced-prompt-optimization-jobs",
+            Some(json!({
+                "jobName": "issued-optimization-job",
+                "inputConfig": { "s3Uri": "s3://prompt-optimization-input/templates.jsonl" },
+                "outputConfig": { "s3Uri": "s3://prompt-optimization-output/results/" },
+                "modelConfigurations": [{ "modelId": "anthropic.claude-v2" }],
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case setup: the job create must answer 200, got {} {:?}",
+        created.status, created.body
+    );
+    let job_arn = created.text("jobArn");
+    let read = emu
+        .call(
+            "GET",
+            &format!("/advanced-prompt-optimization-jobs/{}", label(&job_arn)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        read.status, 200,
+        "case \"the read of a job this account was issued\": it must be served, got {} {:?}",
+        read.status, read.body
+    );
 }
 
 #[tokio::test]

@@ -6,15 +6,17 @@
 //! The rule, one level above the recorded case that filed the issue (a client reading the
 //! endpoint back and posting to it):
 //!
-//! > The ingestion endpoint this service publishes for a pipeline is an address a client can
-//! > OPEN A CONNECTION TO as it stands — the `host:port` of the socket this emulator opened for
-//! > that pipeline, carrying no URI scheme and no path and naming no zone AWS serves. A client
-//! > that follows `IngestEndpointUrls` verbatim — "the ingestion endpoints for the pipeline,
-//! > which you can send data to" — composes `https://<entry><the path its own Data Prepper
-//! > `http` source declares>`, so that composed address is the one this emulator answers that
-//! > source at. The value is resolved once at creation, so `CreatePipeline` and `GetPipeline`
-//! > report the one endpoint — and a POST of records to it is written into the sink that
-//! > configuration names, where a reader of that sink finds it.
+//! > The ingestion endpoint this service publishes for a pipeline NAMES that pipeline — the
+//! > pipeline's own name and a minted id as the leading DNS label, then the Region, then this
+//! > service's own label, then a zone this emulator answers in — carrying the port this
+//! > emulator's own endpoint is served on and no URI scheme, no path and no zone AWS serves. A
+//! > client that follows `IngestEndpointUrls` verbatim — "the ingestion endpoints for the
+//! > pipeline, which you can send data to" — composes `https://<entry><the path its own Data
+//! > Prepper `http` source declares>` and writes the entry as its `Host`, so that composed
+//! > address is the one this emulator answers that source at. The value is resolved once at
+//! > creation, so `CreatePipeline` and `GetPipeline` report the one endpoint — and a POST of
+//! > records to it is written into the sink that configuration names, where a reader of that
+//! > sink finds it.
 //!
 //! Every case drives the service the way a client does — one HTTP request per call, through
 //! the same `MultiServiceRouter` the emulator boots, with this emulator's own Amazon S3
@@ -27,8 +29,9 @@
 //!
 //! The PATH-style addressing of the same plane, which this emulator serves on its own endpoint
 //! for reachability and publishes in no modelled member (`/_aws/osis/<pipeline>` and the source
-//! path below it), is what the later suites here drive — and the last one dials the published
-//! address itself, on the wire, as a client outside this process does.
+//! path below it), is what the later suites here drive — and the last one dials the socket this
+//! emulator opens beside the published endpoint, on the wire, as a client outside this process
+//! does.
 
 use std::sync::Arc;
 
@@ -153,6 +156,20 @@ impl Aws {
     /// in-process seam the handlers reach the object store through.
     fn callback(&self) -> EmbeddedEmulator {
         EmbeddedEmulator::from_router(self.router.clone())
+    }
+
+    /// The `host:port` of the SOCKET this emulator opened beside `pipeline`'s published
+    /// endpoint, read off the pipeline's own record — the address that socket answers at,
+    /// which this service publishes in no modelled member.
+    fn socket_authority(&self, pipeline: &str) -> Option<String> {
+        let state = service_com_amazonaws_osis_amazonopensearchingestionservice::state::service_state(
+            &*self.engine,
+        )?;
+        let store = state.lock();
+        store
+            .ingest_sockets
+            .get(pipeline)
+            .map(|socket| socket.authority().to_string())
     }
 
     /// An Amazon S3 client over that seam, built the one way the tree builds it.
@@ -445,7 +462,7 @@ fn published_endpoint(case: &str, reporter: &str, answer: &Answer) -> String {
 
 /// Assert `published` is the ingestion endpoint this row's client must be given, and answer
 /// the authority a client posts records to it at.
-fn assert_published(row: &Row, _pipeline: &str, reporter: &str, published: &str) -> String {
+fn assert_published(row: &Row, pipeline: &str, reporter: &str, published: &str) -> String {
     let case = row.case;
     // An ADDRESS and nothing else: a client composes its request target by appending the path
     // its own source declares to the entry and DIALS it, so a scheme or a path in it composes
@@ -455,17 +472,29 @@ fn assert_published(row: &Row, _pipeline: &str, reporter: &str, published: &str)
         "case {case:?}: {reporter} must publish a bare ingestion-endpoint address, with no \
          scheme and no path, got {published:?}"
     );
-    // The `host:port` of the socket this emulator opened for the pipeline: a port of this
-    // process, which is what a client dials.
-    let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: {reporter} must publish the port the endpoint is dialled on, got \
-             {published:?}"
-        )
-    });
+    // The HOST names the pipeline: its own name and a minted id lead it, then the Region the
+    // pipeline lives in, then this service's own label, then the zone the endpoint is served
+    // in. A bare interface literal names none of those.
+    let host = published
+        .rsplit_once(':')
+        .map_or(published, |(host, port)| match port.parse::<u16>() {
+            Ok(_) => host,
+            Err(_) => published,
+        });
+    let labels: Vec<&str> = host.split('.').collect();
     assert!(
-        !host.is_empty() && port.parse::<u16>().is_ok_and(|port| port != 0),
-        "case {case:?}: {reporter} must publish a dialable host:port, got {published:?}"
+        labels.len() > 3
+            && labels[0].starts_with(&format!("{pipeline}-"))
+            && labels[0].len() > pipeline.len() + 1
+            && labels[1] == REGION
+            && labels[2] == SIGNING_NAME,
+        "case {case:?}: {reporter} must publish <{pipeline}>-<id>.{REGION}.{SIGNING_NAME}.<zone>, \
+         got {published:?}"
+    );
+    assert!(
+        host.parse::<std::net::IpAddr>().is_err(),
+        "case {case:?}: {reporter} must publish a pipeline-named host, not an interface \
+         literal, got {published:?}"
     );
     assert!(
         !published.contains(".amazonaws.com"),
@@ -475,21 +504,20 @@ fn assert_published(row: &Row, _pipeline: &str, reporter: &str, published: &str)
     published.to_string()
 }
 
-/// The PORT a published ingestion endpoint is dialled on, read off the address it published.
+/// The PORT an address this emulator serves is dialled on, read off that address.
 fn published_port(authority: &str) -> u16 {
     authority
         .rsplit_once(':')
         .and_then(|(_host, port)| port.parse().ok())
         .unwrap_or_else(|| {
-            panic!("the published address must carry the port it is dialled on, got {authority:?}")
+            panic!("the address must carry the port it is dialled on, got {authority:?}")
         })
 }
 
-/// Whether a client can open a connection to the published address right now: a published
-/// ingestion endpoint is DIALLED as it stands, so this is the first question a client asks of it.
+/// Whether a client can open a connection to `authority` right now.
 ///
-/// The core binds the loopback interface unless an operator names another address, so the
-/// published port is dialled at `127.0.0.1`, this emulator's own loopback address.
+/// The core binds the loopback interface unless an operator names another address, so a socket
+/// this emulator opened is dialled at `127.0.0.1`, its own loopback address.
 async fn dialable(authority: &str) -> bool {
     let port = published_port(authority);
     ::tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok()
@@ -636,9 +664,127 @@ async fn the_published_ingestion_endpoint_is_an_address_this_emulator_serves() {
     }
 }
 
+/// RULE: the endpoint a pipeline publishes NAMES that pipeline, so two pipelines of one
+/// emulator publish two different endpoints and a POST addressed to one reaches the pipeline
+/// its host names and no other — which is what a client that routes, signs and asserts by the
+/// published endpoint relies on.
+#[tokio::test]
+async fn two_pipelines_of_one_emulator_are_told_apart_by_the_endpoint_they_publish() {
+    let case = "two pipelines of one emulator";
+    let host = "127.0.0.1:9297";
+    let aws = Aws::new();
+    // The two differ in name, in the path their own source declares and in the sink they write
+    // to, so a delivery that reached the other pipeline would land in the other bucket or in
+    // no bucket at all. (the pipeline, the path its source declares, its sink bucket)
+    let pipelines: &[(&str, &str, &str)] = &[
+        ("orders-ingest", "/ingest", "osis-orders-sink"),
+        (
+            "payments-ingest",
+            "/log/payments/ingest",
+            "osis-payments-sink",
+        ),
+    ];
+    let mut published: Vec<String> = Vec::new();
+    for (pipeline, source_path, bucket) in pipelines {
+        aws.given_bucket(case, bucket).await;
+        let row = Row {
+            case,
+            host,
+            source_path: Some(source_path),
+            path_prefix: None,
+            sink_region: None,
+            codec: Codec::Ndjson,
+            records: 1,
+        };
+        let created = aws
+            .control(
+                "POST",
+                host,
+                "/2022-01-01/osis/createPipeline",
+                Some(json!({
+                    "PipelineName": pipeline,
+                    "MinUnits": 1,
+                    "MaxUnits": 1,
+                    "PipelineConfigurationBody": configuration(&row, bucket),
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status,
+            200,
+            "case {case:?}: CreatePipeline must answer 200 for {pipeline}, got {}",
+            created.summary()
+        );
+        let value = published_endpoint(case, "CreatePipeline", &created);
+        published.push(assert_published(&row, pipeline, "CreatePipeline", &value));
+    }
+    assert_ne!(
+        published[0], published[1],
+        "case {case:?}: two pipelines must not publish one endpoint, got {published:?}"
+    );
+
+    // Each pipeline's own endpoint takes its own records, and the sink each configuration
+    // names holds exactly them.
+    for (index, (pipeline, source_path, bucket)) in pipelines.iter().enumerate() {
+        let posted = records(index, 1);
+        let answer = aws
+            .send(
+                "POST",
+                &published[index],
+                source_path,
+                serde_json::to_vec(&Value::Array(posted.clone())).expect("records serialize"),
+                "application/json",
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case:?}: a POST to {pipeline}'s own endpoint must be accepted, got {}",
+            answer.summary()
+        );
+        let held = aws.bucket_contents(case, bucket).await;
+        assert_eq!(
+            held.len(),
+            1,
+            "case {case:?}: {pipeline}'s sink must hold its one delivery, got {:?}",
+            held.iter().map(|(key, _)| key).collect::<Vec<_>>()
+        );
+        let delivered = Codec::Ndjson.records_in(case, &held[0].1);
+        assert_eq!(
+            delivered, posted,
+            "case {case:?}: {pipeline}'s sink must hold the records posted to its own \
+             endpoint, got {delivered:?}"
+        );
+    }
+    // And the other pipeline's source path is no path of this one's: an endpoint answers only
+    // the paths the pipeline it names declares.
+    let crossed = aws
+        .send(
+            "POST",
+            &published[0],
+            pipelines[1].1,
+            b"[{\"marker\":\"crossed\"}]".to_vec(),
+            "application/json",
+        )
+        .await;
+    assert_eq!(
+        crossed.status,
+        404,
+        "case {case:?}: one pipeline's endpoint must not serve another's source path, got {}",
+        crossed.summary()
+    );
+    let held = aws.bucket_contents(case, pipelines[1].2).await;
+    assert_eq!(
+        held.len(),
+        1,
+        "case {case:?}: the refused POST must deliver nothing, got {:?}",
+        held.iter().map(|(key, _)| key).collect::<Vec<_>>()
+    );
+}
+
 /// RULE: the published endpoint answers for exactly as long as the pipeline behind it does —
-/// the socket a deleted pipeline published accepts no connection, nothing is served at its
-/// endpoint, and the address stops resolving to this service.
+/// the published address stops resolving to this service, the socket opened beside it accepts
+/// no connection, and nothing is served at the pipeline's endpoint.
 #[tokio::test]
 async fn a_deleted_pipeline_is_served_at_its_published_endpoint_no_longer() {
     let host = "127.0.0.1:9297";
@@ -676,10 +822,14 @@ async fn a_deleted_pipeline_is_served_at_its_published_endpoint_no_longer() {
     );
     let published = published_endpoint("a deleted pipeline", "CreatePipeline", &created);
     let authority = assert_published(&row, pipeline, "CreatePipeline", &published);
-    // While the pipeline exists the published address is one a client opens a connection to.
+    // While the pipeline exists the socket opened beside the published endpoint is one a
+    // client opens a connection to.
+    let socket = aws
+        .socket_authority(pipeline)
+        .expect("the create opened a socket for the pipeline");
     assert!(
-        dialable(&authority).await,
-        "case \"a live pipeline\": the published endpoint {authority:?} must accept a \
+        dialable(&socket).await,
+        "case \"a live pipeline\": the pipeline's own socket {socket:?} must accept a \
          connection"
     );
 
@@ -706,12 +856,11 @@ async fn a_deleted_pipeline_is_served_at_its_published_endpoint_no_longer() {
         "case \"a deleted pipeline\": the published endpoint must resolve to nothing, got \
          {answering:?}"
     );
-    // And the socket it published accepts no connection at all now: the port closed with the
-    // pipeline, so a client holding the value reaches nothing rather than a plane that would
-    // accept its records.
+    // And the socket opened beside it accepts no connection at all now: the port closed with
+    // the pipeline, so nothing of the pipeline is served at any address it answered at.
     assert!(
-        closed(&authority).await,
-        "case \"a deleted pipeline\": the published endpoint {authority:?} must accept no \
+        closed(&socket).await,
+        "case \"a deleted pipeline\": the pipeline's own socket {socket:?} must accept no \
          connection once the pipeline is gone"
     );
     // And the path-style address of the same endpoint answers that nothing is served there,
@@ -1300,19 +1449,19 @@ async fn a_pipeline_that_is_not_running_accepts_no_records() {
     );
 }
 
-/// The TLS connection a client opens to the address a pipeline published, trusting the
-/// certificate this emulator serves and nothing else.
+/// The TLS connection a client opens to an address this emulator serves a pipeline's ingest
+/// surface at, trusting the certificate this emulator serves and nothing else.
 ///
 /// Nothing of this goes through the emulator's front door: what it asserts is what a client
-/// that opened a connection to the published `host:port` sees on the wire.
+/// that opened a connection to that `host:port` sees on the wire.
 async fn dialled(address: &str) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
     let (host, port) = address
         .rsplit_once(':')
-        .unwrap_or_else(|| panic!("the published address must carry a port, got {address:?}"));
+        .unwrap_or_else(|| panic!("the address must carry a port, got {address:?}"));
     let port: u16 = port
         .parse()
-        .unwrap_or_else(|error| panic!("the published port must be a port: {error}"));
-    // An IPv6 literal is published in brackets, which are the address's own and not the name's.
+        .unwrap_or_else(|error| panic!("the port must be a port: {error}"));
+    // An IPv6 literal is written in brackets, which are the address's own and not the name's.
     let named = host.trim_matches(['[', ']']);
     let mut roots = rustls::RootCertStore::empty();
     roots
@@ -1331,12 +1480,10 @@ async fn dialled(address: &str) -> tokio_rustls::client::TlsStream<tokio::net::T
     .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
     // The core binds the loopback interface unless an operator names another address, so the
-    // published port is dialled at `127.0.0.1`, this emulator's own loopback address.
+    // socket's port is dialled at `127.0.0.1`, this emulator's own loopback address.
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
-        .unwrap_or_else(|error| {
-            panic!("the published address {address:?} must accept a connection: {error}")
-        });
+        .unwrap_or_else(|error| panic!("{address:?} must accept a connection: {error}"));
     let server_name = rustls::pki_types::ServerName::try_from(named.to_string())
         .unwrap_or_else(|error| panic!("{named:?} must be a server name: {error}"));
     connector
@@ -1353,7 +1500,7 @@ async fn dialled(address: &str) -> tokio_rustls::client::TlsStream<tokio::net::T
 /// Write one request on an open connection and read the whole answer back: the status it
 /// carries and its body as text.
 ///
-/// The request is the one a client composes from the published entry — the address as its
+/// The request is the one a client composes from the address it was given — that address as its
 /// `Host`, the source's own path as its target, the records as its body, signed as every call
 /// to this service is — and it asks for the connection to be closed after the answer, so the
 /// read ends at the end of the body.
@@ -1396,16 +1543,16 @@ async fn exchanged(
     (status, answered.to_string())
 }
 
-/// RULE: the ingestion endpoint a pipeline publishes is DIALLED AS IT STANDS — a client opens a
-/// connection to that `host:port`, writes its own source path at the root of it, and the records
-/// it posts are in the pipeline's sink; a path the pipeline's configuration declares no source
-/// at is answered on that same connection and delivers nothing.
+/// RULE: the socket this emulator opens beside a pipeline's published endpoint serves that
+/// pipeline's ingest surface on the WIRE — a client opens a connection to that `host:port`,
+/// writes its own source path at the root of it, and the records it posts are in the pipeline's
+/// sink; a path the pipeline's configuration declares no source at is answered on that same
+/// connection and delivers nothing.
 ///
-/// This is the whole of the data-plane contract a client reading the member performs, and it is
-/// driven on the WIRE: nothing here goes through the emulator's front door, so what it asserts
-/// is what a client outside this process sees.
+/// It is driven on the WIRE: nothing here goes through the emulator's front door, so what it
+/// asserts is what a client outside this process sees.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_published_ingestion_endpoint_is_dialled_as_it_stands() {
+async fn a_pipelines_own_socket_serves_its_ingest_surface_on_the_wire() {
     /// One case: the path the pipeline's `http` source declares, the path the client POSTs to
     /// and how many records it carries, and what the endpoint answers.
     struct Dial {
@@ -1490,9 +1637,12 @@ async fn the_published_ingestion_endpoint_is_dialled_as_it_stands() {
             created.summary()
         );
         let published = published_endpoint(case, "CreatePipeline", &created);
-        let address = assert_published(&row, &pipeline, "CreatePipeline", &published);
-        // The value is dialled EXACTLY as it was published: no scheme stripped, no port
-        // guessed, no path prepended.
+        let _named = assert_published(&row, &pipeline, "CreatePipeline", &published);
+        // The address the pipeline's own socket answers at, dialled EXACTLY as it stands: no
+        // scheme stripped, no port guessed, no path prepended.
+        let address = aws
+            .socket_authority(&pipeline)
+            .unwrap_or_else(|| panic!("case {case:?}: the create must open a socket"));
         let posted = records(index, dial.records);
         let (status, answered) = exchanged(
             dialled(&address).await,

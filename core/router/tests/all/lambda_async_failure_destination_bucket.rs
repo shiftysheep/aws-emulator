@@ -110,14 +110,15 @@ fn handler_stack(source: &str) -> Value {
                         }],
                     },
                     // The invocation record is written as a session of THIS role, so the role
-                    // has to grant the object write it is.
+                    // has to grant every call delivering it to a bucket takes: the object
+                    // write itself, and the bucket read Lambda makes to address the bucket.
                     "Policies": [{
                         "PolicyName": "write-the-record",
                         "PolicyDocument": {
                             "Version": "2012-10-17",
                             "Statement": [{
                                 "Effect": "Allow",
-                                "Action": ["s3:PutObject", "logs:*"],
+                                "Action": ["s3:ListBucket", "s3:PutObject", "logs:*"],
                                 "Resource": "*",
                             }],
                         },

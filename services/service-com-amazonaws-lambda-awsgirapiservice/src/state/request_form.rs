@@ -83,6 +83,44 @@ pub fn carries_a_qualifier(function_name: &str) -> bool {
         .is_some_and(|reference| reference.qualifier.is_some())
 }
 
+/// What an operation whose subject is the GRANT ON ONE ALIAS says it could not FIND: the fixed
+/// `Cannot find alias arn: ` followed by the alias ARN the request addressed
+/// ([`super::alias_not_found_message`], the one wording this service gives an alias it could not
+/// resolve).
+///
+/// A permission and a resource policy are attached to an IDENTITY — the function, one of its
+/// published versions, or one of its aliases ([`super::policy_bearing_version`]) — so the
+/// resource such a request addresses is the ALIAS wherever its qualifier names one
+/// ([`named_alias`], the one reading that keeps an alias apart from a version number). What it
+/// could not find is then that alias, and the sentence names it, exactly as the READ of an
+/// alias names the alias it could not read; a pair naming a VERSION, the unpublished version or
+/// no qualifier at all addresses the function at a version, and keeps the `Function not found:
+/// <arn>` the resolution worded for it (`resolution_stated`), which is also what stands for a
+/// reference this endpoint resolves no ARN of this Region for — refused on the Region rather
+/// than on an alias ([`super::foreign_region_function_message`]).
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.add-permission-function-name-over-256-chars-rejected`, where `AddPermission` naming
+/// an alias the function does not hold is answered `404 ResourceNotFoundException` with this
+/// sentence over the alias-qualified ARN, and
+/// `lambda.delete-resource-policy-arn-past-256-characters-reaches-alias-lookup-rejected`, where
+/// `DeleteResourcePolicy` on such an ARN is answered the same status and sentence.
+#[must_use]
+pub fn addressed_alias_not_found_message(
+    region: &str,
+    function_name: &str,
+    qualifier: Option<&str>,
+    resolution_stated: String,
+) -> String {
+    let addressed = super::parse_function_reference(function_name).and_then(|reference| {
+        let alias = named_alias(function_name, qualifier)?;
+        super::addressed_arn_of(region, &reference, Some(&alias))
+    });
+    addressed.map_or(resolution_stated, |arn| {
+        super::alias_not_found_message(&arn)
+    })
+}
+
 /// The ALIAS a `FunctionName`/`Qualifier` pair names, or `None` where what it names is a
 /// VERSION — a published version number, the unpublished version or its published reading —
 /// or no qualifier at all.

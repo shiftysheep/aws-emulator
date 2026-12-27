@@ -407,12 +407,14 @@ async fn a_published_sentence_is_one_rows_own_and_inside_the_modelled_bound() {
         }
     }
 
-    // The sweep must actually span both states the rule distinguishes, or it would pass
-    // on a catalog that published no sentence anywhere.
+    // The sweep must actually reach rows WITH a published sentence, or the uniqueness and
+    // bound halves of the rule would pass on a catalog that published none anywhere — and
+    // every code these catalogs carry now publishes the sentence stated under it, so a row
+    // served with none would be a quota AWS describes rendered undescribed.
     assert!(
-        described >= ROWS.len() / 2 && undescribed >= 1,
-        "case the swept services: expected rows both with and without a published sentence, got \
-         {described} described and {undescribed} undescribed"
+        described >= ROWS.len() / 2 && undescribed == 0,
+        "case the swept services: expected every code these catalogs publish to carry its own \
+         sentence, got {described} described and {undescribed} undescribed"
     );
 }
 

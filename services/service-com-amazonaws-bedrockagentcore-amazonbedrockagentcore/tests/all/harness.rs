@@ -179,6 +179,9 @@ fn create_memory_configured(
             name: memory_id.to_string(),
             description: None,
             encryption_key_arn: None,
+            // No customer managed key, so there is no grant on one to hold
+            // (`control::state::memory_encryption_key`).
+            kms_grants: Vec::new(),
             memory_execution_role_arn: None,
             event_expiry_duration: 7,
             created_at: now,

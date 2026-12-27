@@ -48,7 +48,11 @@ const IAM_INSTANCE_PROFILE: &str = "AWS::IAM::InstanceProfile";
 
 /// Deploy `template` as stack `stack` and answer the status it settles on, with the reason it
 /// reported.
-async fn deploy(
+///
+/// Visible to the sibling suites of this target: driving a stack through a create and an UPDATE
+/// is the convention every suite that decides something about an update of an IAM identity needs
+/// (`iam_role_in_place_property_updates.rs`), so the three helpers are written once here.
+pub(crate) async fn deploy(
     router: &MultiServiceRouter,
     case: &str,
     stack: &str,
@@ -63,7 +67,7 @@ async fn deploy(
 }
 
 /// Update stack `stack` to `template` and answer the status it settles on, with its reason.
-async fn redeploy(
+pub(crate) async fn redeploy(
     router: &MultiServiceRouter,
     case: &str,
     stack: &str,

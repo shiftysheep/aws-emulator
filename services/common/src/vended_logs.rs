@@ -86,12 +86,36 @@ pub async fn delivered_object_over(
         );
         return false;
     };
+    delivered_object_body_over(callback, region, bucket, key, body, Some(GZIP_MEDIA_TYPE)).await
+}
+
+/// Write `body` into the object `key` of `bucket`, as the log file a reader of a bucket of
+/// vended logs fetches — the write every delivery of this module makes, whatever the FORMAT of
+/// the file it framed.
+///
+/// [`delivered_object_over`] frames the gzipped newline-delimited text a vended log file
+/// ordinarily is; a delivery whose destination asks for another format — the columnar file a
+/// flow log with `FileFormat=parquet` delivers among them — frames that file itself and puts it
+/// here, so both land in the bucket through one write. `content_type` is the media type the
+/// object declares, and `None` leaves the store to record its own default for an object whose
+/// write declared none.
+///
+/// `region` is where the object store is addressed; `true` once the object is in the bucket,
+/// `false` when it could not be written. Call it with NO state guard held — it awaits.
+pub async fn delivered_object_body_over(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    bucket: &str,
+    key: &str,
+    body: Vec<u8>,
+    content_type: Option<&str>,
+) -> bool {
     let client = crate::s3_client::s3_client(callback, region);
     if let Err(error) = client
         .put_object()
         .bucket(bucket)
         .key(key)
-        .content_type(GZIP_MEDIA_TYPE)
+        .set_content_type(content_type.map(str::to_string))
         .body(::aws_sdk_s3::primitives::ByteStream::from(body))
         .send()
         .await

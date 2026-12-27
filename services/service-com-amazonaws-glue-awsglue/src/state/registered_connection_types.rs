@@ -38,6 +38,18 @@ use crate::ops::types::{
 /// carry it is refused rather than stored.
 pub const CUSTOM_CONNECTION_TYPE_PREFIX: &str = "REST-";
 
+/// Whether `connection_type` names a type in the CUSTOM namespace, i.e. the one an account's
+/// own registration writes into: the namespace is exactly the names carrying the prefix the
+/// member requires ([`CUSTOM_CONNECTION_TYPE_PREFIX`]), so a name outside it is one of the
+/// connectors the service itself ships or no connection type at all.
+///
+/// One reading, shared by every surface that has to tell the two halves of the advertised set
+/// apart — which namespace a read of one type misses in, and which half a type's publication is
+/// read from ([`published_compute_environments`]).
+pub fn is_custom_connection_type(connection_type: &str) -> bool {
+    connection_type.starts_with(CUSTOM_CONNECTION_TYPE_PREFIX)
+}
+
 /// The ARN resource-type segment of a registered connection type
 /// (`connectionType/<name>`), spelled as the camel-cased resource type AWS names this kind
 /// of Glue resource by — the convention this crate's other segments with no modelled
@@ -58,7 +70,7 @@ pub const MAX_REGISTERED_CONNECTION_TYPES: usize = 1_000;
 /// descriptors that follow from the way the source is reached — the Spark connection
 /// options, the compute environments and the physical placement — exactly as it does for a
 /// shipped connector; what the REGISTRATION states is the type's own data.
-const CUSTOM_CONNECTION_FAMILY: ConnectionFamily = ConnectionFamily::RestSource;
+pub(crate) const CUSTOM_CONNECTION_FAMILY: ConnectionFamily = ConnectionFamily::RestSource;
 
 /// One custom connection type this account registered: the whole configuration the
 /// registration stated, so a later read answers what was registered and not a description
@@ -259,7 +271,17 @@ impl RegisteredConnectionTypeEntry {
             .iter()
             .map(String::as_str)
             .collect();
-        let mut descriptors = authentication_configuration(&types, CUSTOM_CONNECTION_FAMILY, None)?;
+        // A connector an account registered is reached by the REST configuration that
+        // registration declared, so the stored secret is published the way it is for every
+        // connector reached by a key of its own, and the client application the caller
+        // registered with the provider is named by the type's own name.
+        let mut descriptors = authentication_configuration(
+            &types,
+            CUSTOM_CONNECTION_FAMILY,
+            None,
+            &self.connection_type,
+            true,
+        )?;
         if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
             descriptors.basic_authentication_properties =
                 Some(at_credential_phase(basic_descriptors(basic)));
@@ -365,6 +387,9 @@ fn required_connection_property(name: &str, description: &str) -> Property {
         allowed_values: None,
         data_operation_scopes: None,
         key_override: None,
+        // A declaration of a property states no template of its own for a value a create
+        // writes whole.
+        format: None,
         property_location: None,
         property_type: Some(PROPERTY_TYPE_USER_INPUT.to_string()),
         display_name: Some(display_label(name)),
@@ -413,6 +438,9 @@ fn descriptor_of(property: &ConnectorProperty) -> Property {
         }),
         data_operation_scopes: None,
         key_override: property.key_override.clone(),
+        // The template the connector writes the value into, as the declaration states it
+        // (`ConnectorProperty$Format`).
+        format: property.format.clone(),
         property_location: property.property_location.clone(),
         // The primary of the one type the declaration states, the label of the name it was
         // declared under, the type of its value and the empty validation list, exactly as

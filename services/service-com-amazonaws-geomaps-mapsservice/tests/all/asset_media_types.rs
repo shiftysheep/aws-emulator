@@ -183,6 +183,8 @@ async fn a_latin_glyph_range_carries_its_glyphs_with_metrics() {
     }
 }
 
+/// Each of a sheet's two paired files is announced as the document it is, and
+/// still carries the object-store delivery headers.
 #[tokio::test]
 async fn every_sprite_file_is_delivered_as_the_document_it_is() {
     let emulator = Emulator::new();

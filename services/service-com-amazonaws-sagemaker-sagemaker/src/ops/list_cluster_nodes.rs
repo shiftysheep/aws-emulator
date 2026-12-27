@@ -227,13 +227,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let include_logical_ids = input.include_node_logical_ids.unwrap_or(false);
 
         let mut store = state.lock();
-        // The nodes are this call's subject and the cluster only scopes them, so a name or
-        // ARN this account holds no cluster for is the modelled `ResourceNotFound` worded
-        // as this listing words it — the condition alone for the ARN form, with the error's
-        // class left in the response's error-code field.
+        // A name or ARN this account holds no cluster for is the modelled `ResourceNotFound`
+        // carrying the sentence the lookup that answered words it in
+        // (`store.cluster_not_found`), and no node is listed.
         let Some(cluster) = store.cluster_by_name_or_arn_mut(&input.cluster_name) else {
             return Err(ListClusterNodesErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.node_scoped_cluster_not_found(&input.cluster_name)),
+                message: Some(store.cluster_not_found(&input.cluster_name)),
             })
             .into());
         };

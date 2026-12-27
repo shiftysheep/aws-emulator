@@ -143,7 +143,7 @@ Outputs:
                      "PreferredInstanceType": "m5.large",
                      "InstanceCount": "4",
                      "Tags": [{{"Key": "team", "Value": "networking"}}]}}}}}},
-                 "Outputs": {{"Arn": {{"Fn::GetAtt": ["OutpostResolver", "Arn"]}}}}}}"#
+                 "Outputs": {{"Arn": {{"Value": {{"Fn::GetAtt": ["OutpostResolver", "Arn"]}}}}}}}}"#
             ),
         },
         // The ENDPOINT, the RULE and its ASSOCIATION, three in one body: catalogued before

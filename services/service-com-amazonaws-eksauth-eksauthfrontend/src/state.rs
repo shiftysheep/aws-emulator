@@ -924,22 +924,16 @@ fn is_dns_subdomain(value: &str) -> bool {
 /// and name>`, the form EKS requires of a pod identity association's `roleArn`. IAM is a
 /// global service, so the region field is empty, and the account is twelve digits.
 ///
-/// The six fields, the literal `arn` head, the non-empty partition and the `iam` vendor
-/// are read through the workspace's one ARN parse
-/// ([`::service_common::arn::parse_of`]), which is where the same `roleArn` is read on the
-/// way to vending a session ([`role_session`]), so this crate cannot come to disagree with
-/// itself — or with the rest of the tree — about what an ARN is. What is left here is only
-/// what EKS requires ON TOP of a well-formed IAM role ARN: no Region (IAM is
-/// partition-global), an account id in the account field
-/// ([`::service_common::arn::is_account_id`]), and a role path and name that names a role —
-/// non-empty, not a path with no name after it, and written with `/` alone, so a resource
-/// field carrying a colon after the type names no role IAM mints.
+/// What an ARN of an IAM role IS comes from the crate's one reading of that value
+/// ([`parse_role_arn`]), which is where the same `roleArn` is read on the way to vending a
+/// session ([`role_session`]), so this crate cannot come to disagree with itself — or with
+/// the rest of the tree — about what an ARN is. What is left here is only what EKS requires
+/// ON TOP of a well-formed IAM role ARN: no Region (IAM is partition-global), an account id
+/// in the account field ([`::service_common::arn::is_account_id`]), and a role path and
+/// name that names a role — non-empty, not a path with no name after it, and written with
+/// `/` alone, so a resource field carrying a colon after the type names no role IAM mints.
 fn is_role_arn(value: &str) -> bool {
-    let vendor = ::service_common::arn::IAM_ROLE.vendor;
-    let Some(parsed) = ::service_common::arn::parse_of(value, vendor) else {
-        return false;
-    };
-    let Some(path_and_name) = role_path_and_name(parsed.resource) else {
+    let Some((parsed, path_and_name)) = parse_role_arn(value) else {
         return false;
     };
     parsed.region.is_empty()
@@ -949,9 +943,36 @@ fn is_role_arn(value: &str) -> bool {
         && !path_and_name.contains(':')
 }
 
+/// The IAM role the ARN `value` names: its six fields, together with the path and name its
+/// resource field carries after the `role` type.
+///
+/// THE ONE READING of a pod identity association's `roleArn` — asked on both paths this
+/// crate reads that value on, the eligibility gate that decides whether the association may
+/// be recorded at all ([`is_role_arn`]) and the session-vending path that names the session
+/// it mints from the same value ([`role_session`]) — so neither path can come to answer
+/// differently about which values name a role. Nothing about the form is spelled here: the
+/// six fields, the literal `arn` head, the non-empty partition and the `iam` vendor come
+/// from the workspace's one ARN parse ([`::service_common::arn::parse_of`]), and the
+/// resource type from the shared requirement for "the ARN of an IAM role"
+/// ([`::service_common::arn::IAM_ROLE`]).
+///
+/// `None` when `value` is not a well-formed ARN of the `iam` vendor, and when its resource
+/// field names another entity type or names the role type and nothing written with a `/`
+/// after it. The path and name reported may still be empty or carry what IAM mints no role
+/// under, which is what each path puts its own requirements on.
+fn parse_role_arn(value: &str) -> Option<(::service_common::arn::Arn<'_>, &str)> {
+    let vendor = ::service_common::arn::IAM_ROLE.vendor;
+    let parsed = ::service_common::arn::parse_of(value, vendor)?;
+    let path_and_name = role_path_and_name(parsed.resource)?;
+    Some((parsed, path_and_name))
+}
+
 /// The path and name an IAM role ARN's resource field carries: what follows the resource
 /// TYPE the shared requirement for "the ARN of an IAM role" fixes
 /// ([`::service_common::arn::IAM_ROLE`]) and the `/` an IAM path opens with.
+///
+/// The resource-field half of [`parse_role_arn`], and the only place this crate states
+/// that form.
 ///
 /// `None` when the resource names another type, or names the type and nothing written with
 /// a `/` after it.

@@ -2252,7 +2252,7 @@ async fn instance_filters_select_by_every_documented_name() {
         "emu-filter-pg",
         "postgres",
         "db.t3.micro",
-        &params!["Domain" => "d-emu1"],
+        &params!["Domain" => "d-emu1", "DomainIAMRoleName" => "rds-directoryservice-access"],
     )
     .await;
     create_available_instance(&router, "emu-filter-my", "mysql", "db.t3.micro", &[]).await;

@@ -80,30 +80,44 @@ use ::smithy_server_runtime::{
 const SHAPES_DECLARING_A_LIST_MEMBER: &[&::aws_smithy_schema::Schema] =
     &[&crate::ops::types::ResourceRequestStatusFilter::SCHEMA];
 
-/// The member whose declared FORM this service states no clause about: the role a resource
-/// operation is carried out under, as a violation path spells it (the member name in
-/// lowerCamel).
+/// The member whose declared FORM this service states a clause about only for a value that
+/// READS as an ARN, as a violation path spells it (the member name in lowerCamel).
 ///
 /// The value is a role for this service to perform authorization on rather than a datum the
-/// request describes a resource with, so a value outside the form the member publishes — its
-/// `@pattern`, and the `@length` MINIMUM that form implies — is refused by THAT step and in its
-/// own sentence ([`crate::state::failed_authorization`]), never by the aggregate constraint
-/// report, which would point a caller at reformatting the ARN instead of at the role it handed
-/// over.
+/// request describes a resource with, and which of the two steps judges it is decided by
+/// whether it reads as an Amazon Resource Name at all
+/// ([`crate::state::resolved_by_the_authorization_step`]): a value that reads as one names an
+/// identity, so whether that identity is a role is a question about the value's FORM and is
+/// answered here, by the aggregate constraint report naming the member, the requirement and the
+/// expression the member declares; a value that reads as none names no identity to state such a
+/// clause about and is refused by the role-authorization step, in its own sentence
+/// ([`crate::state::failed_authorization`]).
 ///
-/// RECORDED behaviour: the one requirement of this member the door DOES apply is its `@length`
-/// MAXIMUM — the ceiling on how much input this service reads for it — which is refused with
-/// that one clause like any other member's. So a value past the ceiling is a constraint report
-/// and a value inside it reaches the role-authorization step, whatever its form.
+/// The one requirement of this member the door applies whichever of the two the value is, is
+/// its `@length` MAXIMUM — the ceiling on how much input this service reads for it — which is
+/// refused with that one clause like any other member's.
 ///
 /// One name covers every operation of this service that declares the member, because a
 /// violation names the member rather than the operation.
 const ROLE_MEMBER_PATH: &str = "roleArn";
 
 /// Whether `violation` is one the constraint report states nothing about: a requirement of the
-/// role member other than the ceiling the door applies ([`ROLE_MEMBER_PATH`]).
+/// role member other than the ceiling the door applies ([`ROLE_MEMBER_PATH`]), broken by a
+/// value that reads as no ARN at all.
+///
+/// The value read is the one the clause would quote, which for this member is the value the
+/// request carried: the member's declared maximum is well inside the ceiling a clause restores
+/// a value up to (`::service_common::validation::MAX_RESTORED_ECHO`), and a value past that
+/// maximum is the door's anyway. A violation carrying NO value at all (an absent member, or one
+/// the model marks `@sensitive`) is the door's too, so a refusal is never dropped for a value
+/// neither step can read.
 fn about_the_role(violation: &Violation) -> bool {
-    violation.path == ROLE_MEMBER_PATH && !matches!(violation.kind, ViolationKind::MaxLength(_))
+    violation.path == ROLE_MEMBER_PATH
+        && !matches!(violation.kind, ViolationKind::MaxLength(_))
+        && violation
+            .value
+            .as_deref()
+            .is_some_and(crate::state::resolved_by_the_authorization_step)
 }
 
 /// The refusal this service states for `violations`.
@@ -200,8 +214,9 @@ pub(super) fn stated_from_request<O: Operation>(
     .map(|(violation, _echo)| violation)
     .collect();
     let violations = stated_together(O::INPUT_SCHEMA, walked, outside);
-    // ...with no clause about the role the request hands over: that value is resolved by the
-    // role-authorization step, which states its own sentence about it ([`ROLE_MEMBER_PATH`]).
+    // ...with no clause about a role the role-authorization step is the one to resolve: a value
+    // that reads as no ARN at all, which that step states its own sentence about
+    // ([`ROLE_MEMBER_PATH`]).
     let violations: Vec<Violation> = violations
         .into_iter()
         .filter(|violation| !about_the_role(violation))

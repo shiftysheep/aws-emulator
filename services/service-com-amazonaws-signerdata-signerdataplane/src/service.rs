@@ -769,6 +769,99 @@ mod tests {
         }
     }
 
+    /// RULE: WHICH route a request targets is read off the request's OWN target, in either
+    /// form a target arrives in — the ORIGIN form a client puts on the wire and the
+    /// listener hands on (path and query alone), and the ABSOLUTE form an SDK handed an
+    /// endpoint sends — so one request line is answered one way. A query VALUE spelled as a
+    /// URL is part of that value (this route's `Arn` members and a `CertificateHash` entry
+    /// declare a length and no `@pattern`, and a query string carries `:` and `/`
+    /// unescaped), never the delimiter of an authority.
+    ///
+    /// The rows differ along WHICH member carries such a value, HOW MANY required
+    /// parameters are absent beside it, and whether the path is this model's route at all.
+    #[test]
+    fn the_route_is_read_off_the_target_in_either_uri_form() {
+        // A value `Arn` admits — `@length(20, 2048)`, no `@pattern`
+        // (`smithy_query(query="closure", operation="GetRevocationStatus")`) — whose text
+        // carries a scheme delimiter.
+        let url = "https://example.com/signing-profiles/p/v1";
+
+        // (case, path and query, the parameters the refusal must name)
+        let rows: Vec<(&str, String, Option<Vec<&str>>)> = vec![
+            (
+                "the route with a URL-valued parameter and four required ones absent",
+                format!("/revocations?profileVersionArn={url}"),
+                Some(vec![
+                    "signatureTimestamp",
+                    "platformId",
+                    "jobArn",
+                    "certificateHashes",
+                ]),
+            ),
+            (
+                "the route with a URL-valued parameter and one required one absent",
+                format!(
+                    "/revocations?platformId=Notation-OCI-SHA384-ECDSA\
+                     &profileVersionArn={url}&jobArn={url}&certificateHashes=abcd"
+                ),
+                Some(vec!["signatureTimestamp"]),
+            ),
+            (
+                "the route with a URL-valued parameter and every required one present",
+                format!(
+                    "/revocations?signatureTimestamp=2023-11-14T22:13:20Z\
+                     &platformId=Notation-OCI-SHA384-ECDSA&profileVersionArn={url}\
+                     &jobArn={url}&certificateHashes=abcd"
+                ),
+                None,
+            ),
+            (
+                "a path one segment deeper than the route, with a URL-valued parameter",
+                format!("/revocations/anything?profileVersionArn={url}"),
+                None,
+            ),
+            (
+                "a first segment this model does not publish, with a URL-valued parameter",
+                format!("/signing-profiles/Claim_Probe?profileVersionArn={url}"),
+                None,
+            ),
+        ];
+
+        let host = format!("{ENDPOINT_PREFIX}.{REGION}.amazonaws.com");
+        for (case, path_and_query, expected) in rows {
+            let wanted = expected.map(|mut names| {
+                names.sort_unstable();
+                names
+            });
+            // (the form, the whole request target written in it)
+            let targets = [
+                ("origin form", path_and_query.clone()),
+                ("absolute form", format!("https://{host}{path_and_query}")),
+            ];
+            for (form, target) in targets {
+                let mut request = aws_smithy_runtime_api::http::Request::new(
+                    aws_smithy_types::body::SdkBody::empty(),
+                );
+                request
+                    .set_method("GET")
+                    .expect("a method the runtime API accepts");
+                request
+                    .set_uri(target.as_str())
+                    .expect("a URI the runtime API accepts");
+                let reported = missing_required_query_parameters(&request).map(|names| {
+                    let mut names: Vec<&str> = names;
+                    names.sort_unstable();
+                    names
+                });
+                assert_eq!(
+                    reported, wanted,
+                    "case {case:?} in {form} ({target}): expected the refusal to name \
+                     {wanted:?}, got {reported:?}"
+                );
+            }
+        }
+    }
+
     /// And the refusal this service words for a request that reached it but routed nowhere
     /// is offered for exactly the request lines the claim above covers: the one route's
     /// method and path, whatever its query string, and no other request line — so a

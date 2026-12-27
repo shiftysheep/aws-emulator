@@ -315,7 +315,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::LayerVersionRecord {
                 version: version_number,
                 description: input.description.clone(),
-                license_info: input.license_info.clone(),
+                // `LicenseInfo` admits the empty string, and a version published with it
+                // carries no license information at all: it is stored as the absent member it
+                // is, so the read of this version reports what was published
+                // (`crate::state::stated_license_info`).
+                license_info: crate::state::stated_license_info(input.license_info.as_deref()),
                 compatible_runtimes: input.compatible_runtimes.clone().unwrap_or_default(),
                 compatible_architectures: input
                     .compatible_architectures

@@ -143,9 +143,9 @@ const PUBLISHED: &[Published] = &[
         false,
         Some("The maximum number of input artifacts per action in a workflow."),
     ),
-    // The OUTPUT artifacts of the same action: the one row of this table whose own published
-    // sentence no source available here states, so it carries none — pinned beside the INPUT
-    // plane above, whose sentence IS stated, so neither row can take the other's text.
+    // The OUTPUT artifacts of the same action: the sibling plane of the row above, published
+    // under its own code with the sentence stated there — the two differ only in the direction
+    // the artifacts move, so neither row can take the other's text.
     plane(
         "codecatalyst",
         "L-F1F2445C",
@@ -153,7 +153,7 @@ const PUBLISHED: &[Published] = &[
         10.0,
         "None",
         false,
-        None,
+        Some("The maximum number of output artifacts per action in a workflow."),
     ),
     // codecatalyst — a code that answered a row with no sentence, whose own sentence this
     // service publishes WITHOUT a closing stop.
@@ -460,21 +460,23 @@ async fn a_row_carries_the_members_published_under_its_own_code() {
     let rates = PUBLISHED.iter().filter(|row| row.rate.is_some()).count();
     let fixed = PUBLISHED.iter().filter(|row| !row.adjustable).count();
     let measured = PUBLISHED.iter().filter(|row| row.unit != "None").count();
-    let undescribed = PUBLISHED
+    let artifact_planes: Vec<&str> = PUBLISHED
         .iter()
-        .filter(|row| row.description.is_none())
-        .count();
+        .filter(|row| row.quota_name.ends_with(" artifacts per action"))
+        .filter_map(|row| row.description)
+        .collect();
     assert!(
         services.len() == 7
             && rates >= 2
             && rates < PUBLISHED.len()
             && fixed >= 2
             && measured >= 1
-            && undescribed >= 1,
+            && artifact_planes.len() == 2
+            && artifact_planes[0] != artifact_planes[1],
         "case the pinned table: expected rows spanning every service code, both kinds of \
-         window, both adjustabilities, a measured unit and a row with no stated sentence, got \
-         {} services, {rates} rates, {fixed} fixed, {measured} measured and {undescribed} \
-         undescribed of {} rows",
+         window, both adjustabilities, a measured unit and two sibling planes of one class with \
+         their own sentences, got {} services, {rates} rates, {fixed} fixed, {measured} \
+         measured and the sentences {artifact_planes:?} of {} rows",
         services.len(),
         PUBLISHED.len()
     );

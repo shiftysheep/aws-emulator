@@ -39,8 +39,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_backup_cryocontrollerusermanager::ComAmazonawsBackupCryocontrollerusermanagerState as BackupState;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::recovery_point_deletion::{router_with_engine, start_point};
-use crate::vault_and_backup_job::{call, create_vault, error_code, string_at, ACCOUNT, PAST_SETTLE, REGION};
+use crate::recovery_point_deletion::{completed_point, router_with_engine, start_point};
+use crate::vault_and_backup_job::{call, create_vault, error_code, string_at, ACCOUNT, REGION};
 
 /// The sentence this service states for "the recovery point named is not one
 /// this account holds" — fixed text, naming no part of the request.
@@ -62,10 +62,6 @@ const FAILED: &str = "FAILED";
 /// What a read of a restore job's sensitive `Metadata` reports in place of each
 /// stored value.
 const METADATA_MASK: &str = "VALUE_NOT_DISPLAYED";
-
-/// Longer than a restore job's settle span, so a read after this wait observes
-/// the terminal status the clock has already made due.
-const PAST_RESTORE_SETTLE: std::time::Duration = std::time::Duration::from_millis(3_400);
 
 /// How long a case waits, in all, for a restore started as its own task to
 /// report what it came to.
@@ -184,11 +180,10 @@ async fn a_recovery_point_arn_that_names_no_stored_point_is_one_parameter_refusa
         );
     }
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-    // A point whose backup is still running, started last so it is still
-    // unsettled when the cases run.
-    let settled = start_point(&router, "restore-source", &resource, None).await;
-    let gone = start_point(&router, "other-vault", &resource, None).await;
-    sleep(PAST_SETTLE);
+    // Two points whose backups the starts below have already taken: one stays stored, the other
+    // is deleted, so a row can address a point that is gone.
+    let settled = completed_point(&router, "restore-source", &resource).await;
+    let gone = completed_point(&router, "other-vault", &resource).await;
     let (status, _) = call(
         &router,
         "DELETE",
@@ -198,13 +193,13 @@ async fn a_recovery_point_arn_that_names_no_stored_point_is_one_parameter_refusa
     .await;
     assert_eq!(status, 200, "setup: the second point should be deletable");
     let unsettled = start_point(&router, "restore-source", &resource, None).await;
+    // A started backup is in flight only for the span it settles after, so the row about a
+    // backup that has NOT finished holds that one open for as long as it needs.
+    crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &unsettled);
 
     let fabricated = format!("arn:aws:backup:{REGION}:{ACCOUNT}:recovery-point:does-not-exist");
     let other_partition = format!("arn:aws-cn:backup:{REGION}:{ACCOUNT}:recovery-point:1EB3B5E7");
     let cases: Vec<(&str, &str)> = vec![
-        // The unsettled point comes first: the clock settles it 500 ms after
-        // its backup started, so the row that needs it unsettled runs before
-        // the rest.
         ("a backup that has not finished", unsettled.as_str()),
         ("an ARN nothing answers to", fabricated.as_str()),
         ("an ARN of another partition", other_partition.as_str()),
@@ -297,6 +292,13 @@ async fn a_recovery_point_arn_that_is_not_an_arn_is_a_bad_parameter_value() {
 /// resolved against the service that owns it, so that suite needs the same two
 /// services on one engine rather than a second copy of this router.
 pub(crate) fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// The same emulator BESIDE the engine its stores live in, for a case that has to reach the
+/// stored state the handlers read — a backup whose work stays outstanding for as long as the
+/// case needs (`crate::vault_and_backup_job::hold_backup_in_flight`).
+pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -306,9 +308,9 @@ pub(crate) fn emulator() -> MultiServiceRouter {
         )),
     );
     router.register_service(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService::new(engine),
+        service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
 }
 
 /// One DynamoDB operation (`awsJson1_0`, target prefix `DynamoDB_20120810`), the
@@ -458,8 +460,7 @@ async fn a_restore_creates_the_table_in_the_service_that_owns_it() {
             "case {case:?}: setup CreateBackupVault should succeed, got {status} {created:?}"
         );
         let table_arn = source_table(&router, "orders", provisioned).await;
-        let point = start_point(&router, "restore-source", &table_arn, None).await;
-        sleep(PAST_SETTLE);
+        let point = completed_point(&router, "restore-source", &table_arn).await;
 
         let mut body = start_body(&point, Some("DynamoDB"), "orders-restored");
         if copy_tags {
@@ -589,8 +590,7 @@ async fn a_restore_that_creates_nothing_ends_in_the_modelled_failure_status() {
             Some(table) => source_table(&router, table, false).await,
             None => named_resource,
         };
-        let point = start_point(&router, "restore-source", &resource, None).await;
-        sleep(PAST_SETTLE);
+        let point = completed_point(&router, "restore-source", &resource).await;
         if let Some(table) = dropped_table {
             drop_table(&router, table).await;
         }
@@ -624,14 +624,16 @@ async fn a_restore_that_creates_nothing_ends_in_the_modelled_failure_status() {
             "case {case:?}: a restore that created nothing is not partly done, got {ended:?}"
         );
 
-        // The clock does not move a job that has already ended.
-        sleep(PAST_RESTORE_SETTLE);
-        let (_, again) = describe_restore(&router, &job_id).await;
-        assert_eq!(
-            string_at(&again, "Status"),
-            FAILED,
-            "case {case:?}: a terminal job keeps its status, got {again:?}"
-        );
+        // The clock does not move a job that has already ended: every later read answers the
+        // same terminal status.
+        for attempt in 1..=3 {
+            let (_, again) = describe_restore(&router, &job_id).await;
+            assert_eq!(
+                string_at(&again, "Status"),
+                FAILED,
+                "case {case:?}, read {attempt}: a terminal job keeps its status, got {again:?}"
+            );
+        }
     }
 }
 
@@ -673,8 +675,7 @@ async fn an_accepted_restore_stores_a_job_every_read_of_it_answers_from() {
             status, 200,
             "case {case:?}: setup CreateBackupVault should succeed, got {status} {created:?}"
         );
-        let point = start_point(&router, "restore-source", &resource, None).await;
-        sleep(PAST_SETTLE);
+        let point = completed_point(&router, "restore-source", &resource).await;
 
         let (status, started) =
             start_restore(&router, &start_body(&point, resource_type, target)).await;
@@ -804,8 +805,7 @@ async fn a_restore_job_id_that_names_no_job_is_not_found_by_every_read() {
         "setup: CreateBackupVault should succeed, got {status} {created:?}"
     );
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-    let point = start_point(&router, "restore-source", &resource, None).await;
-    sleep(PAST_SETTLE);
+    let point = completed_point(&router, "restore-source", &resource).await;
     let (status, started) = start_restore(&router, &start_body(&point, Some("DynamoDB"), "t")).await;
     assert_eq!(status, 200, "setup: the restore should start, got {started:?}");
     let live = string_at(&started, "RestoreJobId");
@@ -858,8 +858,7 @@ async fn a_repeated_idempotency_token_replays_the_first_restore() {
         "setup: CreateBackupVault should succeed, got {status} {created:?}"
     );
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-    let point = start_point(&router, "restore-source", &resource, None).await;
-    sleep(PAST_SETTLE);
+    let point = completed_point(&router, "restore-source", &resource).await;
 
     let mut body = start_body(&point, Some("DynamoDB"), "restored-demo");
     body["IdempotencyToken"] = json!("one-restore-only");

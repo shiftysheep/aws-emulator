@@ -18,9 +18,11 @@
 //!   the CLOCK owes it `AVAILABLE` / `RUNNING`;
 //! * `UpdateAppliance` changes only the members the request carries, and every later read
 //!   observes the change;
-//! * `DeleteAppliance` marks the stored appliance, which goes `DELETING` and then, once the
-//!   clock owes it, `DELETED` with a `DeletedAt`; `Force` skips that wait and is admitted
-//!   only from the two management statuses the model names;
+//! * `DeleteAppliance` marks the stored appliance: a deletion waits only while the appliance
+//!   holds a node to confirm it, so one that holds none is `DELETED` with a `DeletedAt` as of
+//!   the call while one that holds a node goes `DELETING` and then, once the clock owes it,
+//!   `DELETED`; `Force` skips that wait and is admitted only from the two management statuses
+//!   the model names;
 //! * an `ApplianceArn` this emulator holds no appliance for is REFUSED (404
 //!   `ResourceNotFoundException`), never answered with a hollow 200;
 //! * a listing pages the stored appliances in creation order, honours `MaxResults`, omits
@@ -32,12 +34,12 @@
 //! to cross a transition's span advances it.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_backupexternal_backupexternal::ops::types::{
     APPLIANCE_ENVIRONMENT_TYPE_VALUES, APPLIANCE_MANAGEMENT_STATUS_VALUES,
-    APPLIANCE_OPERATION_MODE_FOR_UPDATE_VALUES,
+    APPLIANCE_OPERATION_MODE_FOR_UPDATE_VALUES, NODE_MANAGEMENT_STATUS_VALUES,
 };
 use service_com_amazonaws_backupexternal_backupexternal::state;
 use service_com_amazonaws_backupexternal_backupexternal::{
@@ -218,6 +220,42 @@ impl Emulator {
             .unwrap_or_else(|| panic!("the store holds the appliance {appliance_arn}"));
         appliance.management_status = management_status.to_string();
         appliance.pending = None;
+    }
+
+    /// Record `count` nodes on the stored appliance, as nodes that came up on it, each in
+    /// `management_status`.
+    ///
+    /// A node registers itself out of band — no operation of this model registers one — so a
+    /// case that needs an appliance holding nodes records them in the store directly, the way
+    /// [`Emulator::force_status`] arranges a management status no operation reaches.
+    fn register_nodes(&self, appliance_arn: &str, count: usize, management_status: &str) {
+        let store = self.engine.state::<ApplianceStore>();
+        let mut held = store.lock();
+        let appliance = held
+            .appliances
+            .get_mut(appliance_arn)
+            .unwrap_or_else(|| panic!("the store holds the appliance {appliance_arn}"));
+        for index in appliance.nodes.len()..appliance.nodes.len() + count {
+            let mut node = state::ApplianceNode::registered(
+                state::node_arn(REGION, &format!("00000000-0000-0000-0000-{index:012}")),
+                format!("10.0.1.{index}"),
+                Some("1.2.3".to_string()),
+                SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + index as u64),
+            );
+            node.management_status = management_status.to_string();
+            appliance.nodes.push(node);
+        }
+    }
+
+    /// Drop every node the stored appliance holds, leaving it nodeless.
+    fn release_all_nodes(&self, appliance_arn: &str) {
+        let store = self.engine.state::<ApplianceStore>();
+        let mut held = store.lock();
+        let appliance = held
+            .appliances
+            .get_mut(appliance_arn)
+            .unwrap_or_else(|| panic!("the store holds the appliance {appliance_arn}"));
+        appliance.nodes.clear();
     }
 
     /// The ARNs of the appliances the store holds, in creation order.
@@ -581,8 +619,9 @@ async fn the_appliance_lifecycle_is_served_from_the_persisted_appliance() {
         "get after update: a member the update left out must not change, got {appliance}"
     );
 
-    // DELETE — the appliance is marked, waits for the deletion to be confirmed, and then
-    // the clock owes it DELETED with the instant it fell due.
+    // DELETE — a node came up on this appliance, so the deletion waits for that node to
+    // confirm it, and then the clock owes it DELETED with the instant it fell due.
+    emulator.register_nodes(&arn, 1, state::NODE_STATUS_AVAILABLE);
     let answer = emulator.delete(&arn, None).await;
     answer.expect_status("delete", 200);
     assert_eq!(
@@ -594,7 +633,7 @@ async fn the_appliance_lifecycle_is_served_from_the_persisted_appliance() {
     assert_eq!(
         answer.document["ApplianceManagementStatus"],
         json!(state::STATUS_DELETING),
-        "delete: a deletion waits to be confirmed, got {}",
+        "delete: a deletion with a node to confirm it waits, got {}",
         answer.document
     );
     let appliance = emulator.get_ok("get while deleting", &arn).await;
@@ -1133,17 +1172,205 @@ async fn force_deletion_is_admitted_only_from_the_statuses_the_model_names() {
                 "case {case:?}: a refused force must delete nothing, got {appliance}"
             );
 
-            // The same appliance deleted WITHOUT force is accepted and waits to be
-            // confirmed, which is the rule's other side.
+            // The same appliance deleted WITHOUT force is accepted, which is the rule's other
+            // side. It holds no node to confirm the deletion, so the deletion completes in
+            // the call.
             let answer = emulator.delete(&arn, Some(false)).await;
             answer.expect_status(&case, 200);
             assert_eq!(
                 answer.document["ApplianceManagementStatus"],
-                json!(state::STATUS_DELETING),
-                "case {case:?}: an unforced deletion waits to be confirmed, got {}",
+                json!(state::STATUS_DELETED),
+                "case {case:?}: an unforced deletion with nothing to confirm it completes in \
+                 the call, got {}",
                 answer.document
             );
         }
+    }
+}
+
+/// RULE: a plain `DeleteAppliance` enters the wait for the appliance to confirm the deletion
+/// only while the appliance holds a node that can confirm it; an appliance that holds none is
+/// deleted as of the call, carrying the instant it was deleted from then on.
+///
+/// The rows differ along what the rule generalises over: how many nodes the appliance holds,
+/// which statuses they stand in, and whether the nodes it held were released again.
+#[tokio::test]
+async fn a_deletion_waits_only_while_the_appliance_holds_a_node_to_confirm_it() {
+    /// One case's appliance: the statuses of the nodes that came up on it, and whether every
+    /// node it held was released again before the delete.
+    struct Row {
+        case: &'static str,
+        nodes: &'static [&'static str],
+        released: bool,
+    }
+
+    let rows = [
+        Row {
+            case: "no node ever came up",
+            nodes: &[],
+            released: false,
+        },
+        Row {
+            case: "one node awaiting verification",
+            nodes: &[state::NODE_STATUS_PENDING_VERIFICATION],
+            released: false,
+        },
+        Row {
+            case: "one node up and serving",
+            nodes: &[state::NODE_STATUS_AVAILABLE],
+            released: false,
+        },
+        Row {
+            case: "three nodes up and serving",
+            nodes: &[
+                state::NODE_STATUS_AVAILABLE,
+                state::NODE_STATUS_AVAILABLE,
+                state::NODE_STATUS_AVAILABLE,
+            ],
+            released: false,
+        },
+        Row {
+            case: "one node up beside one that is already gone",
+            nodes: &[state::NODE_STATUS_DELETED, state::NODE_STATUS_AVAILABLE],
+            released: false,
+        },
+        Row {
+            case: "every node it held is already gone",
+            nodes: &[state::NODE_STATUS_DELETED, state::NODE_STATUS_DELETED],
+            released: false,
+        },
+        Row {
+            case: "every node it held was released again",
+            nodes: &[state::NODE_STATUS_AVAILABLE, state::NODE_STATUS_AVAILABLE],
+            released: true,
+        },
+    ];
+
+    for row in rows {
+        let emulator = Emulator::new();
+        let arn = emulator.create_named("appliance-to-delete").await;
+        emulator.settle();
+        for status in row.nodes {
+            emulator.register_nodes(&arn, 1, status);
+        }
+        if row.released {
+            emulator.release_all_nodes(&arn);
+        }
+        // A node that is itself gone confirms nothing, and neither does a node that was
+        // released: the wait exists only while one of them is still there to confirm.
+        let waits = !row.released
+            && row
+                .nodes
+                .iter()
+                .any(|status| *status != state::NODE_STATUS_DELETED);
+        let expected = if waits {
+            state::STATUS_DELETING
+        } else {
+            state::STATUS_DELETED
+        };
+
+        let before = emulator.get_ok(row.case, &arn).await;
+        let created_at = before["CreatedAt"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("case {:?}: a CreatedAt, got {before}", row.case));
+
+        let answer = emulator.delete(&arn, None).await;
+        answer.expect_status(row.case, 200);
+        assert_eq!(
+            answer.document["ApplianceArn"],
+            json!(arn),
+            "case {:?}: got {}",
+            row.case,
+            answer.document
+        );
+        assert_eq!(
+            answer.document["ApplianceManagementStatus"],
+            json!(expected),
+            "case {:?}: expected {expected}, got {}",
+            row.case,
+            answer.document
+        );
+        // The delete's own answer and a following read are the same record.
+        let appliance = emulator.get_ok(row.case, &arn).await;
+        assert_eq!(
+            appliance["ApplianceManagementStatus"],
+            json!(expected),
+            "case {:?}: expected {expected}, got {appliance}",
+            row.case
+        );
+        // The operation is `@idempotent`: a repeat answers the status the appliance stands
+        // in and starts nothing again.
+        let repeat = emulator.delete(&arn, None).await;
+        repeat.expect_status(row.case, 200);
+        assert_eq!(
+            repeat.document["ApplianceManagementStatus"],
+            json!(expected),
+            "case {:?}: a repeated delete must answer {expected}, got {}",
+            row.case,
+            repeat.document
+        );
+
+        if waits {
+            assert!(
+                appliance["DeletedAt"].is_null(),
+                "case {:?}: an appliance whose deletion is still owed carries no DeletedAt, \
+                 got {appliance}",
+                row.case
+            );
+            emulator.settle();
+        }
+
+        let appliance = emulator.get_ok(row.case, &arn).await;
+        assert_eq!(
+            appliance["ApplianceManagementStatus"],
+            json!(state::STATUS_DELETED),
+            "case {:?}: expected {}, got {appliance}",
+            row.case,
+            state::STATUS_DELETED
+        );
+        let deleted_at = appliance["DeletedAt"].as_f64().unwrap_or_else(|| {
+            panic!(
+                "case {:?}: a deleted appliance carries the instant it was deleted, got \
+                 {appliance}",
+                row.case
+            )
+        });
+        assert!(
+            deleted_at >= created_at,
+            "case {:?}: expected a DeletedAt at or after the CreatedAt {created_at}, got \
+             {deleted_at}",
+            row.case
+        );
+    }
+}
+
+/// RULE, over the model's whole node-status vocabulary: a node confirms a deletion unless the
+/// node is itself gone, so an appliance holding one node in any status but the terminal one
+/// waits, and one whose only node is `DELETED` has nothing left to wait for.
+#[tokio::test]
+async fn whether_a_deletion_waits_is_decided_over_every_node_status_the_model_carries() {
+    // The vocabulary is read from the model (`NodeManagementStatus`), not written out here.
+    for status in NODE_MANAGEMENT_STATUS_VALUES {
+        let emulator = Emulator::new();
+        let arn = emulator.create_named("appliance-with-one-node").await;
+        emulator.settle();
+        emulator.register_nodes(&arn, 1, status);
+
+        let case = format!("an appliance holding one node in status {status}");
+        let expected = if *status == state::NODE_STATUS_DELETED {
+            state::STATUS_DELETED
+        } else {
+            state::STATUS_DELETING
+        };
+
+        let answer = emulator.delete(&arn, None).await;
+        answer.expect_status(&case, 200);
+        assert_eq!(
+            answer.document["ApplianceManagementStatus"],
+            json!(expected),
+            "case {case:?}: expected {expected}, got {}",
+            answer.document
+        );
     }
 }
 
@@ -1323,7 +1550,9 @@ async fn the_appliance_quota_bounds_what_this_emulator_holds() {
     );
 
     // A deleted appliance holds no capacity, so once its deletion completes the account has
-    // room again.
+    // room again. A node came up on this one, so its deletion waits for that node to confirm
+    // it and the capacity is still held while the wait runs.
+    emulator.register_nodes(&held[0], 1, state::NODE_STATUS_AVAILABLE);
     let answer = emulator.delete(&held[0], None).await;
     answer.expect_status("deleting one appliance", 200);
     let answer = emulator

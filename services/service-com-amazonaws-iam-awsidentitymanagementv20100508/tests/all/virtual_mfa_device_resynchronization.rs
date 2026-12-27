@@ -9,8 +9,8 @@
 //!   presented pass codes were emitted by — "synchronizes the specified MFA device with its
 //!   IAM resource object" — and only when the two codes are the pass codes that device emits
 //!   in two consecutive time steps, looked for over the resynchronisation span, which is
-//!   wider than the allowance `EnableMFADevice` authenticates within: a device is
-//!   resynchronised exactly because its clock has drifted out of that one;
+//!   wider than the allowance a single presented pass code is authenticated within: a device
+//!   is resynchronised exactly because its clock has drifted out of that one;
 //! * a pair the device emits in no step of that span authenticates nothing: the call is
 //!   refused HTTP 403 `InvalidAuthenticationCode` with AWS's fixed sentence for the class,
 //!   and the device stays associated with the user it was associated with;

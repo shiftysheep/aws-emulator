@@ -621,6 +621,18 @@ impl ContainerFilesystem {
         self
     }
 
+    /// PUBLISH `contents` at `path`, as a file the kernel holds for the session reading this
+    /// filesystem rather than one the container stored ([`Self::published`]).
+    ///
+    /// What one SESSION is told about itself is published through here: `/proc/self/status`
+    /// resolves to the process doing the reading, so the file is put in place by the session
+    /// that is that process ([`super::container_shell`]) rather than when the container's
+    /// filesystem is assembled. It is read-only to the container, as everything else the kernel
+    /// publishes is, and replaces whatever was published at that path before.
+    pub fn publish(&mut self, path: &str, contents: String) {
+        self.published.insert(path.to_string(), contents);
+    }
+
     /// This filesystem with its container's ROOT FILESYSTEM mounted read-only, which is what
     /// `ContainerDefinition$readonlyRootFilesystem` asks for ([`Self::read_only_root`]).
     #[must_use]
@@ -725,11 +737,26 @@ impl ContainerFilesystem {
         self.published.get(&resolved)
     }
 
-    /// Whether `path` is the directory the kernel publishes those files under, which a program
-    /// can list and nothing can write in.
+    /// Whether `path` is a DIRECTORY the kernel publishes those files under, which a program can
+    /// list and nothing can write in — the proc filesystem's own mount point, and the
+    /// directories under it a published file sits inside.
     fn is_published_directory(&self, path: &str) -> bool {
-        self.resolve(path).as_deref() == Some(PROC_DIRECTORY)
-            && !self.mounts.iter().any(|mount| mount.holds(PROC_DIRECTORY))
+        let Some(resolved) = self.resolve(path) else {
+            return false;
+        };
+        if self.mounts.iter().any(|mount| mount.holds(&resolved)) {
+            return false;
+        }
+        if resolved == PROC_DIRECTORY {
+            return true;
+        }
+        // Only inside the proc filesystem: every path published is on it, and a directory
+        // ABOVE it is the container's own.
+        if !resolved.starts_with(&format!("{PROC_DIRECTORY}/")) {
+            return false;
+        }
+        let under = format!("{}/", resolved.trim_end_matches('/'));
+        self.published.keys().any(|path| path.starts_with(&under))
     }
 
     /// What the container's IMAGE provides at `path`, and `None` for a path it provides nothing
@@ -1221,13 +1248,24 @@ impl ShellFiles for ContainerFilesystem {
     fn entry_names(&self, path: &str) -> Vec<String> {
         if self.is_published_directory(path) {
             // What the kernel publishes under it, as the names a listing of that directory
-            // writes.
-            return self
-                .published
-                .keys()
-                .filter_map(|published| published.strip_prefix(&format!("{PROC_DIRECTORY}/")))
-                .map(str::to_string)
-                .collect();
+            // writes: the next segment of each published path inside it, each named once —
+            // so a directory holding published files of its own is listed as the entry it is.
+            let Some(resolved) = self.resolve(path) else {
+                return Vec::new();
+            };
+            let under = format!("{}/", resolved.trim_end_matches('/'));
+            let mut names: Vec<String> = Vec::new();
+            for published in self.published.keys() {
+                let Some(rest) = published.strip_prefix(&under) else {
+                    continue;
+                };
+                let name = rest.split('/').next().unwrap_or(rest).to_string();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names.sort();
+            return names;
         }
         let mut names = self
             .in_tree(path, |files, path| files.entry_names(path))

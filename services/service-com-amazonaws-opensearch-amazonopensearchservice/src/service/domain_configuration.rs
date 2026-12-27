@@ -33,7 +33,7 @@
 
 use crate::ops::types::*;
 use crate::state::{
-    datetime, ConfigChange, Domain, AUTO_TUNE_STATE_DISABLED,
+    datetime, ConfigChange, Domain, AUTO_TUNE_STATE_DISABLED, IP_ADDRESS_TYPE_DUALSTACK,
     OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS, OPT_ADVANCED_SECURITY_OPTIONS, OPT_AIML_OPTIONS,
     OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS, OPT_AUTO_TUNE_OPTIONS, OPT_CLUSTER_CONFIG,
     OPT_CATALOG_OPTIONS,
@@ -381,6 +381,43 @@ pub fn access_policies_refusal(document: Option<&str>) -> Option<ValidationExcep
 /// condition and echoes neither the document nor the member, which is how the service words
 /// it.
 const INVALID_POLICY_JSON: &str = "This policy contains invalid Json";
+
+/// Why the `IPAddressType` a change names is not one the service can move the domain to, or
+/// `None` where the change asks for no move at all.
+///
+/// A domain provisioned in DUAL-STACK mode cannot be taken back to a single address family:
+/// `IPAddressType` is an enum of `ipv4` and `dualstack`
+/// (`smithy_query(query="shape",shape="IPAddressType")`) and the dual-stack one is the setting
+/// that provisions the version 2 endpoint beside the IPv4 one
+/// (`DomainStatus$EndpointV2`, "if `IPAddressType` [is] set to `dualstack`, a version 2 domain
+/// endpoint is provisioned"), so a change away from it would withdraw an endpoint clients are
+/// already configured with. The change is refused with the service's own sentence for it
+/// ([`IP_ADDRESS_TYPE_IS_FIXED_IN_DUALSTACK`]) and the domain keeps the value it had.
+///
+/// `stored` is read from the STORED record, before any merge, and `requested` from the request:
+/// a change that names no `IPAddressType` asks nothing of it, and one that names the value the
+/// domain already holds moves nothing, so neither is refused. A domain that is NOT dual-stack is
+/// free to become one, which is the direction the service does provision.
+pub fn ip_address_type_change_refusal(
+    stored: Option<&str>,
+    requested: Option<&str>,
+) -> Option<ValidationException> {
+    let requested = requested?;
+    if stored != Some(IP_ADDRESS_TYPE_DUALSTACK) || requested == IP_ADDRESS_TYPE_DUALSTACK {
+        return None;
+    }
+    Some(ValidationException {
+        message: Some(IP_ADDRESS_TYPE_IS_FIXED_IN_DUALSTACK.to_string()),
+    })
+}
+
+/// What the service answers a change that asks a dual-stack domain's `IPAddressType` to be
+/// moved.
+///
+/// Fully FIXED text, with no variable part and no closing full stop: it states the condition and
+/// echoes neither the domain nor the value, which is how the service words it.
+const IP_ADDRESS_TYPE_IS_FIXED_IN_DUALSTACK: &str =
+    "Domains in dualstack mode are not allowed to change IP Address Type";
 
 /// The access policy document as the service HOLDS it: the tokens the caller wrote, in
 /// the order they were written, with the whitespace BETWEEN them — which denotes

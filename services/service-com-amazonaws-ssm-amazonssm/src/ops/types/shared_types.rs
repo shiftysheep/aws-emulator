@@ -11,6 +11,23 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
+/// The map type an automation execution's parameters are carried in, on the way in and on the
+/// way out.
+///
+/// "The key-value map of execution parameters, which were supplied when calling
+/// StartAutomationExecution" (`AutomationExecution$Parameters`) is reported with its entries in
+/// the order they were SUPPLIED — the start's own `Parameters` for an execution that walks the
+/// runbook, and the `TargetMaps` entry it was derived from for a child of a rate-controlled
+/// start — so the map a handler receives and the map it answers with both have to keep that
+/// order: the codec hands one entry per entry read off the wire, in the order the body writes
+/// them, and writes a map back out in the order it iterates, so a map whose iteration follows
+/// insertion carries the request's order through to the response while a map ordered by hash
+/// serves a different one per map.
+pub mod insertion_ordered {
+    /// A hash map whose iteration follows the order entries were inserted in.
+    pub type HashMap<K, V> = ::indexmap::IndexMap<K, V>;
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ssm#Tag")]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {

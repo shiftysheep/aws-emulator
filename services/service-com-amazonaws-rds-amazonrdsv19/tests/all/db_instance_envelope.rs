@@ -630,6 +630,9 @@ async fn a_supplied_member_is_reported_from_the_store_rather_than_defaulted() {
         ("VpcSecurityGroupIds.VpcSecurityGroupId.1", "sg-00000001"),
         ("VpcSecurityGroupIds.VpcSecurityGroupId.2", "sg-00000002"),
         ("Domain", "d-9067d45678"),
+        // A domain join names the role Amazon RDS makes its Directory Service calls under as
+        // well: a `Domain` with no `DomainIAMRoleName` beside it is an incomplete join.
+        ("DomainIAMRoleName", "rds-directoryservice-access"),
         ("Tags.Tag.1.Key", "team"),
         ("Tags.Tag.1.Value", "platform"),
     ];

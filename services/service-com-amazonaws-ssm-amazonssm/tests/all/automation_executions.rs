@@ -11,7 +11,10 @@
 //! An automation is `Pending` until the service picks it up, and a step that waits waits
 //! out its own span, so the cases that look PAST either instant move the clock through the
 //! service's own state ([`pick_up`], [`finish_waits`]) rather than sleeping for it: what
-//! they assert is the walk, not how long a span is.
+//! they assert is the walk, not how long a span is. A case that asserts what an execution
+//! reports BEFORE the pickup pins that instant through the same state ([`started_pending`])
+//! instead of racing the service's own clock to it, so none of them turns on how fast the
+//! host runs.
 //!
 //! The suites are tables. Each row is one input along the axis the rule under test
 //! generalises over — the branch value, the step action, the wait, the execution mode, the
@@ -188,6 +191,26 @@ async fn started(router: &MultiServiceRouter, case: &str, body: &Value) -> Strin
         36,
         "case {case:?}: expected the modelled 36-character execution id, got {id:?}"
     );
+    id
+}
+
+/// Start an automation whose pickup is then held off, answering the id it minted.
+///
+/// The service owes a started automation ONE transition a span after the start
+/// (`automation::PICKUP_DELAY`) and performs it on its own clock whether or not anybody reads,
+/// so a case that asserts what the execution reports BEFORE that transition moves the stored
+/// instant out of reach first — in the statement after the start, with nothing awaited in
+/// between and nothing having read the execution yet
+/// ([`crate::automation_step_actions::hold_pickup`]). [`pick_up`] is what lets the clock reach
+/// it again.
+async fn started_pending(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    body: &Value,
+) -> String {
+    let id = started(router, case, body).await;
+    crate::automation_step_actions::hold_pickup(engine, REGION, &id);
     id
 }
 
@@ -403,7 +426,7 @@ async fn an_automation_is_pending_until_it_is_picked_up_and_then_walks_one_path(
         steps: expected,
     } in rows
     {
-        let id = started(&router, case, &body).await;
+        let id = started_pending(&router, &engine, case, &body).await;
 
         // Answered, and nothing has run: the execution is `Pending`, every step with it.
         let pending = read(&router, case, &id).await;
@@ -422,6 +445,16 @@ async fn an_automation_is_pending_until_it_is_picked_up_and_then_walks_one_path(
             pending["StepExecutions"][0]["ExecutionStartTime"].is_null()
                 && pending["ExecutionEndTime"].is_null(),
             "case {case:?}: expected no execution window for work nothing has run, got {pending}"
+        );
+        // Nothing has come due, so reading again reports the same `Pending` execution: what
+        // the window before the pickup turns on is the instant the store holds, not how much
+        // of it the host spent between the two reads.
+        let still_pending = read(&router, case, &id).await;
+        assert_eq!(
+            text(&still_pending, "AutomationExecutionStatus"),
+            "Pending",
+            "case {case:?}: expected a read to leave an execution whose pickup is not due yet \
+             Pending, got {still_pending}"
         );
 
         pick_up(&engine, REGION);
@@ -493,7 +526,7 @@ async fn an_execution_reports_what_the_start_supplied_and_what_it_resolved() {
     ];
 
     for (case, body, mode, concurrency, errors) in rows {
-        let id = started(&router, case, &body).await;
+        let id = started_pending(&router, &engine, case, &body).await;
         let execution = read(&router, case, &id).await;
         assert_eq!(
             (
@@ -529,13 +562,13 @@ async fn an_execution_reports_what_the_start_supplied_and_what_it_resolved() {
             "case {case:?}: expected empty outputs and no failure for a Pending execution, \
              got {execution}"
         );
-        let _ = &engine;
     }
 
     // The parameters a read reports are the ones the START supplied, and a start that
     // supplied none reports none.
-    let id = started(
+    let id = started_pending(
         &router,
+        &engine,
         "supplied parameters",
         &json!({"DocumentName": "Branching", "Parameters": {"Path": ["right"]}}),
     )
@@ -750,8 +783,10 @@ async fn a_failed_steps_on_failure_and_criticality_decide_the_walk() {
     }
 }
 
-/// An `aws:sleep` step holds the execution `InProgress` until its own span has passed, and
-/// a span it cannot read fails the step rather than being waited out for a guess.
+/// An `aws:sleep` step waits out its own span: a span no longer than the walk's own clock
+/// carries ([`automation::OWN_CLOCK_HORIZON`]) is over as soon as the execution is read, a
+/// longer one holds the execution `InProgress` until that instant has passed, and a span the
+/// step cannot read fails the step rather than being waited out for a guess.
 #[tokio::test]
 async fn a_sleep_step_waits_out_its_own_span() {
     let (router, engine) = service();
@@ -759,8 +794,9 @@ async fn a_sleep_step_waits_out_its_own_span() {
     let at = ::aws_smithy_types::DateTime::from(SystemTime::now() + Duration::from_secs(1_800))
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .expect("an instant renders");
-    // One row per form of the wait: a span of no length, two spans of different lengths,
-    // an instant, and the values that name no wait at all.
+    // One row per form of the wait: a span of no length, two spans of different lengths — one
+    // the execution's own clock carries and one a client watches — an instant, and the values
+    // that name no wait at all.
     let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "a span of no length",
@@ -769,13 +805,13 @@ async fn a_sleep_step_waits_out_its_own_span() {
             "Success",
         ),
         (
-            "a span of seconds",
+            "a span of seconds the own clock carries",
             json!({"Duration": "PT30S"}),
-            "InProgress",
+            "Success",
             "Success",
         ),
         (
-            "a span of minutes and seconds",
+            "a span of minutes and seconds a client watches",
             json!({"Duration": "PT2M30S"}),
             "InProgress",
             "Success",

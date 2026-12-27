@@ -1,30 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ROLE a request hands this service, and the step that resolves it.
+//! The ROLE a request hands this service, and which step judges a value that names none.
 //!
 //! The rule every case here holds the service to: **`RoleArn` is "the ARN of the IAM role for
 //! Cloud Control API to use when performing this resource operation", so the value is a role
 //! this service has to perform authorization on rather than a datum the request describes a
-//! resource with: it is carried past the door's modelled-constraint report to that step, which
-//! refuses a value naming no role of the form the member publishes with HTTP 400
-//! `ValidationException` and the sentence "Failed to perform authorization on role
-//! [&lt;the submitted value&gt;]" — never an aggregate constraint report about the member's
-//! `@pattern` or its `@length`. A value that does name such a role is handed to the operation,
-//! whose own answer is about what the request names.**
+//! resource with — and WHICH step judges a value the published form does not admit is decided by
+//! whether the value can be read as an Amazon Resource Name at all. A value that reads as one
+//! names an identity, so whether that identity is a ROLE is a question about the value's form
+//! and is answered at the front door like every other member's, with HTTP 400
+//! `ValidationException` and that member's own constraint clause — "1 validation error detected:
+//! Value '&lt;the submitted value&gt;' at 'roleArn' failed to satisfy constraint: Member must
+//! satisfy regular expression pattern: &lt;the expression the member declares&gt;". A value that
+//! reads as no ARN names no identity to state such a clause about, so it is carried past that
+//! report to the role-authorization step, which refuses it with HTTP 400 `ValidationException`
+//! and the sentence "Failed to perform authorization on role [&lt;the submitted value&gt;]". A
+//! value that does name such a role is handed to the operation, whose own answer is about what
+//! the request names; nothing is created either way.**
 //!
-//! Why it matters: a constraint report tells a caller to reformat the ARN, where the service is
-//! telling it the role it handed over could not be assumed — a different remediation (the trust
-//! policy, or the role itself) — and the report would also mask every genuine authorization
-//! failure behind a regex clause.
+//! Why it matters: a caller cannot tell a malformed ARN (correct the field) from a role it may
+//! not pass (correct IAM) unless the two refusals say which they are — the constraint clause
+//! names the member, the requirement and the expression, and the authorization sentence names
+//! the role the service could not perform authorization on.
 //!
 //! The rows differ along what the rule generalises over: every operation of this model that
-//! declares the member, and what the value is — outside the published pattern, shorter than the
-//! declared minimum, no ARN at all, empty, and carrying a character the expression's `.` does
-//! not match. The controls are the other side of the rule: a role ARN the form admits reaches
-//! the operation, a value past the `@length` MAXIMUM is refused by the door with that one clause
-//! (the ceiling on how much input the service reads for a member is applied whatever the member
-//! means), and a request that ALSO breaks a constraint on another member is refused with that
-//! member's clause and no clause about the role.
+//! declares the member, and what the value is — how many of the ARN format's fields it carries
+//! and which of them are empty, the identity its resource section names, the account segment,
+//! shorter than the declared minimum, no ARN at all, empty, and carrying a character the
+//! expression's `.` does not match. The controls are the other side of the rule: a role ARN the
+//! form admits reaches the operation, a value past the `@length` MAXIMUM is refused by the door
+//! with that one clause (the ceiling on how much input the service reads for a member is applied
+//! whatever the member means), and a request that ALSO breaks a constraint on another member is
+//! refused with that member's clause and no clause about a role the authorization step resolves.
 //!
 //! `role_arn_permissions` holds the neighbouring rule: what the documents in force on a role
 //! this account DOES hold let the work it carries do, which is decided where the work falls
@@ -49,9 +56,23 @@ const ROLE: &str = "arn:aws:iam::123456789012:role/cloud-control";
 /// applies.
 const ROLE_ARN_MAX_LENGTH: usize = 2048;
 
+/// The expression the member declares, as a clause quotes it: the model's own text without the
+/// pair of anchors it writes around a whole-value match
+/// (`smithy_query(query="shape",shape="RoleArn")`, `@pattern`).
+const ROLE_ARN_PATTERN: &str = "arn:.+:iam::[0-9]{12}:role/.+";
+
 /// How the role-authorization step states a role it could not perform authorization on.
 fn failed_authorization(role_arn: &str) -> String {
     format!("Failed to perform authorization on role [{role_arn}]")
+}
+
+/// How the DOOR states a value that reads as an ARN and still does not satisfy the member's
+/// declared expression: that member's own constraint clause.
+fn pattern_clause(role_arn: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{role_arn}' at 'roleArn' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {ROLE_ARN_PATTERN}"
+    )
 }
 
 /// One operation that declares the member, and how a request of it carrying `role_arn` is built
@@ -106,36 +127,65 @@ const CARRIERS: &[Carrier] = &[
     },
 ];
 
-/// The values that name no role, one per way of naming none.
+/// The values that read as NO ARN at all, one per way of reading as none.
 ///
-/// The form is the member's own (`@pattern` `^arn:.+:iam::[0-9]{12}:role/.+$` and the `@length`
-/// minimum of 20 it implies, `smithy_query(query="shape",shape="RoleArn")`): a value shorter
-/// than that minimum, one outside the expression at each segment it constrains, a value that is
-/// no ARN, an empty value, and one carrying each line terminator the expression's `.` does not
-/// match.
-fn values_naming_no_role() -> Vec<(String, String)> {
-    let mut rows = vec![
+/// An ARN is the six colon-separated fields `arn:<partition>:<service>:<region>:<account>:
+/// <resource>`, the first of them literally `arn` and the partition, the service and the
+/// resource non-empty: a value with fewer fields, with one of those three empty or with another
+/// first field reads as none, and neither does a value that is no ARN at all or no value.
+fn values_reading_as_no_arn() -> Vec<(String, String)> {
+    vec![
         (
-            "shorter than the declared minimum and outside the expression".to_string(),
+            "five fields, shorter than the declared minimum".to_string(),
             "arn:aws:iam::role/x".to_string(),
         ),
         (
-            "an account that is not twelve digits".to_string(),
-            "arn:aws:iam::12345:role/cloud-control".to_string(),
+            "the fields of an ARN with no partition".to_string(),
+            "arn::iam::123456789012:role/cloud-control".to_string(),
         ),
         (
-            "an ARN of another kind of identity".to_string(),
-            "arn:aws:iam::123456789012:user/cloud-control".to_string(),
+            "the fields of an ARN with no service".to_string(),
+            "arn:aws::us-east-1:123456789012:role/cloud-control".to_string(),
         ),
         (
-            "an ARN naming no role after the segment".to_string(),
-            "arn:aws:iam::123456789012:role/".to_string(),
+            "the fields of an ARN whose resource section is empty".to_string(),
+            "arn:aws:iam::123456789012:".to_string(),
+        ),
+        (
+            "a first field that is not the literal the format opens with".to_string(),
+            "brn:aws:iam::123456789012:role/cloud-control".to_string(),
         ),
         (
             "a value that is no ARN at all".to_string(),
             "cloud-control".to_string(),
         ),
         ("an empty value".to_string(), String::new()),
+    ]
+}
+
+/// The values that DO read as an ARN and still name no role of the published form: the identity
+/// its resource section names, the account segment the expression requires twelve digits of, a
+/// resource section naming nothing after the role segment, another vendor's resource, and an
+/// otherwise admitted role ARN carrying each line terminator the expression's `.` does not
+/// match.
+fn values_reading_as_an_arn_that_name_no_role() -> Vec<(String, String)> {
+    let mut rows = vec![
+        (
+            "an ARN of another kind of identity".to_string(),
+            "arn:aws:iam::123456789012:user/cloud-control".to_string(),
+        ),
+        (
+            "an account that is not twelve digits".to_string(),
+            "arn:aws:iam::12345:role/cloud-control".to_string(),
+        ),
+        (
+            "an ARN naming no role after the segment".to_string(),
+            "arn:aws:iam::123456789012:role/".to_string(),
+        ),
+        (
+            "an ARN of another vendor's resource".to_string(),
+            "arn:aws:s3:::cloud-control/role".to_string(),
+        ),
     ];
     for (name, terminator) in [
         ("a line feed", '\n'),
@@ -152,10 +202,10 @@ fn values_naming_no_role() -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_role_the_published_form_does_not_admit_is_refused_by_the_authorization_step() {
+async fn a_role_reading_as_no_arn_is_refused_by_the_authorization_step() {
     let emulator = Emulator::new();
     for carrier in CARRIERS {
-        for (name, role_arn) in values_naming_no_role() {
+        for (name, role_arn) in values_reading_as_no_arn() {
             let case = format!("{} with {name}", carrier.operation);
             let (status, body) = emulator
                 .cc(carrier.operation, (carrier.request)(&role_arn))
@@ -189,6 +239,54 @@ async fn a_role_the_published_form_does_not_admit_is_refused_by_the_authorizatio
     }
 
     // And nothing was minted for any of them.
+    let listed = emulator.cc_ok("ListResourceRequests", json!({})).await;
+    let summaries = listed["ResourceRequestStatusSummaries"]
+        .as_array()
+        .map_or(0, Vec::len);
+    assert_eq!(
+        summaries, 0,
+        "a refused request must mint no resource operation, got {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_role_reading_as_an_arn_that_names_no_role_is_refused_at_the_door() {
+    let emulator = Emulator::new();
+    for carrier in CARRIERS {
+        for (name, role_arn) in values_reading_as_an_arn_that_name_no_role() {
+            let case = format!("{} with {name}", carrier.operation);
+            let (status, body) = emulator
+                .cc(carrier.operation, (carrier.request)(&role_arn))
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
+            );
+            assert!(
+                code(&body).contains(VALIDATION_EXCEPTION),
+                "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                code(&body)
+            );
+            let expected = pattern_clause(&role_arn);
+            assert_eq!(
+                message(&body),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                message(&body)
+            );
+            assert!(
+                !message(&body).contains("Failed to perform authorization"),
+                "case {case:?}: expected no authorization sentence, got {:?}",
+                message(&body)
+            );
+            assert!(
+                body["ProgressEvent"].is_null(),
+                "case {case:?}: a refused request mints no resource operation, got {body:?}"
+            );
+        }
+    }
+
+    // And nothing was minted for any of them either.
     let listed = emulator.cc_ok("ListResourceRequests", json!({})).await;
     let summaries = listed["ResourceRequestStatusSummaries"]
         .as_array()

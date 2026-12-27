@@ -488,7 +488,6 @@ pub fn subscription_request_view(
             &request.asset_scopes,
             &request.asset_permissions,
             reference,
-            SubscribedListingForms::PublishedRevision,
         )?);
     }
     Some(SubscriptionRequestView {
@@ -570,16 +569,11 @@ pub fn subscribed_principal(
 /// off a request, so the SUBSCRIPTION a decision materialises reports its subscribed
 /// listing through this same renderer ([`super::subscription_view`]) and the two cannot
 /// describe one catalog record differently.
-///
-/// `forms` is which forms document the reader reports for a published ASSET
-/// ([`SubscribedListingForms`]): the surface asking decides it, and nothing else about the
-/// record differs between the two.
 pub(super) fn subscribed_listing(
     domain: &Domain,
     asset_scopes: &[AcceptedAssetScope],
     asset_permissions: &[AssetPermission],
     reference: &SubscribedListingRef,
-    forms: SubscribedListingForms,
 ) -> Option<SubscribedListing> {
     let listing = domain.listings.get(&reference.listing_id)?;
     let revision = listing.revisions.get(&reference.revision)?;
@@ -592,14 +586,7 @@ pub(super) fn subscribed_listing(
         // optional, so a listing recorded from an entity that had none reports the
         // empty description rather than omitting a member the model requires.
         description: revision.description.clone().unwrap_or_default(),
-        item: subscribed_listing_item(
-            domain,
-            asset_scopes,
-            asset_permissions,
-            listing,
-            revision,
-            forms,
-        ),
+        item: subscribed_listing_item(domain, asset_scopes, asset_permissions, listing, revision),
         owner_project_id: revision.owning_project_id.clone(),
         owner_project_name: domain
             .projects
@@ -630,16 +617,14 @@ pub(super) fn subscribed_listing(
 /// [`super::listing_item`] reports, so the two readers cannot disagree about a published
 /// entity's terms.
 ///
-/// The `forms` are what [`subscribed_listing_forms`] renders for the surface `forms` names:
-/// the published revision's own form output where the ASK for access reports it, and the
-/// service's own descriptive form for the published entity where a granted SUBSCRIPTION does.
+/// The `forms` are what [`subscribed_listing_forms`] renders: the published listing
+/// revision's own form output, whichever surface is asking.
 fn subscribed_listing_item(
     domain: &Domain,
     asset_scopes: &[AcceptedAssetScope],
     asset_permissions: &[AssetPermission],
     listing: &super::Listing,
     revision: &super::ListingRevision,
-    forms: SubscribedListingForms,
 ) -> SubscribedListingItem {
     if listing.entity_type == super::ENTITY_TYPE_DATA_PRODUCT {
         return SubscribedListingItem::productListing(SubscribedProductListing {
@@ -657,7 +642,7 @@ fn subscribed_listing_item(
         entity_id: Some(listing.entity_id.clone()),
         entity_revision: Some(revision.entity_revision.clone()),
         entity_type: Some(revision.entity_type_name.clone()),
-        forms: subscribed_listing_forms(revision, forms),
+        forms: subscribed_listing_forms(revision),
         glossary_terms: Some(super::detailed_glossary_terms(&revision.glossary_terms)),
         asset_scope: asset_scopes
             .iter()
@@ -670,8 +655,8 @@ fn subscribed_listing_item(
     })
 }
 
-/// The `formName` the service's own descriptive form for a published entity is reported
-/// under on the SUBSCRIPTION surface.
+/// The `formName` DataZone's own descriptive form for a published entity is reported under
+/// inside a SUBSCRIBED asset listing's forms document.
 ///
 /// The service generates this form itself — no `CreateFormType` declares it and no
 /// `formsInput` names it — so its name is part of the service's own vocabulary, the way the
@@ -683,48 +668,20 @@ pub const SUBSCRIBED_LISTING_FORM_NAME: &str = "DZ_Internal_Basic_Form";
 const SUBSCRIBED_LISTING_FORM_NAME_ATTRIBUTE: &str = "name";
 const SUBSCRIBED_LISTING_FORM_DESCRIPTION_ATTRIBUTE: &str = "description";
 
-/// Which forms a reader of a subscribed asset listing reports for the published entity
-/// ([`subscribed_listing_forms`]).
-///
-/// The ASK for access and the ACCESS it was granted report the same catalog record, but not
-/// the same forms document: an ask names the published CATALOG record, so it carries that
-/// record's own form output — the very document the catalog read of the same listing revision
-/// reports; a granted subscription is the consumer's view of the access it holds, which
-/// carries the service's descriptive form for the published entity alone. RECORDED behaviour
-/// (`Forms` is a plain string, smithy_query shape="Forms", and the model says nothing about
-/// which forms appear on either surface), and the ONE place the two surfaces differ, so a
-/// reader cannot pick a projection the surface it serves does not report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubscribedListingForms {
-    /// What a SUBSCRIPTION REQUEST reports: the published listing revision's own form output,
-    /// exactly as the catalog read of that revision reports it.
-    PublishedRevision,
-    /// What a granted SUBSCRIPTION reports: the service's own descriptive form alone.
-    ServiceFormOnly,
-}
-
 /// The modelled `Forms` string a SUBSCRIBED asset listing reports, read off the published
 /// listing REVISION the subscribed listing references.
 ///
 /// `forms` is documented as "The forms attached to the published asset for which the
 /// subscription grant is created" (smithy_query shape="SubscribedAssetListing") and `Forms`
 /// is a plain string (smithy_query shape="Forms"), so the document inside it is recorded
-/// behaviour, and which document it is follows the surface asking
-/// ([`SubscribedListingForms`]):
-///
-/// * an ASK for access names the published CATALOG record, so it reports that record's own
-///   form output — one JSON object keyed by the `formName` each form the revision captured is
-///   addressed by, carrying that form's content by the rule [`super::listing_forms`] states.
-///   It is the SAME document the catalog's own read of that listing revision reports
-///   ([`super::listing_item`]), so the ask and the catalog cannot describe one published
-///   revision differently, and a revision that captured no form at all carries no document to
-///   report, exactly as the catalog read reports none;
-/// * the ACCESS that ask was granted reports the service's own descriptive form for the
-///   published entity ([`SUBSCRIBED_LISTING_FORM_NAME`]) and nothing else: its content states
-///   how the entity is named and, where it has one, how it is described. The producer's
-///   metadata forms are the catalog's record of the published entity, not part of the access
-///   a consumer holds, so they are served by the catalog read and by the ask, and never by a
-///   subscription.
+/// behaviour: it is the form DataZone itself writes about the published entity
+/// ([`SUBSCRIBED_LISTING_FORM_NAME`]) and nothing else — its content states how that entity is
+/// named and, where it has one, how it is described. The SERVICE generates that form, so a
+/// published entity carrying no metadata form of its own is described by it just the same,
+/// which is why a subscription surface reports a document where the CATALOG read of the same
+/// revision reports none; and the producer's own metadata forms are the catalog's record of
+/// the published entity rather than part of what a subscription describes, so they are served
+/// by the catalog read ([`super::listing_item`]) and never here.
 ///
 /// Read off the listing REVISION the subscribed listing references and nothing else, so what
 /// a reader reports is the catalog's record of the published entity as it was when that
@@ -732,33 +689,29 @@ pub enum SubscribedListingForms {
 ///
 /// The one renderer every reader of a subscribed listing goes through (the
 /// subscription-request operations through [`subscription_request_view`] and the
-/// subscription operations through [`super::subscription_view`]), so no two readers of one
-/// surface can report one published revision's forms differently.
+/// subscription operations through [`super::subscription_view`]), so the ask for access and
+/// the access it was granted cannot report one published revision differently.
 #[must_use]
-pub fn subscribed_listing_forms(
-    revision: &super::ListingRevision,
-    reported: SubscribedListingForms,
-) -> Option<String> {
-    match reported {
-        SubscribedListingForms::PublishedRevision => super::listing_forms(&revision.forms),
-        SubscribedListingForms::ServiceFormOnly => Some(service_form_document(revision)),
-    }
+pub fn subscribed_listing_forms(revision: &super::ListingRevision) -> Option<String> {
+    let mut forms = serde_json::Map::new();
+    forms.insert(
+        SUBSCRIBED_LISTING_FORM_NAME.to_string(),
+        service_form_content(revision),
+    );
+    // An object of forms always renders, so the fallback is unreachable; it keeps a
+    // serialisation fault out of a response rather than panicking on one.
+    Some(serde_json::to_string(&serde_json::Value::Object(forms)).unwrap_or_default())
 }
 
-/// The service's own descriptive form for the entity `revision` records, as the one-entry
-/// `Forms` document a granted subscription reports it in.
-///
-/// The SERVICE generates this form, so a published entity carrying no metadata form of its own
-/// is still described by it and a consumer reading a subscription parses a document either
-/// way.
-fn service_form_document(revision: &super::ListingRevision) -> String {
+/// The content of the form DataZone writes about the entity `revision` records: what that
+/// entity HAS, so an entity with no description of its own is described by a form carrying no
+/// description attribute rather than an empty one.
+fn service_form_content(revision: &super::ListingRevision) -> serde_json::Value {
     let mut content = serde_json::Map::new();
     content.insert(
         SUBSCRIBED_LISTING_FORM_NAME_ATTRIBUTE.to_string(),
         serde_json::Value::String(revision.name.clone()),
     );
-    // The form states what the published entity HAS: an entity with no description of its
-    // own is described by a form carrying no description attribute rather than an empty one.
     if let Some(description) = revision
         .description
         .as_deref()
@@ -769,14 +722,7 @@ fn service_form_document(revision: &super::ListingRevision) -> String {
             serde_json::Value::String(description.to_string()),
         );
     }
-    let mut forms = serde_json::Map::new();
-    forms.insert(
-        SUBSCRIBED_LISTING_FORM_NAME.to_string(),
-        serde_json::Value::Object(content),
-    );
-    // An object of forms always renders, so the fallback is unreachable; it keeps a
-    // serialisation fault out of a response rather than panicking on one.
-    serde_json::to_string(&serde_json::Value::Object(forms)).unwrap_or_default()
+    serde_json::Value::Object(content)
 }
 
 /// An `assetScopes` entry as the modelled `AssetScope` it is reported back as.

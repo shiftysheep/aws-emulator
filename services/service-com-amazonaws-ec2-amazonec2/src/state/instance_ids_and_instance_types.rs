@@ -709,6 +709,37 @@ pub fn require_known_instance<E>(
     require_instance_record(store, region, instance_id).map(|_| ())
 }
 
+/// Refuse the instance an EXPORT names when this account holds none of the Region under its
+/// id: HTTP 400 `InvalidParameter`, in the sentence EC2 words for an instance id that resolves
+/// to nothing on that surface — it states that the id provided does not exist and what the
+/// caller is to do about it, the only part built from the request being the id echoed back.
+///
+/// The VM export surface reports such an id as a parameter it cannot accept rather than as a
+/// resource that is missing, which is why it is worded here rather than through
+/// [`require_known_instance`]. It is the resolution `crate::ops::create_instance_export_task`
+/// makes and the one [`crate::service::resolution_order`] states ahead of the framework's
+/// constraint walk, so the two cannot drift apart: EC2 resolves the required instance first,
+/// and a request that both names an absent instance and carries a value outside a modelled
+/// catalog is answered for the instance.
+pub fn require_exportable_instance<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_id: &str,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    if super::instance_record_in_region(store, region, instance_id).is_some() {
+        return Ok(());
+    }
+    Err(crate::scaffolded::Scaffolded::service_error(
+        "InvalidParameter",
+        400,
+        format!(
+            "The instance ID provided ({instance_id}) does not exist. Please make sure the ID \
+             is correct.",
+            instance_id = super::echoed_resource_id(instance_id),
+        ),
+    ))
+}
+
 /// The stored instance `instance_id` names for an operation that DECODES a long-form id
 /// before it looks anything up: a long-form id this service never issued is
 /// `InvalidInstanceID.Malformed`, where a short-form one it holds no instance for is

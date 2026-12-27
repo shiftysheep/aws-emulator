@@ -1005,7 +1005,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             &identity_id,
             &authenticated_by,
             &principal_tags,
-            crate::state::OIDC_TOKEN_ISSUER,
             now,
             expiration,
         ) else {

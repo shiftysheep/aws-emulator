@@ -1645,12 +1645,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
         // the pool did not recognise is what the caller needs to confirm it:
         // `ChallengeResponses` is where a caller "include[s] a `DEVICE_KEY` for device
         // authentication" (this service's model).
-        authentication_result.new_device_metadata = guard.track_sign_in_device(
+        guard.track_sign_in_device(
             &user_pool_id,
             &username,
             responses.get(DEVICE_KEY).map(String::as_str),
             &crate::state::DeviceOrigin::of(ctx.parts()),
             now,
+            &mut authentication_result,
         );
         Ok(RespondToAuthChallengeOutput {
             // Authentication is complete, so there is no next challenge and no session

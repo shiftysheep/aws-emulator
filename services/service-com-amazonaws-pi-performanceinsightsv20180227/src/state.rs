@@ -923,15 +923,14 @@ pub struct AlignedWindow {
     /// `AlignedStartTime` as epoch seconds, on a period boundary at or before
     /// the requested `StartTime`.
     pub start: i64,
-    /// `AlignedEndTime` as epoch seconds: the latest period boundary the service
-    /// reports metrics THROUGH — the end of the period the clock is inside, which
-    /// is "greater than or equal to the value of the user-specified Endtime" for a
-    /// window that reaches the present — never a boundary derived from the
-    /// requested `EndTime` alone (see [`aligned_window`]).
+    /// `AlignedEndTime` as epoch seconds: the requested `EndTime` aligned UP to
+    /// a period boundary, which is what that member's own documentation
+    /// guarantees of it ("AlignedEndTime will be greater than or equal to the
+    /// value of the user-specified Endtime").
     pub end: i64,
-    /// The boundary the series over this window stops at: the requested window's
-    /// own end, aligned up to a period boundary, but never past [`Self::end`],
-    /// because no period the clock has not entered has been measured.
+    /// The boundary the series over this window stops at: [`Self::end`], but
+    /// never past the end of the period the service's clock is inside, because no
+    /// period the clock has not entered has been measured.
     pub series_end: i64,
 }
 
@@ -970,21 +969,18 @@ pub const PERIOD_ALIGNMENT_START_TIME: &str = "START_TIME";
 /// [`crate::service::TIME_RANGE_ORDERING_MESSAGE`]), so a window that is merely
 /// inverted is never reported as an arithmetic problem.
 ///
-/// THE TWO BOUNDS HAVE DIFFERENT DRIVERS. `AlignedStartTime` is the requested
-/// `StartTime` floored to the effective period, as its documentation says
-/// ("AlignedStartTime will be less than or equal to the value of the
-/// user-specified StartTime"). `AlignedEndTime` is NOT a function of the
-/// requested `EndTime`: Performance Insights reports through the latest period
-/// boundary it holds a measurement for, which is the END of the period the
-/// service's own clock is inside — independently of how far in the past, or in
-/// the future, the caller asked it to stop. So the end bound can land either side
-/// of the requested `EndTime`, and it is never past the period the clock has
-/// entered: a boundary further out would claim periods nothing has measured yet.
-/// The period the clock IS inside is reported, because the activity this
-/// service's engines recorded a second ago is activity it holds — which is also
-/// what `AlignedEndTime`'s own documentation states of a window reaching the
-/// present ("AlignedEndTime will be greater than or equal to the value of the
-/// user-specified Endtime").
+/// BOTH BOUNDS ARE THE REQUESTED WINDOW, ALIGNED OUTWARD. `AlignedStartTime` is
+/// the requested `StartTime` floored to the effective period, as its
+/// documentation says ("AlignedStartTime will be less than or equal to the value
+/// of the user-specified StartTime"), and `AlignedEndTime` is the requested
+/// `EndTime` raised to the next period boundary, as its documentation says
+/// ("AlignedEndTime will be greater than or equal to the value of the
+/// user-specified Endtime") — a guarantee only a bound DERIVED from the requested
+/// end can hold, for an end the caller placed in the future as much as for one
+/// inside the history the service collected. What the service's own clock bounds
+/// is the SERIES over that window ([`AlignedWindow::series_end`]): a period the
+/// clock has not entered has measured nothing, so no data point is reported for
+/// it, however far out the caller asked the window to stop.
 ///
 /// `now` is passed in rather than read here, so the arithmetic is one pure
 /// function of the request and the clock; a handler passes [`now`].
@@ -1027,29 +1023,27 @@ pub fn aligned_window(
     };
 
     let start = align_floor(start_time.secs(), period);
-    // The latest boundary the service reports metrics THROUGH: the END of the
-    // period the clock is inside — the period `[floor(now), floor(now) + period)`
-    // that holds the current instant — which is "greater than or equal to the
-    // value of the user-specified Endtime" for a window reaching the present. A
-    // period the clock has entered is one the service holds a measurement for,
-    // because the activity its engines recorded a second ago is activity it holds;
+    // The REQUESTED end, aligned UP to a granular boundary: a sub-second
+    // remainder is part of the period it falls in, so an end inside a period
+    // rounds up to that period's own boundary. Clamped to the window's own start,
+    // so the reported window is never inverted.
+    let requested_end = end_time.secs() + i64::from(end_time.subsec_nanos() > 0);
+    let end = align_ceil(requested_end, period).max(start);
+    // The series covers the periods the service has MEASURED: up to the reported
+    // end, but never past the end of the period the clock is inside — the period
+    // `[floor(now), floor(now) + period)` that holds the current instant. A period
+    // the clock has entered is one the service holds a measurement for, because
+    // the activity its engines recorded a second ago is activity it holds;
     // reporting through its end is what lets a client that drove load read it
-    // back, rather than waiting for the next boundary before the load exists.
-    // Clamped to the window's own start, so the reported window is never
-    // inverted: a request whose `StartTime` is in the future is answered with an
-    // EMPTY window rather than with an end bound before its start.
-    let end = (align_floor(
+    // back, rather than waiting for the next boundary before the load exists. A
+    // period the clock has NOT entered has measured nothing, so no point is
+    // reported for it.
+    let measured_through = align_floor(
         now.secs()
             .clamp(-MAX_TIMESTAMP_MAGNITUDE, MAX_TIMESTAMP_MAGNITUDE),
         period,
-    ) + period)
-        .max(start);
-    // The series covers the requested window — its end aligned up to a boundary,
-    // as `AlignedEndTime`'s documentation describes the alignment — and stops at
-    // the latest boundary the service reports through, so no point is ever reported
-    // for a period the clock has not entered.
-    let requested_end = end_time.secs() + i64::from(end_time.subsec_nanos() > 0);
-    let series_end = align_ceil(requested_end, period).min(end).max(start);
+    ) + period;
+    let series_end = end.min(measured_through).max(start);
 
     // An operation that MATERIALISES something per period bounds the count
     // itself ([`data_point_budget_refusal`]); the window arithmetic here is
@@ -1481,4 +1475,182 @@ pub fn data_source_directory<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<DataSourceDirectory>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The granularities `PeriodInSeconds` documents, from that member's own
+    /// documentation: 1, 60, 300, 3600 and 86400 seconds.
+    const PERIODS: &[i64] = VALID_PERIODS_IN_SECONDS;
+
+    /// A clock instant on a boundary of every documented period, so a row's
+    /// placement of the window relative to it is exact.
+    const CLOCK: i64 = 1_767_139_200;
+
+    fn at(seconds: i64) -> DateTime {
+        DateTime::from_secs(seconds)
+    }
+
+    /// `seconds` raised to the next `period` boundary measured from the epoch.
+    fn ceil_to(seconds: i64, period: i64) -> i64 {
+        let remainder = seconds.rem_euclid(period);
+        if remainder == 0 {
+            seconds
+        } else {
+            seconds - remainder + period
+        }
+    }
+
+    /// One row of the end-bound table: where the requested end sits relative to
+    /// the clock, in seconds.
+    struct Row {
+        case: &'static str,
+        end_offset: i64,
+    }
+
+    /// The rows span what the rule generalises over: an end inside the history
+    /// the service collected (a few seconds, a whole period and many periods
+    /// back), an end at the clock's own instant, and an end ahead of it — the
+    /// guarantee the member documents holds for every one of them.
+    const ROWS: &[Row] = &[
+        Row {
+            case: "an end twenty-three seconds behind the clock",
+            end_offset: -23,
+        },
+        Row {
+            case: "an end a whole day behind the clock",
+            end_offset: -86_400,
+        },
+        Row {
+            case: "an end at the clock's own instant",
+            end_offset: 0,
+        },
+        Row {
+            case: "an end ten minutes ahead of the clock",
+            end_offset: 600,
+        },
+        Row {
+            case: "an end a whole day ahead of the clock",
+            end_offset: 86_400,
+        },
+    ];
+
+    /// RULE: `AlignedEndTime` is the requested `EndTime` raised to the next
+    /// boundary of the effective period — "AlignedEndTime will be greater than or
+    /// equal to the value of the user-specified Endtime" — whatever the service's
+    /// own clock reads, and `AlignedStartTime` is the requested `StartTime`
+    /// floored to that same period.
+    #[test]
+    fn the_window_bounds_are_the_requested_ones_aligned_outward() {
+        for row in ROWS {
+            for &period in PERIODS {
+                let end = CLOCK + row.end_offset;
+                let start = end - 10 * period;
+                let window = aligned_window(at(start), at(end), Some(period as i32), at(CLOCK))
+                    .unwrap_or_else(|why| {
+                        panic!("case {:?} / period={period}: expected a window, got {why}", row.case)
+                    });
+                assert_eq!(
+                    window.end,
+                    ceil_to(end, period),
+                    "case {:?} / period={period}: expected the end at the boundary at or after \
+                     the requested end {end}, got {}",
+                    row.case,
+                    window.end
+                );
+                assert!(
+                    window.end >= end,
+                    "case {:?} / period={period}: expected an end bound at or after the requested \
+                     end {end}, got {}",
+                    row.case,
+                    window.end
+                );
+                assert_eq!(
+                    window.start,
+                    start - start.rem_euclid(period),
+                    "case {:?} / period={period}: expected the start at the boundary at or before \
+                     the requested start {start}, got {}",
+                    row.case,
+                    window.start
+                );
+            }
+        }
+    }
+
+    /// RULE: a sub-second remainder on the requested end is part of the period it
+    /// falls in, so the bound rounds up with the second holding it.
+    #[test]
+    fn a_sub_second_end_rounds_up_with_the_second_holding_it() {
+        let cases = [
+            ("a tenth of a second", 100_000_000_u32),
+            ("two thirds of a second", 664_300_000),
+            ("all but a nanosecond", 999_999_999),
+        ];
+        for (case, nanos) in cases {
+            for &period in PERIODS {
+                let end = CLOCK - 10 * period - 1;
+                let requested = DateTime::from_secs_and_nanos(end, nanos);
+                let window =
+                    aligned_window(at(end - 10 * period), requested, Some(period as i32), at(CLOCK))
+                        .unwrap_or_else(|why| {
+                            panic!("case {case:?} / period={period}: expected a window, got {why}")
+                        });
+                assert_eq!(
+                    window.end,
+                    ceil_to(end + 1, period),
+                    "case {case:?} / period={period}: expected the remainder to round up with the \
+                     second holding it, got {}",
+                    window.end
+                );
+            }
+        }
+    }
+
+    /// RULE: the SERIES over the window stops at the end of the period the
+    /// service's clock is inside, so no data point is reported for a period the
+    /// clock has not entered — however far out the reported end bound lies.
+    #[test]
+    fn the_series_stops_at_the_period_the_clock_is_inside() {
+        for row in ROWS {
+            for &period in PERIODS {
+                let end = CLOCK + row.end_offset;
+                let start = end - 10 * period;
+                let window = aligned_window(at(start), at(end), Some(period as i32), at(CLOCK))
+                    .unwrap_or_else(|why| {
+                        panic!("case {:?} / period={period}: expected a window, got {why}", row.case)
+                    });
+                let measured_through = CLOCK - CLOCK.rem_euclid(period) + period;
+                // What the series covers, stated per row from where its window
+                // sits relative to that boundary rather than from the formula.
+                let expected = if window.start >= measured_through {
+                    // A window the clock has not reached holds no measured period.
+                    window.start
+                } else if window.end <= measured_through {
+                    // Wholly inside the measured history: the whole window.
+                    window.end
+                } else {
+                    // Reaching past the clock: as far as the clock has measured.
+                    measured_through
+                };
+                assert_eq!(
+                    window.series_end, expected,
+                    "case {:?} / period={period}: expected the series to stop at {expected}, got {}",
+                    row.case, window.series_end
+                );
+                assert_eq!(
+                    window.period_count() == 0,
+                    window.start >= measured_through,
+                    "case {:?} / period={period}: expected a series of no periods exactly for a \
+                     window the clock has not reached ({measured_through}), got {} periods over \
+                     {}..{}",
+                    row.case,
+                    window.period_count(),
+                    window.start,
+                    window.series_end
+                );
+            }
+        }
+    }
 }

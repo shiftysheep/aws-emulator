@@ -1940,12 +1940,15 @@ impl MicrovmImage {
     ///
     /// `MicrovmImageVersionStatus` is "the availability status of the version: ACTIVE
     /// (can be used by `RunMicrovm`) or INACTIVE (blocked from launching new MicroVMs)",
-    /// and `latestActiveImageVersion` is "the latest active version of the MicroVM
-    /// image" — so publishing a status is what moves that pointer, and exactly one
-    /// version of an image is ACTIVE: the one just published takes the pointer and the
-    /// one that held it steps down. Taking the status off the version the image was
-    /// serving leaves the image with no active version, which is the state a launch that
-    /// pins none is then refused from.
+    /// so it belongs to the ONE version it was published for: this writes the addressed
+    /// version's status and nothing of any sibling's, which is what lets an image hold
+    /// several launchable versions at once — a pinned generation beside the newest one.
+    ///
+    /// `latestActiveImageVersion` is "the latest active version of the MicroVM image", so
+    /// publishing ACTIVE makes the addressed version the latest one and moves that
+    /// pointer to it; taking the status off the version the pointer names leaves the image
+    /// with no latest active version, which is the state a launch that pins none is then
+    /// refused from.
     ///
     /// The STATE of a version is what its build settled on and is NOT touched here: the
     /// status says whether the version may be launched from, which a caller sets
@@ -1961,17 +1964,10 @@ impl MicrovmImage {
         version.updated_at = Some(at);
 
         if status == VERSION_STATUS_ACTIVE {
-            if let Some(previous) = self
-                .latest_active_image_version
-                .replace(image_version.to_string())
-            {
-                if previous != image_version {
-                    if let Some(stepped_down) = self.versions.get_mut(&previous) {
-                        stepped_down.status = VERSION_STATUS_INACTIVE.to_string();
-                        stepped_down.updated_at = Some(at);
-                    }
-                }
-            }
+            // The published version is the image's latest active one. No OTHER version's
+            // record is written: a sibling's availability is whatever was published for
+            // that sibling, so an image can serve more than one launchable version.
+            self.latest_active_image_version = Some(image_version.to_string());
         } else if self.latest_active_image_version.as_deref() == Some(image_version) {
             self.latest_active_image_version = None;
         }
@@ -2574,18 +2570,12 @@ impl regions::RegionalStore {
                             build.snapshot_build = snapshot.clone();
                         }
                         image.updated_at = Some(updated_at);
-                        // A newly successful build becomes the image's active version,
-                        // and the previous one steps down: `MicrovmImageVersionStatus`
-                        // marks exactly one version ACTIVE.
-                        if let Some(previous) =
-                            image.latest_active_image_version.replace(version.clone())
-                        {
-                            if previous != version {
-                                if let Some(old) = image.versions.get_mut(&previous) {
-                                    old.status = VERSION_STATUS_INACTIVE.to_string();
-                                }
-                            }
-                        }
+                        // A newly successful build is the image's LATEST active version,
+                        // so it takes that pointer. The availability of every other
+                        // version is left exactly as it stands: a version is blocked from
+                        // launching only where that was published for it, never because a
+                        // further version was built.
+                        image.latest_active_image_version = Some(version.clone());
                         // The build settling ends the lifecycle that started it: each
                         // progressive `MicrovmImageState` reaches its own settled value,
                         // and a record already in a settled one is left as it is.

@@ -543,11 +543,14 @@ async fn a_gsi_added_to_a_settled_table_reaches_active_with_the_warm_pair_it_kee
         );
 
         // The client's own waiter: poll until the index reports ACTIVE. It must get
-        // there, and the pair it keeps warm is readable then.
+        // there, and the pair it keeps warm is readable then. The budget is the suite
+        // harness's own ([`crate::emulator::ACTIVE_DEADLINE`]), generous enough for the
+        // whole of an index's build — the one limit this case tests is the status it
+        // waits for, not how long the build takes.
         let started = std::time::Instant::now();
         let index = loop {
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(10),
+                started.elapsed() < crate::emulator::ACTIVE_DEADLINE,
                 "case {case:?}: the index never reached ACTIVE"
             );
             let described = ok(&router, "DescribeTable", json!({"TableName": name})).await;

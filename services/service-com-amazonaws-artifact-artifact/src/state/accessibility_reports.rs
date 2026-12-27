@@ -186,7 +186,7 @@ const fn published_in(version: i64, batch: Batch) -> SeedVersion {
 /// — the same way [`super::SEED`]'s certificates carry the start of the cycle they were
 /// issued for, and unlike an examination report, which is published once the period it
 /// reports on has elapsed.
-pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
+pub(super) const ACCESSIBILITY_SEED: &[SeedReport<'static>] = &[
     SeedReport {
         id: "report-0QjvdIs6Bsw4uPxb",
         // INFERRED, not transcribed: the recording reports this id in this class but discloses

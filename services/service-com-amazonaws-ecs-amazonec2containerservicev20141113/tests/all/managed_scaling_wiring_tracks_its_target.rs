@@ -135,6 +135,9 @@ const ROWS: &[Row] = &[
 /// The Amazon ECS-owned policy on `group`, as Amazon EC2 Auto Scaling reports it.
 #[derive(Debug, Clone, PartialEq)]
 struct Policy {
+    /// The name Amazon EC2 Auto Scaling holds it under, which is the plan a cluster's
+    /// attachment names.
+    policy_name: String,
     policy_type: String,
     namespace: String,
     metric_name: String,
@@ -176,6 +179,7 @@ async fn group_policies(router: &MultiServiceRouter, group: &str, case: &str) ->
         .zip(xml_elements(&payload, "Value"))
         .collect();
     vec![Policy {
+        policy_name: names[0].clone(),
         policy_type: xml_element(&payload, "PolicyType").unwrap_or_default(),
         namespace: xml_element(&payload, "Namespace").unwrap_or_default(),
         metric_name: xml_element(&payload, "MetricName").unwrap_or_default(),
@@ -186,9 +190,10 @@ async fn group_policies(router: &MultiServiceRouter, group: &str, case: &str) ->
 }
 
 /// That policy as a JSON document, so the shared poll can wait on it.
-async fn reported_policy(router: &MultiServiceRouter, group: &str, case: &str) -> Value {
+pub(crate) async fn reported_policy(router: &MultiServiceRouter, group: &str, case: &str) -> Value {
     match group_policies(router, group, case).await.into_iter().next() {
         Some(policy) => json!({
+            "PolicyName": policy.policy_name,
             "PolicyType": policy.policy_type,
             "Namespace": policy.namespace,
             "MetricName": policy.metric_name,
@@ -205,7 +210,7 @@ async fn reported_policy(router: &MultiServiceRouter, group: &str, case: &str) -
 }
 
 /// Whether the policy document `reported` tracks `target`.
-fn tracks(reported: &Value, target: f64) -> bool {
+pub(crate) fn tracks(reported: &Value, target: f64) -> bool {
     reported["TargetValue"]
         .as_str()
         .and_then(|value| value.parse::<f64>().ok())
@@ -214,7 +219,11 @@ fn tracks(reported: &Value, target: f64) -> bool {
 
 /// The one alarm among `names` that makes the policy ADD capacity: the one grading the series
 /// ABOVE its threshold, read through CloudWatch's own API.
-async fn scale_out_alarm(router: &MultiServiceRouter, names: &[String], case: &str) -> Value {
+pub(crate) async fn scale_out_alarm(
+    router: &MultiServiceRouter,
+    names: &[String],
+    case: &str,
+) -> Value {
     assert!(
         !names.is_empty(),
         "case {case:?}: the policy reports no alarm at all"
@@ -235,7 +244,7 @@ async fn scale_out_alarm(router: &MultiServiceRouter, names: &[String], case: &s
 
 /// The dimensions a CloudWatch alarm grades its series by, as `(name, value)` in the order it
 /// reports them.
-fn alarm_dimensions(alarm: &Value, case: &str) -> Vec<(String, String)> {
+pub(crate) fn alarm_dimensions(alarm: &Value, case: &str) -> Vec<(String, String)> {
     list(alarm, "Dimensions", case)
         .into_iter()
         .map(|dimension| {
@@ -249,7 +258,7 @@ fn alarm_dimensions(alarm: &Value, case: &str) -> Vec<(String, String)> {
 
 /// The series the wiring of `provider` in `cluster` must be over, as the pair of dimensions the
 /// metric is counted by.
-fn expected_dimensions(provider: &str, cluster: &str) -> Vec<(String, String)> {
+pub(crate) fn expected_dimensions(provider: &str, cluster: &str) -> Vec<(String, String)> {
     vec![
         (PROVIDER_DIMENSION.to_string(), provider.to_string()),
         (CLUSTER_DIMENSION.to_string(), cluster.to_string()),
@@ -257,7 +266,7 @@ fn expected_dimensions(provider: &str, cluster: &str) -> Vec<(String, String)> {
 }
 
 /// The capacity provider as `DescribeCapacityProviders` reports it.
-async fn provider_view(router: &MultiServiceRouter, provider: &str, case: &str) -> Value {
+pub(crate) async fn provider_view(router: &MultiServiceRouter, provider: &str, case: &str) -> Value {
     let described = ok(
         router,
         "DescribeCapacityProviders",

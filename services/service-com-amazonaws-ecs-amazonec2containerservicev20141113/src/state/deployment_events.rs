@@ -23,7 +23,9 @@
 //!
 //! WHICH state publishes WHICH event is [`DEPLOYMENT_STATE_EVENTS`], keyed by the rollout
 //! state the API itself reports for the deployment, so the event and `DescribeServices`
-//! cannot disagree about where a rollout stands.
+//! cannot disagree about where a rollout stands. Beside those three a deployment publishes one
+//! further event, which is about a LIFECYCLE HOOK of the rollout rather than about the rollout
+//! state the API reports: a hook that failed ([`DEPLOYMENT_HOOK_FAILED_EVENT`]).
 //!
 //! # How a transition becomes an event
 //!
@@ -52,6 +54,15 @@ use super::*;
 /// The `detail-type` of the event published when a service DEPLOYMENT changes state.
 pub const DEPLOYMENT_STATE_CHANGE_DETAIL_TYPE: &str = "ECS Deployment State Change";
 
+/// The `detail-type` of the event published when one DEPLOYMENT LIFECYCLE HOOK of a rollout
+/// moves into a status.
+///
+/// A family of its own, beside the rollout's own state changes: what a hook event reports is
+/// the HOOK's status rather than the `DeploymentRolloutState` the API reports for the
+/// deployment, and a client that drives its release off its validation hooks subscribes to
+/// exactly this family.
+pub const DEPLOYMENT_HOOK_DETAIL_TYPE: &str = "ECS Hook State Change";
+
 /// The `eventType` of a deployment transition that reports progress — the same severity the
 /// scheduler's own actions are reported under ([`SERVICE_ACTION_INFO`]).
 pub const DEPLOYMENT_EVENT_INFO: &str = SERVICE_ACTION_INFO;
@@ -72,6 +83,92 @@ pub const SERVICE_DEPLOYMENT_COMPLETED_EVENT: &str = "SERVICE_DEPLOYMENT_COMPLET
 /// The `eventName` of the transition a rollout makes when it will never reach that steady
 /// state ([`ROLLOUT_FAILED`]).
 pub const SERVICE_DEPLOYMENT_FAILED_EVENT: &str = "SERVICE_DEPLOYMENT_FAILED";
+
+/// The `eventName` prefix of every DEPLOYMENT LIFECYCLE HOOK event: the hook's own
+/// `DeploymentLifecycleHookStatus` behind it is the whole name, so a hook waiting for an
+/// action is published as `HOOK_AWAITING_ACTION`, one that failed as `HOOK_FAILED`, and so on
+/// for every member of that enum.
+///
+/// A hook's move is a move of the DEPLOYMENT that is not one of the rollout states the API
+/// reports: a rollout standing at a hook has reached none of the three
+/// `DeploymentRolloutState` members, so the event is named for the HOOK and carries the
+/// hook's own id. It is what a client gating a release on its validation hooks watches for —
+/// which hook is waiting for it, and what became of each one — since no rollout-state event
+/// reports any of it.
+///
+/// What is published is a hook's OWN move: the rollout reaching it, the action a caller took
+/// on it, the status its function reported, the timeout the clock took. A hook taken off by
+/// the END THE ROLLOUT CAME TO — one a stop, a rollback or a replacing deployment leaves
+/// `FAILED` because its wait can never complete — reached no verdict of its own, and the end
+/// that cancelled it is announced by the rollout's own event
+/// ([`DEPLOYMENT_STATE_EVENTS`]) rather than once per hook it took away.
+pub const DEPLOYMENT_HOOK_EVENT_PREFIX: &str = "HOOK_";
+
+/// The member of a hook event's `detail` naming the hook the event is about, spelled as
+/// `DeploymentLifecycleHookDetail$hookId` spells it — the id `ContinueServiceDeployment` acts
+/// on, so a client that reads the event can act on the hook without calling Amazon ECS.
+pub const HOOK_EVENT_HOOK_ID: &str = "hookId";
+
+/// The member naming the `ServiceDeploymentLifecycleStage` the rollout stands at while the
+/// hook the event is about holds it there.
+pub const HOOK_EVENT_LIFECYCLE_STAGE: &str = "lifecycleStage";
+
+/// The member naming the SERVICE DEPLOYMENT the hook belongs to — the ARN
+/// `ContinueServiceDeployment` and `DescribeServiceDeployments` address that rollout by, which
+/// is the other half of what a client reading the event needs to act on the hook. The hook's
+/// own invocation event carries the same member for the same reason
+/// ([`super::lifecycle_hook_runs`]).
+pub const HOOK_EVENT_SERVICE_DEPLOYMENT_ARN: &str = "serviceDeploymentArn";
+
+/// The member naming the CLUSTER the service being deployed runs in — the member every event
+/// this service publishes about a service carries
+/// ([`super::service_action_events`]), so a rule scoped to the cluster a client owns selects
+/// its hooks too.
+pub const HOOK_EVENT_CLUSTER_ARN: &str = "clusterArn";
+
+/// The member naming WHAT KIND of hook moved: its
+/// `DeploymentLifecycleHookTargetType` ([`LIFECYCLE_HOOK_TARGET_PAUSE`] or
+/// [`LIFECYCLE_HOOK_TARGET_LAMBDA`]), which is what tells a hook a caller has to act on from
+/// one that runs a function of its own — the same distinction the hook id's own type segment
+/// carries ([`LIFECYCLE_HOOK_ID_FORMAT`]).
+pub const HOOK_EVENT_HOOK_TYPE: &str = "hookType";
+
+/// WHICH hook one hook event is about: the hook, what kind of hook it is, the stage it holds
+/// the rollout at, and the rollout it belongs to.
+#[derive(Debug, Clone, Copy)]
+struct HookEventSubject<'held> {
+    hook_id: &'held str,
+    hook_type: &'held str,
+    stage: &'held str,
+    deployment_arn: &'held str,
+    cluster_arn: &'held str,
+}
+
+/// ONE move of one lifecycle hook, as the pass that WROTE that move saw it: which hook moved,
+/// what kind of hook it is, the stage it was configured at, the
+/// `DeploymentLifecycleHookStatus` it moved into, and why.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LifecycleHookMove<'held> {
+    pub(super) hook_id: &'held str,
+    pub(super) hook_type: &'held str,
+    pub(super) stage: &'held str,
+    pub(super) status: &'held str,
+    pub(super) reason: &'held str,
+}
+
+/// The `(eventName, eventType)` the lifecycle-hook status `status` is published as: the
+/// status behind [`DEPLOYMENT_HOOK_EVENT_PREFIX`], with the severity the status carries — a
+/// hook that FAILED or TIMED OUT is an error for the client watching the release, and every
+/// other status is progress.
+#[must_use]
+pub fn deployment_hook_event(status: &str) -> (String, &'static str) {
+    let event_type = if status == LIFECYCLE_HOOK_FAILED || status == LIFECYCLE_HOOK_TIMED_OUT {
+        DEPLOYMENT_EVENT_ERROR
+    } else {
+        DEPLOYMENT_EVENT_INFO
+    };
+    (format!("{DEPLOYMENT_HOOK_EVENT_PREFIX}{status}"), event_type)
+}
 
 /// Which event each rollout state is published as: the `eventName` of the transition INTO
 /// that state and the `eventType` that goes with it, as the Amazon ECS Developer Guide's
@@ -122,9 +219,14 @@ pub const MAX_PENDING_DEPLOYMENT_EVENTS: usize = 1_000;
 /// stood when the rollout moved.
 #[derive(Debug, Clone)]
 pub struct DeploymentStateChange {
-    /// The SERVICE the rollout belongs to, named by the ARN the envelope's `resources`
-    /// carries.
-    pub service_arn: String,
+    /// Every resource the event is ABOUT, as the envelope's `resources` carries them: the
+    /// SERVICE the rollout belongs to, and — for a LIFECYCLE HOOK's own move — the SERVICE
+    /// DEPLOYMENT that hook belongs to, so a rule scoped to either of them delivers it.
+    pub resources: Vec<String>,
+    /// The `detail-type` this change is published under: the rollout's own
+    /// ([`DEPLOYMENT_STATE_CHANGE_DETAIL_TYPE`]), or the one a LIFECYCLE HOOK's move carries
+    /// ([`DEPLOYMENT_HOOK_DETAIL_TYPE`]).
+    pub detail_type: &'static str,
     /// WHEN the rollout moved — the instant the transition fell due at, not the instant some
     /// later call materialised or published it.
     pub at: SystemTime,
@@ -157,6 +259,82 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             );
             return;
         };
+        self.record_deployment_event(
+            service_arn,
+            deployment_id,
+            DEPLOYMENT_STATE_CHANGE_DETAIL_TYPE,
+            event_name,
+            event_type,
+            reason,
+            None,
+            at,
+        );
+    }
+
+    /// Queue the event of ONE LIFECYCLE HOOK of the rollout `arn` records moving into a
+    /// `DeploymentLifecycleHookStatus`, as `moved` states the move, at `at`.
+    ///
+    /// The `eventName` is the status' own ([`deployment_hook_event`]) and the `detail` names
+    /// the hook and the stage it holds the rollout at, so a client watching the bus can tell
+    /// WHICH hook moved — the one thing that matters at a stage carrying more than one.
+    ///
+    /// Called where the hook's status is WRITTEN, under the store's own lock, so the event is
+    /// queued exactly once per move however it was reached: the rollout reaching the hook, the
+    /// action a caller took on a paused one, the status a hook's function reported, or the
+    /// timeout the clock took.
+    pub(super) fn record_lifecycle_hook_event(
+        &mut self,
+        arn: &str,
+        moved: LifecycleHookMove<'_>,
+        at: SystemTime,
+    ) {
+        let Some(record) = self.service_deployments.get(arn) else {
+            return;
+        };
+        let service_arn = record.service_arn.clone();
+        let deployment_id = record.deployment_id.clone();
+        let deployment_arn = record.arn.clone();
+        let cluster_arn = record.cluster_arn.clone();
+        let (event_name, event_type) = deployment_hook_event(moved.status);
+        self.record_deployment_event(
+            &service_arn,
+            &deployment_id,
+            DEPLOYMENT_HOOK_DETAIL_TYPE,
+            &event_name,
+            event_type,
+            moved.reason,
+            Some(HookEventSubject {
+                hook_id: moved.hook_id,
+                hook_type: moved.hook_type,
+                // The stage the hook's own configuration put it at, as
+                // `DeploymentLifecycleHook$lifecycleStages` named it: the event is about the
+                // HOOK, so it names the stage the hook runs at rather than the
+                // `ServiceDeploymentLifecycleStage` the deployment reports standing at
+                // ([`reported_lifecycle_stage`], which is the API's own reading).
+                stage: moved.stage,
+                deployment_arn: &deployment_arn,
+                cluster_arn: &cluster_arn,
+            }),
+            at,
+        );
+    }
+
+    /// Queue ONE deployment event of the rollout `deployment_id` of the service `service_arn`:
+    /// the `detail` every deployment event carries, with the hook members a hook event adds to
+    /// it, rendered against the records as they stand now and behind the bound the queue
+    /// holds.
+    #[allow(clippy::too_many_arguments)]
+    fn record_deployment_event(
+        &mut self,
+        service_arn: &str,
+        deployment_id: &str,
+        detail_type: &'static str,
+        event_name: &str,
+        event_type: &str,
+        reason: &str,
+        hook: Option<HookEventSubject<'_>>,
+        at: SystemTime,
+    ) {
         let mut detail = ::serde_json::Map::new();
         detail.insert(
             "eventType".to_string(),
@@ -185,6 +363,30 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             "reason".to_string(),
             ::serde_json::Value::String(reason.to_string()),
         );
+        // And, for a hook's own move, WHICH hook moved, where it holds the rollout, and which
+        // rollout that is.
+        if let Some(hook) = hook {
+            detail.insert(
+                HOOK_EVENT_HOOK_ID.to_string(),
+                ::serde_json::Value::String(hook.hook_id.to_string()),
+            );
+            detail.insert(
+                HOOK_EVENT_HOOK_TYPE.to_string(),
+                ::serde_json::Value::String(hook.hook_type.to_string()),
+            );
+            detail.insert(
+                HOOK_EVENT_LIFECYCLE_STAGE.to_string(),
+                ::serde_json::Value::String(hook.stage.to_string()),
+            );
+            detail.insert(
+                HOOK_EVENT_SERVICE_DEPLOYMENT_ARN.to_string(),
+                ::serde_json::Value::String(hook.deployment_arn.to_string()),
+            );
+            detail.insert(
+                HOOK_EVENT_CLUSTER_ARN.to_string(),
+                ::serde_json::Value::String(hook.cluster_arn.to_string()),
+            );
+        }
         while self.pending_deployment_state_changes.len() >= MAX_PENDING_DEPLOYMENT_EVENTS {
             self.pending_deployment_state_changes.pop_front();
             ::tracing::warn!(
@@ -193,9 +395,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                  was dropped"
             );
         }
+        // The resources the event is about: the service always, and the ROLLOUT too for a
+        // hook's own move — the hook belongs to that service deployment, and it is the
+        // `serviceDeploymentArn` a client acts on the hook by, so a rule a client scoped to
+        // the rollout it is driving receives the hook's moves.
+        let mut resources = vec![service_arn.to_string()];
+        if let Some(hook) = hook {
+            resources.push(hook.deployment_arn.to_string());
+        }
         self.pending_deployment_state_changes
             .push_back(DeploymentStateChange {
-                service_arn: service_arn.to_string(),
+                resources,
+                detail_type,
                 at,
                 detail: ::serde_json::Value::Object(detail),
             });
@@ -232,15 +443,27 @@ pub(super) async fn publish_deployment_state_changes(
     region: &str,
     changes: &[DeploymentStateChange],
 ) {
-    let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = changes
-        .iter()
-        .map(|change| (change.service_arn.as_str(), change.at, &change.detail))
-        .collect();
-    super::task_events::publish_events(
-        callback,
-        region,
-        DEPLOYMENT_STATE_CHANGE_DETAIL_TYPE,
-        &entries,
-    )
-    .await;
+    // One publication per `detail-type`: a LIFECYCLE HOOK's own move is an event family of its
+    // own ([`DEPLOYMENT_HOOK_DETAIL_TYPE`]), so one drain holding both goes out as one
+    // publication each rather than all of it under one name.
+    let mut detail_types: Vec<&'static str> = Vec::new();
+    for change in changes {
+        if !detail_types.contains(&change.detail_type) {
+            detail_types.push(change.detail_type);
+        }
+    }
+    for detail_type in detail_types {
+        let entries: Vec<(Vec<&str>, SystemTime, &::serde_json::Value)> = changes
+            .iter()
+            .filter(|change| change.detail_type == detail_type)
+            .map(|change| {
+                (
+                    change.resources.iter().map(String::as_str).collect(),
+                    change.at,
+                    &change.detail,
+                )
+            })
+            .collect();
+        super::task_events::publish_events(callback, region, detail_type, &entries).await;
+    }
 }

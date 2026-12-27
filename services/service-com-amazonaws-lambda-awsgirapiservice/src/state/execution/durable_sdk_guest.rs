@@ -631,7 +631,7 @@ def _invoke_payload_text(payload):
     return _json.dumps(payload)
 
 
-def _invoke_call(target, input_text, tenant_id):
+def _invoke_call(target, input_text, tenant_id, execution_name=None):
     """Invoke `target` and answer what the service said.
 
     The invocation is dispatched through the host's own call seam, so it is the very `Invoke`
@@ -641,6 +641,11 @@ def _invoke_call(target, input_text, tenant_id):
     `tenant_id` is the RUN's own tenant, never a value the handler named, so a chained
     invocation addresses the tenant of the execution that took it ([`DurableContext.invoke`]).
 
+    `execution_name` is the `DurableExecutionName` the child execution is to be registered
+    under, which the HOST reserved for this operation ([`_chained_child`]): naming it is what
+    lets the registration name the child on the operation's own start event. An invocation of a
+    target that starts no durable execution names none.
+
     The REGION is the invocation's own: the seam replaces a value that is no Region name with
     it, so a chained invocation names none and reaches the endpoint this run was addressed at.
     """
@@ -649,12 +654,37 @@ def _invoke_call(target, input_text, tenant_id):
         request["Payload"] = _base64.b64encode(input_text.encode("utf-8")).decode("ascii")
     if tenant_id is not None:
         request["TenantId"] = str(tenant_id)
+    if execution_name:
+        request["DurableExecutionName"] = str(execution_name)
     answered = _host.aws(_INVOKE_SERVICE, _INVOKE_OPERATION, "", _json.dumps(request))
     try:
         answered = _json.loads(answered)
     except ValueError:
         return {"refused": "not_made", "detail": "the chained invocation was not answered"}
     return answered if isinstance(answered, dict) else {}
+
+
+def _chained_child(identifier, function_name):
+    """The `DurableExecutionName` the child of the chained invocation `identifier` is to be
+    started under, as the SERVICE reserved it.
+
+    A chained invocation of a durable function IS an execution of that function, and the model
+    reports that execution's handle on the operation's own start event
+    (`ChainedInvokeStartedDetails$DurableExecutionArn`) -- which is what lets a client reading
+    this execution's history while the child still runs address that child. The handle exists
+    only once the invocation registers the execution, so the name that registration will key it
+    under is reserved here and the registration names the child itself. A target that starts no
+    durable execution reserves nothing, and such an invocation names no name.
+    """
+    asked = {"id": identifier, "functionName": function_name}
+    try:
+        answered = _json.loads(_host.durable_chained_child(_json.dumps(asked)))
+    except ValueError:
+        return None
+    if not isinstance(answered, dict):
+        return None
+    held = answered.get("durableExecutionName")
+    return held if isinstance(held, str) and held else None
 
 
 def _durable_invoked(execution_arn):
@@ -1260,7 +1290,9 @@ class DurableContext:
             function_name=target,
             tenant_id=tenant,
         )
-        answered = _invoke_call(target, input_text, tenant)
+        answered = _invoke_call(
+            target, input_text, tenant, _chained_child(identifier, target)
+        )
         refused = answered.get("refused")
         if refused:
             # The call was not MADE at all, so nothing invoked the function: the operation

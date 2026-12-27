@@ -1160,9 +1160,12 @@ impl VerificationCode {
         Self::minted(new_verification_code(), attribute, destination, now)
     }
 
-    /// A fresh one-time password of a MESSAGE factor for `attribute`, addressed
-    /// to its stored `destination`: the eight-digit code the `EMAIL_OTP` and
-    /// `SMS_OTP` challenges deliver, whichever medium carries it.
+    /// A fresh one-time password of a message factor that stands IN FOR a
+    /// password, for `attribute`, addressed to its stored `destination`: the
+    /// eight-digit code the `EMAIL_OTP` and `SMS_OTP` FIRST factors of a
+    /// choice-based (`USER_AUTH`) sign-in deliver, whichever medium carries it.
+    /// A code delivered beside a password — an MFA challenge's second factor —
+    /// is the six-digit code of [`Self::issued`].
     pub fn issued_one_time_password(attribute: &str, destination: &str, now: SystemTime) -> Self {
         Self::minted(new_sign_in_otp_code(), attribute, destination, now)
     }
@@ -1627,6 +1630,12 @@ pub struct UserImportJob {
     /// ([`user_import_log_group`]), so the group the job reports and the group its
     /// per-row reports are delivered into are one.
     pub log_group: Option<String>,
+    /// The file this job's start accepted, held until the clock makes the import DUE
+    /// and taken by the run that places its rows
+    /// ([`crate::state::place_due_user_imports`]). Absent before the job is started,
+    /// once its import has run, and once a stop has ended it — a job stopped while it
+    /// "has not begun importing users yet" imports nobody.
+    pub pending_import: Option<AcceptedImport>,
 }
 
 impl UserImportJob {
@@ -1656,14 +1665,16 @@ impl UserImportJob {
             completed_at: None,
             outcome: None,
             log_group: None,
+            pending_import: None,
         }
     }
 
     /// This job's `UserImportJobStatusType` as of `now`, computed from the
     /// stored instants: a stopped job is `Stopping` until the clock has made its
     /// stop due and `Stopped` from then on, a started one `Pending` until the
-    /// clock has made the import due, `InProgress` from then on and its terminal
-    /// status once the clock has made the import's completion due
+    /// clock has made the import due, `InProgress` from then on and while its accepted
+    /// file still waits to be placed, and its terminal status once the clock has made
+    /// the import's completion due and that file has been placed
     /// ([`ImportOutcome::terminal_status`]), and one that was never started
     /// `Created` until its expiry is due.
     pub fn status(&self, now: SystemTime) -> &'static str {
@@ -1675,7 +1686,12 @@ impl UserImportJob {
             };
         }
         if let Some(outcome) = self.outcome.as_ref() {
-            if self.completed_at.is_some_and(|due| now >= due) {
+            // The import is over once the clock has made its completion due AND the file
+            // the start accepted has been placed: a job still holding that file is
+            // "currently importing users", which is what `InProgress` states, so the
+            // counters a job reports from its terminal status are the counters of a run
+            // that really happened ([`crate::state::place_due_user_imports`]).
+            if self.completed_at.is_some_and(|due| now >= due) && self.pending_import.is_none() {
                 return outcome.terminal_status();
             }
         }
@@ -1707,17 +1723,32 @@ impl UserImportJob {
     /// status due one [`JOB_IMPORT_SPAN`] after the start.
     ///
     /// `log_group` is the group this job's import results are vended under, which
-    /// a started job reports and logs into.
+    /// a started job reports and logs into, and `accepted` is the file the start read
+    /// back from the job's upload target, held until the import is due.
     ///
     /// The run's own result arrives with [`UserImportJob::record_import`] once the
     /// import has placed its rows; until then the job reports the outcome of a run
     /// that has placed none.
-    pub fn start(&mut self, now: SystemTime, log_group: String) {
+    pub fn start(&mut self, now: SystemTime, log_group: String, accepted: AcceptedImport) {
         self.start_date = Some(now);
         self.in_progress_at = Some(now + JOB_START_SPAN);
         self.completed_at = Some(now + JOB_IMPORT_SPAN);
         self.outcome = Some(ImportOutcome::default());
         self.log_group = Some(log_group);
+        self.pending_import = Some(accepted);
+    }
+
+    /// The file this job's start accepted, once the clock has made its import due:
+    /// taking it is what runs the import, so a second caller finds none
+    /// ([`crate::state::place_due_user_imports`]).
+    ///
+    /// A job whose import is not due yet, one whose run has already placed its rows,
+    /// and one a stop ended keep nothing for a run to place.
+    pub fn take_due_import(&mut self, now: SystemTime) -> Option<AcceptedImport> {
+        if self.stopped_at.is_some() || !self.completed_at.is_some_and(|due| now >= due) {
+            return None;
+        }
+        self.pending_import.take()
     }
 
     /// Record what the import run this job's start made did, which is what every
@@ -1731,9 +1762,13 @@ impl UserImportJob {
     /// the instant the job stopped importing users — the `CompletionDate` every
     /// later read of the stopped job reports, beside the message stating that the
     /// developer stopped it.
+    /// A stop ENDS the import, so the file a start accepted is dropped: the rows this
+    /// job had not placed yet are rows it never places, which is what the counters a
+    /// stopped job reports state.
     pub fn stop(&mut self, now: SystemTime) {
         self.stopped_at = Some(now + JOB_STOP_SPAN);
         self.stop_date = Some(now);
+        self.pending_import = None;
     }
 
     /// The modelled view of this job as of `now`, as a READ of it renders it:

@@ -4,11 +4,10 @@
 //! answered with, driven end to end over the same `MultiServiceRouter` the emulator boots.
 //!
 //! RULE under test: **a create asking for a name the account already holds in the region is
-//! refused with HTTP 400 `ConflictException`, naming the name asked for and the router holding
-//! it**
+//! refused with HTTP 400 `ValidationException`, stating the name asked for**
 //! (`smithy_query(query="operation",operation="CreatePromptRouter")`
-//! declares `ConflictException` with `@httpError 400`, documented "Error occurred because of a
-//! conflict while performing an operation"): the name is taken by a router that
+//! declares `ValidationException` with `@httpError 400`, documented "Input validation failed.
+//! Check your request parameters and retry the request"): the name is taken by a router that
 //! is already there, so the create cannot have it whatever else the request carries.
 //! `promptRouterName` "must be
 //! unique within your
@@ -35,7 +34,7 @@ const FALLBACK_MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/am
 
 /// The class a create under a `promptRouterName` another router already holds is refused
 /// under.
-const REFUSAL: &str = "ConflictException";
+const REFUSAL: &str = "ValidationException";
 
 /// A create body carrying only the required members.
 fn create_body(name: &str) -> Value {
@@ -95,7 +94,10 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
             "case {name:?}: expected {REFUSAL}, got {code:?} in {:?}",
             again.body
         );
-        let expected = format!("A router named {name} already exists: {held_by}.");
+        let expected = format!(
+            "Failed to create the resource because the prompt router with name {name} already \
+             exists."
+        );
         let stated = again.text("message");
         assert_eq!(
             stated, expected,
@@ -103,8 +105,8 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
         );
 
         // A create asking for a DIFFERENT router under the same name collides with the same
-        // router, so it is answered the same way: the name is taken, and the sentence names
-        // the router that took it.
+        // router, so it is answered the same way: the name is taken, which is what the
+        // sentence states.
         let other = emu
             .call("POST", "/prompt-routers", Some(create_body_at(name, 20.0)))
             .await;
@@ -125,8 +127,8 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
             "case {name:?}: expected {expected:?}, got {stated:?}"
         );
         assert!(
-            stated.contains(&held_by),
-            "case {name:?}: that sentence names the router holding the name, got \
+            !stated.contains(&held_by),
+            "case {name:?}: that sentence states nothing of the router holding the name, got \
              {stated:?}"
         );
 

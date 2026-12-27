@@ -35,9 +35,14 @@
 //! reports is never among the statuses the same sentence says the operation would accept.
 //!
 //! A pair that names NOTHING this store holds — an ARN under which no team is stored, or
-//! a `VersionId` other than the stored team's current one — is a success that changes
-//! nothing: the operation is `@idempotent`, so asking for a version that is already gone
-//! leaves the caller in the state it asked for. That is also what the recorded unit
+//! a `VersionId` that is neither the stored team's current one nor the version it has
+//! been asked to approve — is a success that changes nothing: the operation is
+//! `@idempotent`, so asking for a version that is already gone leaves the caller in the
+//! state it asked for. Both versions a team holds are answered from the status of the
+//! version NAMED, as above, and never as already absent: the version a team was asked to
+//! approve is one this store holds, so asking for it either removes it — after which the
+//! team's `PendingUpdate` and `UpdateSessionArn` stop being reported — or is refused
+//! while the team is still moving to it. That is also what the recorded unit
 //! `mpa.delete-inactive-approval-team-version-nonexistent-is-noop` observes of the real
 //! service. The request's own shape is decided FIRST — a value that is not a well-formed
 //! MPA approval-team ARN is refused with `ValidationException` (400) and the constraint

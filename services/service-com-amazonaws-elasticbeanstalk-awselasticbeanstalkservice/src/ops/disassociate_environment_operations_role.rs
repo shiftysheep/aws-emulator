@@ -185,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation refuses one — with the shared refusal message, so none of
         // them can disagree about the wording.
         let environment_id = store
-            .resolve_environment_id(None, Some(input.environment_name.as_str()))
+            .resolve_environment_id(&region, None, Some(input.environment_name.as_str()))
             .filter(|id| {
                 store
                     .environments

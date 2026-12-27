@@ -17,8 +17,9 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_channel_name_already_exists, pct, reported_instant_secs, sleep_past_activation,
-    sleep_past_channel_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    assert_channel_name_already_exists, pct, poll_until_deleted, reported_instant_secs,
+    sleep_past_activation, sleep_past_channel_activation, ClusterRequest, Emulator, Reply, ACCOUNT,
+    REGION,
 };
 
 /// A role ARN a channel assumes to write to its destination. Any role ARN does:
@@ -690,6 +691,9 @@ async fn a_create_for_an_absent_or_malformed_cluster_is_refused() {
         "expected the cluster delete to succeed, got {} {}",
         dropped.status, dropped.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what an absent cluster answers.
+    poll_until_deleted(&emulator, &deleted, "deleted").await;
     // A cluster in another region belongs to another endpoint.
     let elsewhere = emulator
         .call_in(
@@ -993,6 +997,9 @@ async fn a_channel_is_only_addressable_under_its_own_cluster() {
         "expected the cluster delete to succeed, got {} {}",
         dropped.status, dropped.body
     );
+    // The channels leave with the cluster, which leaves the registry once the
+    // clock owes the removal the delete accepted.
+    poll_until_deleted(&emulator, &owner, "owner").await;
     let described = describe_channel(&emulator, &owner, &arn).await;
     assert_eq!(
         (described.status, described.error_code()),

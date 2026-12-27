@@ -128,16 +128,15 @@ impl UserPool {
 }
 
 /// The `ChallengeParameters` of a `DEVICE_SRP_AUTH` challenge: the user it is
-/// outstanding for — "In SRP challenges, Amazon Cognito returns the username
-/// attribute in `USER_ID_FOR_SRP`" (this service's model) — and the device it
-/// asks to authenticate.
+/// outstanding for ([`super::named_user_challenge_parameters`], which names it as
+/// every challenge of these operations names it) and the device it asks to
+/// authenticate.
 #[must_use]
 pub fn device_srp_auth_challenge_parameters(
     username: &str,
     device_key: &str,
 ) -> HashMap<String, String> {
-    let mut parameters = HashMap::new();
-    parameters.insert(super::USER_ID_FOR_SRP.to_string(), username.to_string());
+    let mut parameters = super::named_user_challenge_parameters(username);
     parameters.insert(DEVICE_KEY_ENTRY.to_string(), device_key.to_string());
     parameters
 }

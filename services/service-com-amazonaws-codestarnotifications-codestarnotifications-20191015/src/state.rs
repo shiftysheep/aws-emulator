@@ -1323,6 +1323,29 @@ impl TagKeysRefusal {
             Self::OverLimit(message) | Self::ReservedKey(message) => message,
         }
     }
+
+    /// Word this refusal in the caller's OWN error type: `over_limit` builds the operation's
+    /// `LimitExceededException` and `reserved_key` its `ValidationException`, and each is
+    /// handed the text this refusal carries.
+    ///
+    /// The error enums are per-operation generated types, so the two CONSTRUCTORS have to
+    /// come from the handler; which condition reaches which of them, and what text it is
+    /// stated with, is the business of this ONE function — so no path that takes tag keys
+    /// from a caller re-derives either, and a change to a refusal's text or its class
+    /// reaches every such path at once.
+    pub fn into_error<E>(
+        self,
+        over_limit: impl FnOnce(String) -> E,
+        reserved_key: impl FnOnce(String) -> E,
+    ) -> E {
+        match self {
+            // The CLASS is read off the variant and the TEXT comes from the refusal itself
+            // (through [`Self::into_message`]), never from a second call to the function
+            // that worded it.
+            Self::OverLimit(_) => over_limit(self.into_message()),
+            Self::ReservedKey(_) => reserved_key(self.into_message()),
+        }
+    }
 }
 
 /// The DISTINCT keys a caller-supplied set of tag keys names, in key order.

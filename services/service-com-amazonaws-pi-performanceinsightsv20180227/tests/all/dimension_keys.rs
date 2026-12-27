@@ -9,8 +9,7 @@
 //! `EndTime`, and a window that is not is refused with the modelled
 //! `InvalidArgumentException` (HTTP 400); a window that is gets the same granular
 //! alignment `GetResourceMetrics` reports (`AlignedStartTime` at or before the
-//! requested start, `AlignedEndTime` the latest period boundary the service
-//! reports through — the end of the period its own clock is inside — both on a
+//! requested start, `AlignedEndTime` at or after the requested end, both on a
 //! boundary of
 //! that period); and the key list is what the window HOLDS — a dimension key is
 //! a group of the DB sessions sampled on the engine, so the keys of a window are
@@ -54,10 +53,14 @@ fn floor_to(seconds: i64, period: i64) -> i64 {
     seconds - seconds.rem_euclid(period)
 }
 
-/// The end of the `period` the instant `seconds` falls in, measured from the
-/// Unix epoch: the boundary the service reports metrics through.
-fn through(seconds: i64, period: i64) -> i64 {
-    floor_to(seconds, period) + period
+/// `seconds` raised to a `period` boundary measured from the Unix epoch.
+fn ceil_to(seconds: i64, period: i64) -> i64 {
+    let remainder = seconds.rem_euclid(period);
+    if remainder == 0 {
+        seconds
+    } else {
+        seconds - remainder + period
+    }
 }
 
 /// A window start that leaves a `span`-second window entirely in the past, two
@@ -172,7 +175,6 @@ async fn a_well_ordered_window_is_answered_with_the_aligned_window_and_its_keys(
 
     for (start, end, period, group) in cases {
         let case = format!("start={start} end={end} period={period:?} group={group}");
-        let before = unix_now();
         let answer = call(
             &emulator,
             "DescribeDimensionKeys",
@@ -206,14 +208,14 @@ async fn a_well_ordered_window_is_answered_with_the_aligned_window_and_its_keys(
                 "case {case}: expected the start floored to the {period}s boundary, got \
                  {aligned_start}"
             );
-            // The end bound is the end of the period the service's clock is
-            // inside — the latest boundary it reports through — so the requested
-            // end does not drive it.
-            let candidates = [through(before, period), through(after, period)];
-            assert!(
-                candidates.contains(&aligned_end),
-                "case {case}: expected AlignedEndTime at the end of the current {period}s \
-                 period ({candidates:?}), got {aligned_end}"
+            // The end bound is the requested end raised to the next boundary of
+            // the effective period, which is what its own documentation
+            // guarantees of it.
+            assert_eq!(
+                aligned_end,
+                ceil_to(end, period),
+                "case {case}: expected AlignedEndTime at the {period}s boundary at or after \
+                 EndTime {end}, got {aligned_end}"
             );
         } else {
             assert!(
@@ -348,14 +350,12 @@ async fn a_window_wider_than_the_data_point_budget_is_still_answered() {
     // answers it, because it reports no series over it.
     let week: i64 = 7 * 86_400;
     let t0 = past_start(week);
-    let before = unix_now();
     let answer = call(
         &emulator,
         "DescribeDimensionKeys",
         dimension_keys_input(IDENTIFIER, "db.sql", "db.load.avg", t0, t0 + week, Some(1)),
     )
     .await;
-    let after = unix_now();
     assert_eq!(
         answer.status, 200,
         "case a week at one-second granularity: expected 200, got {} {:?}",
@@ -368,12 +368,11 @@ async fn a_window_wider_than_the_data_point_budget_is_still_answered() {
         "case a week at one-second granularity: expected the requested start back, got {:?}",
         answer.body
     );
-    assert!(
-        (before + 1..=after + 1).contains(&aligned_end),
-        "case a week at one-second granularity: expected the end bound at the end of the current \
-         second ({}..={}), got {aligned_end}",
-        before + 1,
-        after + 1
+    assert_eq!(
+        aligned_end,
+        t0 + week,
+        "case a week at one-second granularity: expected the requested end back at the one-second \
+         boundary it already sits on, got {aligned_end}"
     );
     assert_eq!(
         answer.member("Keys").as_array().map(Vec::len),

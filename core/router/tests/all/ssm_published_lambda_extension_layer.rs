@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The AWS-PUBLISHED public parameter that carries the AWS Parameters and Secrets Lambda
-//! Extension layer ARN, driven over the two services that decide it: Systems Manager serves
-//! the read of AWS's own `/aws/service` hierarchy, and Lambda publishes the layer version the
-//! name resolves to.
+//! The AWS-PUBLISHED public parameters that carry the ARN of a LAMBDA LAYER AWS publishes,
+//! driven over the two services that decide them: Systems Manager serves the read of AWS's own
+//! `/aws/service` hierarchy, and Lambda publishes the layer version each name resolves to.
 //!
 //! RULE under test: a public parameter of AWS's published `/aws/service` hierarchy is served
 //! read-only to every caller in every Region, and it resolves to an identifier of a resource
-//! the service that publishes it really serves — so the extension's parameter resolves to a
-//! layer version ARN of the Region the read was made in, that same service's own by-ARN read
+//! the service that publishes it really serves — so a name that advertises a layer resolves to
+//! a layer version ARN of the Region the read was made in, that same service's own by-ARN read
 //! answers for, and a function's `Layers` mounts.
 //!
 //! Only a cross-service suite can pin this: the name is served by one service's read path and
 //! the value it resolves to is another service's resource, so the two can only be seen to
 //! agree where both are mounted over one engine.
 //!
-//! The rows span what the rule generalises over: each architecture level the hierarchy
-//! publishes the extension under (the short and the long spelling of the 64-bit x86 one, and
-//! the 64-bit Arm one, which is a build and a layer of its own), each read of Parameter Store
-//! that can reach a published name (the single read, the batch read and the hierarchy read),
-//! and two Regions, because a layer is a regional resource and the ARN a read reports carries
-//! the Region it was read in. The published VERSION is not a row: AWS republishes the
-//! extension per Region, so what is asserted of it is that the ARN names a version this
-//! endpoint serves, not which number it is.
+//! The rows span what the rule generalises over: WHICH publisher advertises the layer (the AWS
+//! Parameters and Secrets Lambda Extension, AWS Secrets Manager User Guide, "Use AWS Secrets
+//! Manager secrets in AWS Lambda functions"; and the AWS Cloud Extensions runtime layer), WHICH
+//! name form that publisher uses (an architecture level with a newest-version leaf, and a
+//! single leaf naming what is published and its architecture), each architecture a publisher
+//! publishes a build for and each spelling of the 64-bit x86 level, each read of Parameter
+//! Store that can reach a published name (the single read, the batch read and the hierarchy
+//! read), and two Regions, because a layer is a regional resource and the ARN a read reports
+//! carries the Region it was read in. The published VERSION is not a row: AWS republishes such
+//! a layer per Region, so what is asserted of it is that the ARN names a version this endpoint
+//! serves, not which number it is.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -40,12 +42,17 @@ use crate::lambda_signing_name_routing::{ACCOUNT, ROLE, ZIP_FILE};
 /// functions").
 const PUBLISHED_PATH: &str = "/aws/service/aws-parameters-and-secrets-lambda-extension";
 
-/// The level of that hierarchy naming the newest published version of a build.
-const LATEST_LEAF: &str = "latest";
+/// The hierarchy of that same namespace the AWS Cloud Extensions runtime layer's ARN is
+/// advertised under, in the name form THAT publisher uses: one leaf per architecture.
+const CLOUD_EXTENSIONS_PATH: &str = "/aws/service/aws-cloudextensions";
 
 /// The bare layer names the extension's two builds are published under.
 const X86_LAYER: &str = "AWS-Parameters-and-Secrets-Lambda-Extension";
 const ARM64_LAYER: &str = "AWS-Parameters-and-Secrets-Lambda-Extension-Arm64";
+
+/// The bare layer names the Cloud Extensions runtime's two builds are published under.
+const CLOUD_EXTENSIONS_X86_LAYER: &str = "AWS-CloudExtensions-Runtime";
+const CLOUD_EXTENSIONS_ARM64_LAYER: &str = "AWS-CloudExtensions-Runtime-Arm64";
 
 /// The `ParameterType` and `ParameterDataType` AWS's published parameters are reported as:
 /// the modelled `String` type and the default data type (`smithy_query(query="doc",
@@ -62,45 +69,90 @@ const REGIONS: &[&str] = &["us-east-1", "eu-west-1"];
 const RUNTIME: &str = "python3.12";
 const HANDLER: &str = "index.handler";
 
-/// One architecture level of the published hierarchy.
+/// One published name, and the build it addresses.
 struct Row {
     /// What makes this row different from the others.
     case: &'static str,
-    /// The architecture level the name carries.
-    level: &'static str,
-    /// The bare layer name the level's build is published under.
+    /// The hierarchy its publisher advertises in.
+    namespace: &'static str,
+    /// The public parameter name it is read by — that hierarchy followed by the form its
+    /// publisher addresses one architecture's build in.
+    name: &'static str,
+    /// The bare layer name that build is published under.
     layer: &'static str,
     /// The instruction set architecture that build declares, as the model's `Architecture`
     /// enum spells it (`smithy_query(query="shape", shape="Architecture")`).
     architecture: &'static str,
 }
 
-/// Every architecture level the extension is published under, and the build each addresses.
+/// Every published name of the two hierarchies, and the build each addresses.
 const ROWS: &[Row] = &[
     Row {
-        case: "the short spelling of the 64-bit x86 level",
-        level: "x86",
+        case: "the short spelling of the extension's 64-bit x86 level",
+        namespace: PUBLISHED_PATH,
+        name: "/aws/service/aws-parameters-and-secrets-lambda-extension/x86/latest",
         layer: X86_LAYER,
         architecture: "x86_64",
     },
     Row {
-        case: "the enum's spelling of the 64-bit x86 level",
-        level: "x86_64",
+        case: "the enum's spelling of the extension's 64-bit x86 level",
+        namespace: PUBLISHED_PATH,
+        name: "/aws/service/aws-parameters-and-secrets-lambda-extension/x86_64/latest",
         layer: X86_LAYER,
         architecture: "x86_64",
     },
     Row {
-        case: "the 64-bit Arm level, a build of its own",
-        level: "arm64",
+        case: "the extension's 64-bit Arm level, a build and a layer of its own",
+        namespace: PUBLISHED_PATH,
+        name: "/aws/service/aws-parameters-and-secrets-lambda-extension/arm64/latest",
         layer: ARM64_LAYER,
         architecture: "arm64",
     },
+    Row {
+        case: "the Cloud Extensions runtime layer for 64-bit x86, a single-leaf name form",
+        namespace: CLOUD_EXTENSIONS_PATH,
+        name: "/aws/service/aws-cloudextensions/lambda-layer-x86_64",
+        layer: CLOUD_EXTENSIONS_X86_LAYER,
+        architecture: "x86_64",
+    },
+    Row {
+        case: "the Cloud Extensions runtime layer for 64-bit Arm",
+        namespace: CLOUD_EXTENSIONS_PATH,
+        name: "/aws/service/aws-cloudextensions/lambda-layer-arm64",
+        layer: CLOUD_EXTENSIONS_ARM64_LAYER,
+        architecture: "arm64",
+    },
+];
+
+/// The namespaces the rows read, each with a name of ITS own form that nothing is published
+/// under — the contrast every suite below carries, so a miss is the NAME missing rather than
+/// the namespace being closed.
+const NAMESPACES: &[(&str, &str)] = &[
+    (
+        PUBLISHED_PATH,
+        "/aws/service/aws-parameters-and-secrets-lambda-extension/sparc64/latest",
+    ),
+    (
+        CLOUD_EXTENSIONS_PATH,
+        "/aws/service/aws-cloudextensions/lambda-layer-sparc64",
+    ),
 ];
 
 impl Row {
     /// The public parameter name this row is read by.
     fn parameter(&self) -> String {
-        format!("{PUBLISHED_PATH}/{}/{LATEST_LEAF}", self.level)
+        self.name.to_string()
+    }
+
+    /// The hierarchy the name lies in — "the parameter name except the last part of the
+    /// parameter" (`GetParametersByPathRequest$Path`), which is the path a level-by-level
+    /// hierarchy read reports it under.
+    fn hierarchy(&self) -> String {
+        let (above, _leaf) = self
+            .name
+            .rsplit_once('/')
+            .unwrap_or_else(|| panic!("a published name is hierarchical: {}", self.name));
+        above.to_string()
     }
 }
 
@@ -246,9 +298,9 @@ fn layer_version_named(region: &str, arn: &str) -> Result<(String, i64), String>
     Ok((name.to_string(), version))
 }
 
-/// RULE: the published parameter of each architecture level is served in every Region and
-/// resolves to the ARN of a layer version Lambda itself serves there — the by-ARN read answers
-/// for it, and a function mounts it without the account having published a layer of its own.
+/// RULE: the published parameter of each name is served in every Region and resolves to the ARN
+/// of a layer version Lambda itself serves there — the by-ARN read answers for it, and a
+/// function mounts it without the account having published a layer of its own.
 #[tokio::test]
 async fn the_published_extension_parameter_resolves_to_a_layer_version_lambda_serves() {
     let router = emulator();
@@ -328,7 +380,7 @@ async fn the_published_extension_parameter_resolves_to_a_layer_version_lambda_se
 
             // And a function MOUNTS it: the ARN a client resolved by name is a layer version
             // `Layers` accepts, reported back on the function's own configuration.
-            let function = format!("xpub-extension-{region}-{index}");
+            let function = format!("xpub-layer-{region}-{index}");
             let (status, code, created) = lambda(
                 &router,
                 region,
@@ -384,17 +436,21 @@ async fn the_published_extension_parameter_resolves_to_a_layer_version_lambda_se
 
 /// RULE: a published name resolves through every read of Parameter Store that can reach it —
 /// the batch read reports it beside the names it could not resolve, and the hierarchy read
-/// reports exactly the names published under the path it was given.
+/// reports exactly the names published under the path it was given, whichever publisher's form
+/// those names carry.
 #[tokio::test]
 async fn every_read_of_parameter_store_reaches_the_published_hierarchy() {
     let router = emulator();
     let region = REGIONS[0];
     let published: BTreeSet<String> = ROWS.iter().map(Row::parameter).collect();
-    // A name of the same hierarchy under an architecture level nothing is published for.
-    let unpublished = format!("{PUBLISHED_PATH}/sparc64/{LATEST_LEAF}");
+    // One name of each publisher's own form that nothing is published under.
+    let unpublished: BTreeSet<String> = NAMESPACES
+        .iter()
+        .map(|(_, absent)| (*absent).to_string())
+        .collect();
 
     let mut asked: Vec<String> = published.iter().cloned().collect();
-    asked.push(unpublished.clone());
+    asked.extend(unpublished.iter().cloned());
     let (status, code, batch) =
         ssm(&router, region, "GetParameters", &json!({ "Names": asked })).await;
     assert_eq!(
@@ -408,36 +464,44 @@ async fn every_read_of_parameter_store_reaches_the_published_hierarchy() {
         "case \"the batch read\": expected every published name resolved, got {batch}"
     );
     assert_eq!(
-        batch["InvalidParameters"]
-            .as_array()
-            .map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<&str>>()),
-        Some(vec![unpublished.as_str()]),
-        "case \"the batch read\": expected only the unpublished name reported invalid, got \
+        batch["InvalidParameters"].as_array().map(|list| list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<BTreeSet<String>>()),
+        Some(unpublished.clone()),
+        "case \"the batch read\": expected only the unpublished names reported invalid, got \
          {batch}"
     );
 
-    let (status, code, recursive) = ssm(
-        &router,
-        region,
-        "GetParametersByPath",
-        &json!({ "Path": PUBLISHED_PATH, "Recursive": true }),
-    )
-    .await;
-    assert_eq!(
-        (status, code.as_str()),
-        (200, ""),
-        "case \"the recursive hierarchy read\": expected HTTP 200, got {status} {code:?}: \
-         {recursive}"
-    );
-    assert_eq!(
-        names(&recursive["Parameters"], "the recursive hierarchy read"),
-        published,
-        "case \"the recursive hierarchy read\": expected exactly the published names, got \
-         {recursive}"
-    );
+    for (namespace, _absent) in NAMESPACES {
+        let case = format!("the recursive read of {namespace}");
+        let (status, code, recursive) = ssm(
+            &router,
+            region,
+            "GetParametersByPath",
+            &json!({ "Path": namespace, "Recursive": true }),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (200, ""),
+            "case {case:?}: expected HTTP 200, got {status} {code:?}: {recursive}"
+        );
+        let under: BTreeSet<String> = ROWS
+            .iter()
+            .filter(|row| row.namespace == *namespace)
+            .map(Row::parameter)
+            .collect();
+        assert_eq!(
+            names(&recursive["Parameters"], &case),
+            under,
+            "case {case:?}: expected exactly the names published there, got {recursive}"
+        );
+    }
 
     for row in ROWS {
-        let level = format!("{PUBLISHED_PATH}/{}", row.level);
+        let level = row.hierarchy();
         let (status, code, listed) = ssm(
             &router,
             region,
@@ -452,37 +516,44 @@ async fn every_read_of_parameter_store_reaches_the_published_hierarchy() {
              {listed}",
             row.case
         );
+        let at_level: BTreeSet<String> = ROWS
+            .iter()
+            .filter(|other| other.hierarchy() == level)
+            .map(Row::parameter)
+            .collect();
         assert_eq!(
             names(&listed["Parameters"], row.case),
-            BTreeSet::from([row.parameter()]),
-            "case {:?}: expected the one name published at {level}, got {listed}",
+            at_level,
+            "case {:?}: expected the names published at {level}, got {listed}",
             row.case
         );
     }
 }
 
-/// RULE: only the names AWS publishes are served — a name of the same hierarchy that nothing
-/// is published under is reported absent, and a layer version ARN of a layer nothing published
-/// is served by neither the by-ARN read nor a function's `Layers`.
+/// RULE: only the names AWS publishes are served — a name of a published hierarchy that nothing
+/// is published under is reported absent, whichever publisher's form it carries, and a layer
+/// version ARN of a layer nothing published is served by neither the by-ARN read nor a
+/// function's `Layers`.
 #[tokio::test]
 async fn nothing_unpublished_is_served_under_the_hierarchy() {
     let router = emulator();
     let region = REGIONS[0];
 
-    let unpublished = format!("{PUBLISHED_PATH}/sparc64/{LATEST_LEAF}");
-    let (status, code, refused) = ssm(
-        &router,
-        region,
-        "GetParameter",
-        &json!({ "Name": unpublished }),
-    )
-    .await;
-    assert_eq!(
-        (status, code.as_str()),
-        (400, "ParameterNotFound"),
-        "case \"an architecture level nothing is published under\": expected the modelled \
-         not-found, got {status} {code:?}: {refused}"
-    );
+    for (namespace, unpublished) in NAMESPACES {
+        let case = format!("a name of {namespace} nothing is published under");
+        let (status, code, refused) = ssm(
+            &router,
+            region,
+            "GetParameter",
+            &json!({ "Name": unpublished }),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "ParameterNotFound"),
+            "case {case:?}: expected the modelled not-found, got {status} {code:?}: {refused}"
+        );
+    }
 
     let absent = format!("arn:aws:lambda:{region}:{ACCOUNT}:layer:{X86_LAYER}-NoSuchBuild:1");
     let (status, code, answered) = lambda(

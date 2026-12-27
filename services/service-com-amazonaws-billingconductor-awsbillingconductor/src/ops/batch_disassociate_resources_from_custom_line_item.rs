@@ -184,34 +184,6 @@ fn failed(arn: &str, reason: &str, message: String) -> DisassociateResourceRespo
     }
 }
 
-/// Apply a disassociation of the billing periods `removed` names to the stored
-/// association at `index`, and report what it did.
-///
-/// The range is half-open, so the association keeps every period outside it: a range
-/// bounded on both sides takes only the periods between its bounds and the association
-/// RESUMES at the exclusive end, while an open-ended range (and the span from the
-/// current billing period on that a request naming no range disassociates over) takes
-/// every period from its start on.
-/// An association left in effect in no period at all is dropped, and one the range
-/// shares no period with is left exactly as it is, so a retry of the same request
-/// changes nothing. A removal the store's bound on an association's separate stretches
-/// of billing periods refuses writes nothing
-/// ([`crate::state::ResourceAssociationRecord::remove_periods`]).
-fn apply_disassociation(
-    associations: &mut Vec<crate::state::ResourceAssociationRecord>,
-    index: usize,
-    removed: &crate::state::BillingPeriodSpan,
-) -> crate::state::PeriodsRemoval {
-    let Some(association) = associations.get_mut(index) else {
-        return crate::state::PeriodsRemoval::Unchanged;
-    };
-    let outcome = association.remove_periods(removed);
-    if association.is_empty() {
-        associations.remove(index);
-    }
-    outcome
-}
-
 /// The `BatchDisassociateResourcesFromCustomLineItem` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -384,35 +356,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Ok(resource_arn) => resource_arn,
             };
+            // Taking billing periods out of a resource association is the crate's ONE
+            // rule ([`crate::state::remove_association_periods`]), asked here for the
+            // association carrying this resource's ARN — at most one record does, since
+            // a further association of a resource the item already holds widens that
+            // record rather than adding a second. The range is half-open, so the
+            // association keeps every period outside it: a range bounded on both sides
+            // takes only the periods between its bounds and the association RESUMES at
+            // the exclusive end, while an open-ended range (and the span from the current
+            // billing period on that a request naming no range disassociates over) takes
+            // every period from its start on.
+            //
             // `@idempotent`: an item that holds no association for the resource is
             // already disassociated from it, so the element succeeds and nothing is
-            // written — which is also how a retry of a call that succeeded answers.
-            if let Some(index) = target
-                .associated_resources
-                .iter()
-                .position(|association| association.arn == resource_arn)
-            {
-                match apply_disassociation(&mut target.associated_resources, index, &removed) {
-                    crate::state::PeriodsRemoval::Changed => {
-                        target.last_modified_time_millis = now;
-                        changed = true;
-                    }
-                    crate::state::PeriodsRemoval::Unchanged => {}
-                    // One stretch of billing periods more than a stored association
-                    // may be in effect over is a limit this resource's element cannot
-                    // get around, and nothing of it was written.
-                    crate::state::PeriodsRemoval::AtSpanLimit => {
-                        failures.push(failed(
-                            requested,
-                            "SERVICE_LIMIT_EXCEEDED",
-                            format!(
-                                "the association of {resource_arn} is in effect over at most {} \
-                                 separate ranges of billing periods",
-                                crate::state::MAX_BILLING_PERIOD_SPANS
-                            ),
-                        ));
-                        continue;
-                    }
+            // written — the `Unchanged` a removal sharing no billing period with the
+            // association answers too, which is how a retry of a call that succeeded
+            // answers.
+            match crate::state::remove_association_periods(
+                &mut target.associated_resources,
+                &removed,
+                |association| association.arn == resource_arn,
+            ) {
+                crate::state::PeriodsRemoval::Changed => {
+                    target.last_modified_time_millis = now;
+                    changed = true;
+                }
+                crate::state::PeriodsRemoval::Unchanged => {}
+                // One stretch of billing periods more than a stored association
+                // may be in effect over is a limit this resource's element cannot
+                // get around, and nothing of it was written.
+                crate::state::PeriodsRemoval::AtSpanLimit => {
+                    failures.push(failed(
+                        requested,
+                        "SERVICE_LIMIT_EXCEEDED",
+                        format!(
+                            "the association of {resource_arn} is in effect over at most {} \
+                             separate ranges of billing periods",
+                            crate::state::MAX_BILLING_PERIOD_SPANS
+                        ),
+                    ));
+                    continue;
                 }
             }
             disassociated.push(DisassociateResourceResponseElement {

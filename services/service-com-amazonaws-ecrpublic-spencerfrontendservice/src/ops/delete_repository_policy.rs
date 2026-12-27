@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The two 400s this operation distinguishes: the repository itself is absent, or
         // it exists and carries no policy. Checked in that order, because the second
         // question is only meaningful once the repository is known to exist.
-        let Some(repository) = store.repositories.get_mut(&input.repository_name) else {
+        let Some(repository) = store.repository_by_name_mut(&input.repository_name) else {
             let message = store.repository_not_found_message(&input.repository_name);
             return Err(
                 DeleteRepositoryPolicyErrorModeled::RepositoryNotFoundException(

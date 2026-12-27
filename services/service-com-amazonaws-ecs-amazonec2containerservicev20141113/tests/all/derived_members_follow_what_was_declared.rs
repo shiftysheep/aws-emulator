@@ -4,18 +4,20 @@
 //! actually declared:
 //!
 //! 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//!    your task") carries one container-agent capability per FEATURE the revision declares
-//!    and the attributes the network stack
+//!    your task") carries one container-agent capability per FEATURE the revision declares,
+//!    the API version the container-create call is made at where a container instance can run
+//!    the revision at all, and the attributes the network stack
 //!    its containers are created on needs (that stack's floor for `host`, the floor and the
 //!    interface capability for `awsvpc`, nothing further for the virtualized stack `bridge`,
 //!    the documented default, and `none` give it) — and NOTHING else, so a revision that
-//!    declares no such feature on the virtualized stack requires no attribute at all. A revision
+//!    declares no such feature on the virtualized stack requires that create version alone. A
+//!    revision
 //!    whose containers accept fault-injection requests
 //!    (`RegisterTaskDefinition$enableFaultInjection`: "Enables fault injection ... and
 //!    allows for fault injection requests to be accepted from the task's containers") needs
 //!    the agent capability that serves them, and a revision that leaves the feature off does
 //!    not.
-//! 2. `Service$availabilityZoneRebalancing` changes only where a request names it
+//! 2. `Service$availabilityZoneRebalancing` is resolved from the value a request SET
 //!    (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`:
 //!    "For create service requests, when no value is specified for
 //!    AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
@@ -55,6 +57,7 @@ const PRIVILEGED: &str = "com.amazonaws.ecs.capability.privileged-container";
 const SECRETS_ASM_ENVIRONMENT: &str = "ecs.capability.secrets.asm.environment-variables";
 const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The two values `AvailabilityZoneRebalancing` declares.
@@ -118,7 +121,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     AttributeRow {
         case: "bridge, with no feature declared",
@@ -126,7 +129,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     AttributeRow {
         case: "none, with no feature declared",
@@ -134,7 +137,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     AttributeRow {
         case: "host, whose task is attached to the instance's own network stack",
@@ -142,7 +145,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_18],
+        expected: &[DOCKER_1_21, DOCKER_1_18],
     },
     AttributeRow {
         case: "awsvpc, whose task is allocated an interface of its own",
@@ -150,7 +153,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     AttributeRow {
         case: "one Secrets Manager secret and nothing else",
@@ -158,7 +161,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: asm_secret,
         execution_role: true,
         fault_injection: false,
-        expected: &[SECRETS_ASM_ENVIRONMENT],
+        expected: &[SECRETS_ASM_ENVIRONMENT, DOCKER_1_21],
     },
     AttributeRow {
         case: "one privileged container and nothing else",
@@ -166,7 +169,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: privileged,
         execution_role: false,
         fault_injection: false,
-        expected: &[PRIVILEGED],
+        expected: &[PRIVILEGED, DOCKER_1_21],
     },
     AttributeRow {
         case: "an image a registry serves only to an authenticated principal",
@@ -174,7 +177,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: ecr_image,
         execution_role: false,
         fault_injection: false,
-        expected: &[ECR_AUTH],
+        expected: &[ECR_AUTH, DOCKER_1_21],
     },
     AttributeRow {
         case: "fault injection on a task attached to the instance's own network stack",
@@ -182,7 +185,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: true,
-        expected: &[FAULT_INJECTION, DOCKER_1_18],
+        expected: &[DOCKER_1_21, FAULT_INJECTION, DOCKER_1_18],
     },
     AttributeRow {
         case: "fault injection on a task with an interface of its own",
@@ -190,7 +193,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: true,
-        expected: &[FAULT_INJECTION, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, FAULT_INJECTION, DOCKER_1_18, TASK_ENI],
     },
 ];
 
@@ -280,12 +283,12 @@ struct RebalancingRow {
 
 const REBALANCING_ROWS: &[RebalancingRow] = &[
     RebalancingRow {
-        case: "neither call names a value: the update defaults to the existing service's value",
+        case: "neither call names a value: the update settles the member nobody set",
         created_with: None,
         updated_with: None,
         update_carries: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     RebalancingRow {
         case: "neither call names a value, the update carrying nothing else either",
@@ -293,7 +296,7 @@ const REBALANCING_ROWS: &[RebalancingRow] = &[
         updated_with: None,
         update_carries: None,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     RebalancingRow {
         case: "the create names the off position, which the update keeps",
@@ -347,11 +350,11 @@ async fn described_rebalancing(
     )
 }
 
-/// RULE 2: an update that names no `availabilityZoneRebalancing` reports the value the service
-/// already carries — the one a request set on it, or the one its create resolved — and the
-/// value it leaves is what every later read reports.
+/// RULE 2: an update that names no `availabilityZoneRebalancing` resolves the member from the
+/// value a request SET on the service — that value, or the off position when none ever did — and
+/// the value it leaves is what every later read reports.
 #[tokio::test]
-async fn an_update_naming_no_rebalancing_reports_the_value_the_service_carries() {
+async fn an_update_naming_no_rebalancing_resolves_the_member_from_what_was_set() {
     let router = service();
     create_cluster(&router, CLUSTER, "setup").await;
     register_definition(&router, FAMILY, "setup").await;

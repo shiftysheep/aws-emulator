@@ -262,12 +262,14 @@ struct Answered {
 /// lookup of the run is asked with). What that reading holds decides the rest:
 ///
 /// * no address at all: the name does not exist as far as this resolver can establish, which
-///   is `NXDOMAIN` — carrying, where a zone of this emulator ESTABLISHED that absence, that
-///   zone's own `SOA` in the authority section ([`authority_of`]);
+///   is `NXDOMAIN` — carrying the `SOA` of the zone that establishes the absence in the
+///   authority section ([`negative_authority`]);
 /// * addresses: the alias chain the lookup passed through, as the `CNAME` records it is, and
 ///   then the addresses of the family the question asked about. A question about another type
 ///   of a name that DOES resolve is answered with no record of it and no error, which is what a
-///   name holding no record of the asked type answers.
+///   name holding no record of the asked type answers — and it carries that same `SOA`, because
+///   a NEGATIVE answer of either kind is one a resolver caches against the zone's authority
+///   (RFC 2308 §§2.2, 3).
 fn answered(
     inside: Option<&VpcAttachment>,
     served: Option<&AuthoritativeDnsPlane>,
@@ -281,17 +283,19 @@ fn answered(
     if resolved.addresses.is_empty() {
         return Answered {
             records: Vec::new(),
-            // A name a zone of this emulator ESTABLISHES the absence of is answered with that
-            // zone's own `SOA`, which is the record a resolver reads the negative-caching TTL
-            // off (`service_common::published_resource_names`, the register of the names
-            // services publish for their own resources).
-            authority: authority_of(served, &asked),
+            // The zone that ESTABLISHES the absence is cited, which is the record a resolver
+            // reads the negative-caching TTL off ([`negative_authority`]).
+            authority: negative_authority(served, &asked),
             additional: Vec::new(),
             code: RESPONSE_NAME_ERROR,
             authoritative: false,
         };
     }
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
+    // Whether the answer section carries a record of the type the question ASKED about: a name
+    // that resolves but holds none of them is answered NOERROR with nothing relevant in the
+    // answer section, which is the NODATA answer the authority section below belongs to.
+    let mut answered_the_type = false;
     // The chain is reported the way a server reports one: each name the lookup passed through
     // carries a `CNAME` to the name it stands for, and the addresses are held under the name
     // the chain ended at.
@@ -304,6 +308,9 @@ fn answered(
     for pair in chain.windows(2) {
         if let Some(record) = resource_record(pair[0], "CNAME", ANSWER_TTL_SECONDS, pair[1]) {
             records.push(record);
+            // A question ABOUT the alias is answered BY that record, so such an answer is a
+            // positive one and carries no negative-caching authority.
+            answered_the_type |= asked_about(question.qtype, "CNAME");
         }
     }
     for address in &resolved.addresses {
@@ -318,11 +325,20 @@ fn answered(
             &address.to_string(),
         ) {
             records.push(record);
+            answered_the_type = true;
         }
     }
     Answered {
+        // The AUTHORITY of the zone the name the chain ended at lies in, for an answer carrying
+        // no record of the asked type: a resolver caches such an answer against that zone's
+        // `SOA` exactly as it caches a name that does not exist ([`negative_authority`]), so a
+        // client is not left re-asking a question nothing will ever answer differently.
+        authority: if answered_the_type {
+            Vec::new()
+        } else {
+            negative_authority(served, &resolved.canonical)
+        },
         records,
-        authority: Vec::new(),
         additional: Vec::new(),
         code: RESPONSE_NO_ERROR,
         // A name of the zone THIS MACHINE holds is answered out of the authority this server
@@ -332,12 +348,76 @@ fn answered(
     }
 }
 
-/// The AUTHORITY section a negative answer for `asked` carries: the `SOA` of the zone that
-/// states the name does not exist, where a service of this emulator publishes names in such a
-/// zone ([`AuthoritativeDnsPlane::published_name_authority`]) or where a public hosted zone of
-/// this account establishes the absence itself ([`AuthoritativeDnsPlane::zone_answer`]), and
-/// empty otherwise — a name this resolver simply could not establish anything about has no
-/// authority to cite.
+/// The AUTHORITY section a NEGATIVE answer for `asked` carries: exactly one `SOA` record of the
+/// zone that establishes the absence, which is the record a resolver reads the negative-caching
+/// TTL off (RFC 2308 §3).
+///
+/// Carried by BOTH kinds of negative answer, because a resolver caches both against that one
+/// record: a name that does not exist (`NXDOMAIN`) and a name that exists and holds no record of
+/// the type asked about (NOERROR with nothing relevant in the answer section, RFC 2308 §2.2).
+///
+/// WHICH zone it is, is whichever one established the absence: the zone a service of this
+/// emulator publishes names in, or a public hosted zone of this account, as the server that
+/// answered stated it ([`authority_of`]) — and otherwise the zone THIS SERVER holds, for a name
+/// of this machine ([`announced_zone_soa`]). A name no zone reachable from here answers for has
+/// no authority to cite and carries none, because this resolver would be stating an authority it
+/// does not hold.
+fn negative_authority(
+    served: Option<&AuthoritativeDnsPlane>,
+    asked: &str,
+) -> Vec<ResourceRecord<'static>> {
+    let stated = authority_of(served, asked);
+    if !stated.is_empty() {
+        return stated;
+    }
+    announced_zone_soa(asked).into_iter().collect()
+}
+
+/// The `SOA` of the zone THIS SERVER holds the authority of, for a name of THIS MACHINE — the
+/// zone this emulator announces its own names in, which RFC 6761 reserves for the loopback
+/// interface the core binds its listeners on and which no server anywhere else answers for
+/// ([`within_the_announced_zone`], and the addresses and authorities of that interface the tree
+/// reads as names of it) — and `None` for a name of any other zone, which this server speaks for
+/// nothing about.
+fn announced_zone_soa(asked: &str) -> Option<ResourceRecord<'static>> {
+    if !speaks_for(asked) {
+        return None;
+    }
+    resource_record(
+        LOOPBACK_ZONE,
+        "SOA",
+        ANSWER_TTL_SECONDS,
+        &zone_authority(LOOPBACK_ZONE),
+    )
+}
+
+/// Whether THIS SERVER holds the authority a name is answered out of: a name in the zone this
+/// emulator announces its own names in ([`within_the_announced_zone`]), and every other spelling
+/// of this machine's own interface the tree reads as one of its names
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`, which is the reading
+/// the resolver itself answers such a name out of) — an address this emulator serves a resource
+/// at among them.
+fn speaks_for(asked: &str) -> bool {
+    within_the_announced_zone(asked)
+        || ::service_common::data_plane_addressing::names_the_loopback_interface(asked)
+}
+
+/// The `SOA` value this server states for `zone`: the server itself, the mailbox responsible for
+/// the zone and the spans a zone's authority carries ([`AUTHORITY_FIELDS`]), in the one form an
+/// `SOA` value is written in (RFC 1035 §3.3.13).
+///
+/// Written once, so the authority a question ABOUT the zone is answered with
+/// ([`announced_zone_authority`]) and the one a negative answer cites ([`announced_zone_soa`])
+/// cannot disagree.
+fn zone_authority(zone: &str) -> String {
+    format!("{NAME_SERVER_LABEL}.{zone} {HOSTMASTER_LABEL}.{zone} {AUTHORITY_FIELDS}")
+}
+
+/// The AUTHORITY stated by the zone that answered for `asked`: the `SOA` of the zone a service
+/// of this emulator publishes names in
+/// ([`AuthoritativeDnsPlane::published_name_authority`]) or of a public hosted zone of this
+/// account that establishes the absence itself ([`AuthoritativeDnsPlane::zone_answer`]), and
+/// empty where neither states one.
 fn authority_of(
     served: Option<&AuthoritativeDnsPlane>,
     asked: &str,
@@ -399,12 +479,9 @@ fn announced_zone_authority(asked: &str, qtype: QTYPE) -> Option<Answered> {
     let server = format!("{NAME_SERVER_LABEL}.{zone}");
     let records = match qtype {
         QTYPE::TYPE(TYPE::NS) => vec![resource_record(&zone, "NS", ANSWER_TTL_SECONDS, &server)?],
-        QTYPE::TYPE(TYPE::SOA) => vec![resource_record(
-            &zone,
-            "SOA",
-            ANSWER_TTL_SECONDS,
-            &format!("{server} {HOSTMASTER_LABEL}.{zone} {AUTHORITY_FIELDS}"),
-        )?],
+        QTYPE::TYPE(TYPE::SOA) => {
+            vec![resource_record(&zone, "SOA", ANSWER_TTL_SECONDS, &zone_authority(&zone))?]
+        }
         _other => return None,
     };
     Some(Answered {
@@ -427,11 +504,15 @@ fn announced_zone_authority(asked: &str, qtype: QTYPE) -> Option<Answered> {
 
 /// Whether a question of type `qtype` is asking about records of type `kind`: that type itself,
 /// or every type a name has (`QTYPE::ANY`).
+///
+/// The `CNAME` of an alias is a record of its own type: a question ABOUT an alias is answered by
+/// it, which is what tells such an answer from one carrying the chain on the way to an address.
 fn asked_about(qtype: QTYPE, kind: &str) -> bool {
     match qtype {
         QTYPE::ANY => true,
         QTYPE::TYPE(TYPE::A) => kind == "A",
         QTYPE::TYPE(TYPE::AAAA) => kind == "AAAA",
+        QTYPE::TYPE(TYPE::CNAME) => kind == "CNAME",
         _other => false,
     }
 }
@@ -557,6 +638,149 @@ mod tests {
                 carried,
                 expected.iter().map(|held| (*held).to_string()).collect::<Vec<String>>(),
                 "case {case:?}: expected the addresses {expected:?}, got {carried:?}"
+            );
+        }
+    }
+
+    /// One row of [`a_negative_answer_cites_the_authority_of_the_zone_it_came_out_of`]: a
+    /// question this server answers, and how many `SOA` records the authority section of the
+    /// answer carries.
+    struct AuthorityRow {
+        /// What the row is, named in every assertion it makes.
+        case: &'static str,
+        /// The name the question asks about.
+        asked: &'static str,
+        /// The type it asks for.
+        qtype: QTYPE,
+        /// The response code the client is answered with.
+        code: RCODE,
+        /// Whether the answer section carries a record at all.
+        answers: bool,
+        /// How many `SOA` records the authority section carries: exactly one for a negative
+        /// answer out of the zone this server holds, and none where it holds no authority to
+        /// cite.
+        authority: usize,
+    }
+
+    /// RULE: every NEGATIVE answer this server gives out of the zone it holds — a name that does
+    /// not exist, and a name that exists and holds no record of the type asked about — carries
+    /// exactly one `SOA` record of that zone in its authority section, which is the record a
+    /// resolver reads the negative-caching TTL off (RFC 2308 §§2.2, 3), while a positive answer
+    /// carries none.
+    ///
+    /// The rows span what the rule generalises over: both kinds of negative answer, the spellings
+    /// of a name of this machine the server answers for (the zone apex, a name under it, and an
+    /// address this emulator serves a resource at, which is what a control plane publishes), the
+    /// type asked about (both address families and a type no name here holds), and a name in no
+    /// zone this server speaks for.
+    #[test]
+    fn a_negative_answer_cites_the_authority_of_the_zone_it_came_out_of() {
+        let rows: &[AuthorityRow] = &[
+            AuthorityRow {
+                case: "the family a name of this machine holds an address of",
+                asked: "localhost",
+                qtype: QTYPE::TYPE(TYPE::A),
+                code: RCODE::NoError,
+                answers: true,
+                authority: 0,
+            },
+            AuthorityRow {
+                case: "the family it holds no address of",
+                asked: "localhost",
+                qtype: QTYPE::TYPE(TYPE::AAAA),
+                code: RCODE::NoError,
+                answers: false,
+                authority: 1,
+            },
+            AuthorityRow {
+                case: "a name under that zone, asked for the family it holds none of",
+                asked: "db.localhost",
+                qtype: QTYPE::TYPE(TYPE::AAAA),
+                code: RCODE::NoError,
+                answers: false,
+                authority: 1,
+            },
+            AuthorityRow {
+                case: "a type no name of that zone holds a record of",
+                asked: "localhost",
+                qtype: QTYPE::TYPE(TYPE::MX),
+                code: RCODE::NoError,
+                answers: false,
+                authority: 1,
+            },
+            AuthorityRow {
+                case: "an address this emulator serves a resource at, asked for AAAA",
+                asked: "127.0.0.1:43641",
+                qtype: QTYPE::TYPE(TYPE::AAAA),
+                code: RCODE::NoError,
+                answers: false,
+                authority: 1,
+            },
+            AuthorityRow {
+                case: "that same address asked for the family it answers at",
+                asked: "127.0.0.1:43641",
+                qtype: QTYPE::TYPE(TYPE::A),
+                code: RCODE::NoError,
+                answers: true,
+                authority: 0,
+            },
+            AuthorityRow {
+                case: "a name in no zone this server speaks for",
+                asked: "nothing.example.invalid",
+                qtype: QTYPE::TYPE(TYPE::A),
+                code: RCODE::NameError,
+                answers: false,
+                authority: 0,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let answered = reply(None, None, &query(row.asked, row.qtype))
+                .unwrap_or_else(|| panic!("case {case:?}: the query is answered"));
+            let parsed = Packet::parse(&answered)
+                .unwrap_or_else(|error| panic!("case {case:?}: the reply parses: {error}"));
+            assert_eq!(
+                parsed.rcode(),
+                row.code,
+                "case {case:?}: expected {:?}, got {:?}",
+                row.code,
+                parsed.rcode()
+            );
+            assert_eq!(
+                !parsed.answers.is_empty(),
+                row.answers,
+                "case {case:?}: expected the answer section to carry a record {}, got {:?}",
+                row.answers,
+                parsed.answers
+            );
+            let soa: Vec<&ResourceRecord<'_>> = parsed
+                .name_servers
+                .iter()
+                .filter(|record| matches!(record.rdata, ::simple_dns::rdata::RData::SOA(_)))
+                .collect();
+            assert_eq!(
+                soa.len(),
+                row.authority,
+                "case {case:?}: expected {} SOA record(s) in the authority section, got {:?}",
+                row.authority,
+                parsed.name_servers
+            );
+            // The record a resolver caches the negative answer against: the zone's own `SOA`,
+            // owned by that zone and carrying the seven fields such a value is written with.
+            let Some(cited) = ::service_common::dns_record_wire::read_zone_authority(
+                &parsed.name_servers,
+            ) else {
+                continue;
+            };
+            assert_eq!(
+                cited.zone.trim_end_matches('.'),
+                LOOPBACK_ZONE,
+                "case {case:?}: expected the authority of the zone this server holds, got {cited:?}"
+            );
+            assert_eq!(
+                cited.start_of_authority,
+                zone_authority(LOOPBACK_ZONE),
+                "case {case:?}: expected the zone's own authority, got {cited:?}"
             );
         }
     }

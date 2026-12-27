@@ -332,6 +332,10 @@ async fn every_step_of_the_walk_is_reported_with_what_the_walk_did() {
     let (router, engine) = service();
     runbook(&router, "Branching", &branching_runbook()).await;
     let id = started(&router, "a branching start", &json!({"DocumentName": "Branching"})).await;
+    // Nothing may pick the execution up while the report below is being asserted: the service
+    // performs that transition on its own clock a span after the start, so the span is pinned
+    // through the store here rather than raced ([`crate::automation_step_actions::hold_pickup`]).
+    crate::automation_step_actions::hold_pickup(&engine, REGION, &id);
 
     // Nothing has picked the execution up yet, so no step has run: every step is reported
     // `Pending`, with neither a window nor resolved inputs.

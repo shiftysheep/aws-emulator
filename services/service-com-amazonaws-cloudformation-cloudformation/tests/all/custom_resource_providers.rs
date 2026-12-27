@@ -110,21 +110,24 @@ struct Awaiting<'a> {
 
 /// The ONE walk of a stack's barriers every reader below goes through: the stack's id, the
 /// request it is waiting for an answer to, the physical id that barrier carries and the
-/// resource it is about.
+/// resource it is about — every barrier that matches, in the order the stack holds them.
 ///
 /// One walk, so no suite can disagree about which barrier is awaited; what each reader needs
 /// of it is stated as an [`Awaiting`] rather than as a walk of its own.
-fn awaited(
+fn awaited_all(
     engine: &Arc<engine::InMemoryEngine>,
     stack_name: &str,
     awaiting: Awaiting<'_>,
-) -> Option<(String, custom_resource::ProviderRequest, String, String)> {
+) -> Vec<(String, custom_resource::ProviderRequest, String, String)> {
     let held = store(engine);
     let held = held.lock();
-    let stack = held
+    let Some(stack) = held
         .stacks
         .iter()
-        .find(|stack| stack.stack_name == stack_name)?;
+        .find(|stack| stack.stack_name == stack_name)
+    else {
+        return Vec::new();
+    };
     stack
         .stabilisations
         .iter()
@@ -135,7 +138,7 @@ fn awaited(
                 .is_none_or(|logical_id| barrier.logical_id == logical_id)
         })
         .filter(|barrier| !awaiting.unanswered || barrier.provider_response.is_none())
-        .find_map(|barrier| {
+        .filter_map(|barrier| {
             let request = barrier.provider_request.clone()?;
             awaiting
                 .request_type
@@ -149,6 +152,41 @@ fn awaited(
                     )
                 })
         })
+        .collect()
+}
+
+/// The FIRST barrier of [`awaited_all`] — what a reader after one request needs.
+fn awaited(
+    engine: &Arc<engine::InMemoryEngine>,
+    stack_name: &str,
+    awaiting: Awaiting<'_>,
+) -> Option<(String, custom_resource::ProviderRequest, String, String)> {
+    awaited_all(engine, stack_name, awaiting).into_iter().next()
+}
+
+/// EVERY provider request `stack_name` is waiting for an answer to that nothing has answered
+/// yet, whichever resource each one is about: the stack's id, the request, and the logical id
+/// it names.
+///
+/// `pub` for the reason the readers around it are: a suite whose stack holds more than one
+/// resource answers each request the operation sent, and the walk that says which requests
+/// those are is this module's ([`awaited_all`]) rather than a second one of its own.
+pub fn unanswered_requests(
+    engine: &Arc<engine::InMemoryEngine>,
+    stack_name: &str,
+) -> Vec<(String, custom_resource::ProviderRequest, String)> {
+    awaited_all(
+        engine,
+        stack_name,
+        Awaiting {
+            logical_id: None,
+            request_type: None,
+            unanswered: true,
+        },
+    )
+    .into_iter()
+    .map(|(stack_id, request, _, logical_id)| (stack_id, request, logical_id))
+    .collect()
 }
 
 /// The provider request this emulator is waiting for an answer to about `logical_id` of

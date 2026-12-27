@@ -32,14 +32,18 @@
 //! * a member of a STRUCTURE inside an element is stated by its own member name
 //!   (`imageIds.1.member.imageTag` is the `imageTag` of an identifier the request listed).
 //!
-//! One member carries a rule the model does not: an image TAG is admitted from the
-//! character set an ECR tag is composed of, and a tag built from any other character — or from
-//! no character at all — is refused as that expression, at the tag parameter
-//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`] and
-//! [`an_empty_image_tag_is_stated_as_the_tag_expression`]), with the whole admitted set still
-//! stored and read back ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]). The
-//! tag's modelled CEILING is not that rule's to state: a long tag of admitted characters keeps
-//! the modelled clause, at the whole path the validating walk built to the member.
+//! One member carries a rule the model does not: an image TAG the service's own validation is
+//! handed — the tag a push applies, an entry of the identifier LIST — is admitted from the
+//! character set an ECR tag is composed of, and a tag built from any other character is refused
+//! as that expression, at the tag parameter
+//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`]), with the whole
+//! admitted set still stored and read back
+//! ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]). The MODELLED bounds of the
+//! tag nested in the single `imageId` identifier are not that rule's to state: they keep the
+//! modelled clause, at the whole path the validating walk built to the member
+//! ([`an_empty_image_tag_is_stated_by_the_validation_that_reads_its_carrier`] and
+//! [`a_single_identifier_s_tag_is_judged_by_the_modelled_constraints_alone`]), and so
+//! does a long tag of admitted characters wherever it was carried.
 //!
 //! The `@pattern` half of that template carries a rule of its own, pinned over every
 //! pattern-constrained value class this model declares
@@ -100,7 +104,8 @@ const MARKETPLACE_PRODUCT_ELEMENTS: &[&str] = &[
 /// The character set an ECR image tag is composed of — letters, digits and the three
 /// separators — which the model does NOT carry (`smithy_query(query="shape",
 /// shape="ImageTag")` declares `@length(1..300)` and no pattern), so the service's own
-/// grammar is what a refusal names.
+/// grammar is what a refusal names for the tags that validation is handed as values of their
+/// own.
 const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
 
 /// The modelled ceiling on an image tag (`smithy_query(query="shape", shape="ImageTag")`),
@@ -108,8 +113,10 @@ const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
 const IMAGE_TAG_MAX: usize = 300;
 
 /// The modelled FLOOR on an image tag, from the same `@length(1..300)`: the bound an empty tag
-/// is under, which the service's own tag expression — whose `+` matches no empty value — is
-/// what it is STATED by.
+/// is under. Which rule a refusal STATES for a value under it follows the carrier the model
+/// declares — the service's own expression (whose `+` matches no empty value) for the tags that
+/// validation is handed as values of their own, the modelled requirement for a member of the
+/// single `imageId` structure.
 const IMAGE_TAG_MIN: usize = 1;
 
 /// A well-formed upload id, which `CompleteLayerUpload` needs before its `layerDigests` are
@@ -765,9 +772,13 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
 async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
     // The ways a tag falls outside the character set an ECR tag is composed of: a character no
     // run admits (punctuation, a path separator, a reference separator), whitespace, a
-    // non-ASCII letter, and the EMPTY tag the expression's `+` cannot match either — each one
-    // carried by every operation of this API that is handed a tag, since the rule is the tag's
-    // and not the operation's.
+    // non-ASCII letter — each one carried by every position this validation is HANDED a tag at,
+    // since the rule is the tag's and not the operation's. Two values are not among the rows:
+    // the EMPTY tag, which is under the member's modelled floor as well, so which of the two
+    // rules states it depends on the carrier
+    // ([`an_empty_image_tag_is_stated_by_the_validation_that_reads_its_carrier`]); and the tag
+    // of a single `imageId`, which this validation is not handed at all
+    // ([`a_single_identifier_s_tag_is_judged_by_the_modelled_constraints_alone`]).
     let outside = [
         ("a space between words", "two words".to_string()),
         ("a reference separator", "repo:tag".to_string()),
@@ -775,7 +786,6 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
         ("a plus", "1.0+build".to_string()),
         ("a non-ASCII letter", "versión".to_string()),
         ("a tag of one character outside the set", "!".to_string()),
-        ("a tag of no characters at all", String::new()),
     ];
     let expected = clause(
         "imageTag",
@@ -805,16 +815,6 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
                 }),
             ),
             (
-                "the identifier of a single-image write",
-                "SetImageStatus",
-                json!({
-                    "repositoryName": "team/app",
-                    "repositoryType": "PREMIUM",
-                    "imageId": {"imageTag": tag},
-                    "status": "ACTIVE",
-                }),
-            ),
-            (
                 "the tag a push applies",
                 "PutImage",
                 json!({
@@ -835,24 +835,37 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
     }
 }
 
+/// The member path the validating walk builds to the tag of the SINGLE identifier a request
+/// names one image by, which is the path a modelled bound on that member is stated at.
+const SINGLE_IDENTIFIER_TAG: &str = "imageId.imageTag";
+
+/// RULE: an empty tag is under the member's modelled `@length` floor AND outside the
+/// expression this service holds the tags it is handed to, and WHICH of the two states it is
+/// decided by the carrier the model declares for the value:
+///
+/// * a tag the service's own validation is handed as a value — the tag a push applies, an
+///   entry of an identifier LIST it walks entry by entry — is stated by that validation, in
+///   its own words at the bare tag parameter, whatever position the request carried it at;
+/// * a tag nested in the single `imageId` STRUCTURE a request names one image by is taken
+///   apart by nothing ahead of the modelled walk, so the MODELLED requirement states it, at
+///   the whole dotted path that walk built to the member.
+///
+/// The rows differ along that carrier — a single identifier on each operation that takes one,
+/// an entry of a list at the first and at a later position, the push's own parameter — and the
+/// bound stated for the modelled half is read off the model
+/// (`smithy_query(query="shape", shape="ImageTag")`: `@length(1..300)`), not off a recording.
 #[tokio::test]
-async fn an_empty_image_tag_is_stated_as_the_tag_expression() {
-    // A tag with no characters at all satisfies no expression, and the expression this service
-    // holds every tag to is the rule it is stated by: the clause names the TAG PARAMETER and
-    // quotes that expression, wherever the request carried the value — which is what the rows
-    // differ along: a member of a single identifier, the same member inside the first and a
-    // later element of an identifier LIST, and the top-level member a push applies. The
-    // modelled floor is the same bound by another name, so no clause states it instead.
-    let expected = clause(
+async fn an_empty_image_tag_is_stated_by_the_validation_that_reads_its_carrier() {
+    let as_the_expression = clause(
         "imageTag",
         &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
     );
-    assert_eq!(
-        IMAGE_TAG_MIN, 1,
-        "the modelled floor and the expression bound the same empty value, got {IMAGE_TAG_MIN}"
+    let as_the_modelled_floor = clause(
+        SINGLE_IDENTIFIER_TAG,
+        &format!("Member must have length greater than or equal to {IMAGE_TAG_MIN}"),
     );
-    // (case, the operation, the request)
-    let carriers: Vec<(&str, &str, Value)> = vec![
+    // (case, the operation, the request, the clause the message must be)
+    let carriers: Vec<(&str, &str, Value, &String)> = vec![
         (
             "the identifier of a single-image write",
             "SetImageStatus",
@@ -862,11 +875,23 @@ async fn an_empty_image_tag_is_stated_as_the_tag_expression() {
                 "imageId": {"imageTag": ""},
                 "status": "ACTIVE",
             }),
+            &as_the_modelled_floor,
+        ),
+        (
+            "the identifier of a single-image read",
+            "DescribeImageScanFindings",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "PREMIUM",
+                "imageId": {"imageTag": ""},
+            }),
+            &as_the_modelled_floor,
         ),
         (
             "an identifier list entry",
             "DescribeImages",
             json!({"repositoryName": "team/app", "imageIds": [{"imageTag": ""}]}),
+            &as_the_expression,
         ),
         (
             "the second identifier of a list",
@@ -875,6 +900,7 @@ async fn an_empty_image_tag_is_stated_as_the_tag_expression() {
                 "repositoryName": "team/app",
                 "imageIds": [{"imageTag": "well-formed"}, {"imageTag": ""}],
             }),
+            &as_the_expression,
         ),
         (
             "the tag a push applies",
@@ -884,21 +910,104 @@ async fn an_empty_image_tag_is_stated_as_the_tag_expression() {
                 "imageManifest": image_manifest("empty-tag", 1, &[]),
                 "imageTag": "",
             }),
+            &as_the_expression,
         ),
     ];
 
-    for (case, operation, body) in carriers {
+    for (case, operation, body, expected) in carriers {
         let actual = refusal_message(operation, body, case).await;
         assert_eq!(
-            actual, expected,
+            &actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"
         );
-        // The clause is the service's own, so it never states the walk's whole path to the
-        // position the value arrived at.
+        // Neither clause states the walk's step INTO a collection: a position and the
+        // `member` segment after it are no parameter of this API.
         assert!(
             !actual.contains(".member."),
-            "case {case:?}: expected the tag parameter alone, got {actual:?}"
+            "case {case:?}: expected no collection step in the member path, got {actual:?}"
         );
+    }
+}
+
+/// RULE: the tag of the SINGLE `imageId` identifier a request names one image by is judged by
+/// the MODELLED constraints alone — a value outside `ImageTag`'s `@length` is refused as that
+/// constraint's own requirement at the dotted member path, and a value inside it is carried
+/// into the operation's own work whatever characters it is built from, since the model declares
+/// no expression for the member.
+///
+/// The rows differ along what the rule generalises over: each bound the model declares
+/// (`smithy_query(query="shape", shape="ImageTag")`: `@length(1..300)`), the value just past
+/// each, and a value INSIDE the bounds built from characters the service's own tag expression
+/// does not admit — the one the model is silent about, which no clause may refuse.
+#[tokio::test]
+async fn a_single_identifier_s_tag_is_judged_by_the_modelled_constraints_alone() {
+    let at_the_floor = "v".repeat(IMAGE_TAG_MIN);
+    let at_the_ceiling = "t".repeat(IMAGE_TAG_MAX);
+    let past_the_ceiling = "t".repeat(IMAGE_TAG_MAX + 1);
+    // (case, the tag, the clause a refusal must be, or `None` where the model admits the tag)
+    let rows: Vec<(&str, &str, Option<String>)> = vec![
+        (
+            "a tag under the floor",
+            "",
+            Some(clause(
+                SINGLE_IDENTIFIER_TAG,
+                &format!("Member must have length greater than or equal to {IMAGE_TAG_MIN}"),
+            )),
+        ),
+        ("a tag at the floor", at_the_floor.as_str(), None),
+        ("a tag at the ceiling", at_the_ceiling.as_str(), None),
+        (
+            "a tag one character past the ceiling",
+            past_the_ceiling.as_str(),
+            Some(clause(
+                SINGLE_IDENTIFIER_TAG,
+                &format!("Member must have length less than or equal to {IMAGE_TAG_MAX}"),
+            )),
+        ),
+        ("a tag carrying a space", "two words", None),
+        ("a tag carrying a reference separator", "repo:tag", None),
+        ("a tag carrying a non-ASCII letter", "versión", None),
+    ];
+
+    for (case, tag, refused_as) in rows {
+        let router = service();
+        let request = json!({
+            "repositoryName": "team/app",
+            "repositoryType": "PREMIUM",
+            "imageId": {"imageTag": tag},
+            "status": "ACTIVE",
+        });
+        match refused_as {
+            Some(expected) => {
+                let actual = refusal_message_on(&router, "SetImageStatus", request, case).await;
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {expected:?}, got {actual:?}"
+                );
+            }
+            None => {
+                // The premium repository such a tag would be resolved inside cannot be created
+                // through this API yet (`CreatePremiumRepository` is a scaffold stub), so what
+                // the answer must show is that validation let the value THROUGH: the operation's
+                // own work answers about the repository it could not find, naming no parameter.
+                let (status, parsed) = call(&router, "SetImageStatus", request).await;
+                let wire_type = parsed["__type"].as_str().unwrap_or_default().to_string();
+                assert!(
+                    !wire_type.contains("InvalidParameterException"),
+                    "case {case:?}: expected a tag the model admits to pass validation, \
+                     got {status} with {parsed}"
+                );
+                // What such a tag reaches is the operation's own work, which answers about
+                // the repository or the image it could not find, not about a parameter.
+                assert!(
+                    !parsed["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("Invalid parameter at"),
+                    "case {case:?}: expected no constraint clause, got {status} with {parsed}"
+                );
+            }
+        }
     }
 }
 

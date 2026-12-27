@@ -191,19 +191,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DOMAIN_STATUS_AVAILABLE, MAX_DESIGNATIONS_PER_DOMAIN,
         };
 
-        // The policy is the designation: `CedarDesignationPolicy` is "A Cedar permit policy"
-        // and the model constrains only its LENGTH, so whether the text is one is decided
-        // here — before the store is even reached, since it is a property of the request
-        // alone — and a text that is not one is bad input.
-        if let Some(refusal) = designation_policy_refusal(&input.policy) {
-            return Err(
-                CreateDesignationErrorModeled::ValidationException(ValidationException {
-                    message: refusal,
-                })
-                .into(),
-            );
-        }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateDesignationErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -213,13 +200,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = now_ms();
         store.settle_clock(now);
 
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a caller
-        // holds none on an identifier this store serves no domain for, and the request is
-        // denied before any resource lookup rather than reported as a miss.
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(
                 CreateDesignationErrorModeled::AccessDeniedException(AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),
+                })
+                .into(),
+            );
+        }
+
+        // The policy is the designation: `CedarDesignationPolicy` is "A Cedar permit policy"
+        // and the model constrains only its LENGTH, so whether the text is one is decided
+        // here — it is a property of the request alone, so nothing of the store is read for
+        // it — and a text that is not one is bad input.
+        if let Some(refusal) = designation_policy_refusal(&input.policy) {
+            return Err(
+                CreateDesignationErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
                 })
                 .into(),
             );

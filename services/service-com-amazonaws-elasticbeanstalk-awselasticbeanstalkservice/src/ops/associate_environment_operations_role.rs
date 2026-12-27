@@ -235,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // would not have been there to associate it with. The store is given back
         // before the role is asked about, since that question goes to IAM over the
         // in-process hop.
-        resolved_environment_id(&state, &input.environment_name)?;
+        resolved_environment_id(&state, &region, &input.environment_name)?;
 
         // And the role has to EXIST: a well-formed value IAM holds no role under
         // names nothing that can be associated, so the request is refused and the
@@ -255,7 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved again before it is written: whatever the clock settled in
         // between is settled for this call too, and a name that has stopped
         // naming a running environment is refused as it would have been above.
-        let environment_id = resolved_environment_id(&state, &input.environment_name)?;
+        let environment_id = resolved_environment_id(&state, &region, &input.environment_name)?;
         let mut store = state.lock();
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             AssociateEnvironmentOperationsRoleError::invalid_parameter_value(
@@ -294,6 +294,7 @@ fn resolved_environment_id(
     state: &::engine::ServiceState<
         crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     >,
+    region: &str,
     environment_name: &str,
 ) -> Result<String, AssociateEnvironmentOperationsRoleError> {
     let mut store = state.lock();
@@ -301,7 +302,7 @@ fn resolved_environment_id(
     // environment is looked for at all.
     store.materialize_due_transitions();
     let environment_id = store
-        .running_environment_id_for(None, Some(environment_name))
+        .running_environment_id_for(region, None, Some(environment_name))
         .map_err(|refusal| match refusal {
             crate::state::EnvironmentRefusal::NoIdentifier => {
                 AssociateEnvironmentOperationsRoleError::missing_required_parameter(

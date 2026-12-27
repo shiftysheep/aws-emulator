@@ -106,10 +106,14 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — the `harnessArn` names no harness of this
-//!   account, or the `qualifier` names no endpoint on it.
+//!   account, or the `qualifier` names no endpoint on it, stated in this surface's fixed
+//!   sentence ([`crate::state::HARNESS_NOT_FOUND_MESSAGE`]).
 //! * `ValidationException` (HTTP 400) — the request could not be read, the
 //!   `runtimeSessionId` it carries is shorter than the member admits, or neither it nor the
-//!   harness it addresses configures a model to run the turn against.
+//!   harness it addresses configures a model to run the turn against. Its BODY follows what
+//!   is at fault: a member of the PAYLOAD carries the classification
+//!   ([`payload_validation`]), a member bound to the URI, the query string or a header
+//!   carries the sentence alone ([`request_line_refusal`]).
 //! * `validationException` (HTTP 400) is not how a conversation the loop cannot go on from
 //!   is refused: a `toolUse` block standing in the final message is refused ON THE STREAM
 //!   (HTTP 200) as `runtimeClientError`, the member that carries what the runtime refused
@@ -181,13 +185,14 @@ const EVENT_METADATA: &str = "metadata";
 /// the runtime container during agent execution").
 const EVENT_RUNTIME_CLIENT_ERROR: &str = "runtimeClientError";
 
-/// This operation's modelled 400, for a request that cannot be read or that configures no
-/// model to run its turn against.
+/// This operation's modelled 400 for a fault in the PAYLOAD this request carries: a body the
+/// codec could not read, or a member of it the request walk found at fault.
 ///
 /// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source:
 /// `smithy_query(query="shape", shape="ValidationExceptionReason")`), which is the
-/// member-level failure each case here is ([`ValidationRefusal::Field`]).
-fn validation(message: impl Into<String>) -> InvokeHarnessErrorModeled {
+/// member-level failure such a case is ([`ValidationRefusal::Field`]). A fault in the REQUEST
+/// LINE is not one of them ([`request_line_refusal`]).
+fn payload_validation(message: impl Into<String>) -> InvokeHarnessErrorModeled {
     InvokeHarnessErrorModeled::ValidationException(ValidationRefusal::Field(ValidationException {
         message: message.into(),
         reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
@@ -195,6 +200,22 @@ fn validation(message: impl Into<String>) -> InvokeHarnessErrorModeled {
     }))
 }
 
+/// This operation's modelled 400 carrying `message` ALONE
+/// ([`ValidationRefusal::unclassified`]), which is what a refusal NO member of the payload is
+/// at fault for states: a member bound to the request line — the URI, the query string or a
+/// header — that broke a constraint the model declares for it, or a requirement that holds
+/// between the request and the resource it addresses rather than on any one member.
+///
+/// `reason` classifies a modelled request MEMBER that failed its own constraints and
+/// `fieldList` names those members, and the request line is judged in front of the service
+/// itself: this service's front door answers every constraint it measures there with the
+/// sentence and nothing beside it ([`crate::service::validation`]), so one member and one
+/// bound cannot answer two bodies depending on which layer measured the value.
+fn request_line_refusal(message: impl Into<String>) -> InvokeHarnessErrorModeled {
+    InvokeHarnessErrorModeled::ValidationException(ValidationRefusal::unclassified(message))
+}
+
+/// This operation's modelled 500, for what is this emulator's fault rather than the request's.
 fn internal(message: impl Into<String>) -> InvokeHarnessErrorModeled {
     InvokeHarnessErrorModeled::InternalServerException(InternalServerException {
         message: Some(message.into()),
@@ -208,12 +229,29 @@ fn internal(message: impl Into<String>) -> InvokeHarnessErrorModeled {
 /// exactly the words the framework's own refusal seam would have used for the same violation;
 /// a body the codec could not parse at all has no violation form, so the reader's own
 /// sentence carries it.
+/// WHICH of the two bodies it carries is read off WHERE the offending member travels: a
+/// violation of a member the request carries in its PAYLOAD classifies that member, while one
+/// of a member bound to the URI, the query string or a header carries the sentence alone
+/// ([`request_line_refusal`]). The binding is the model's, read off the input schema
+/// (`service_common::front_door::binds_to_body`), so the rule follows the model rather than a
+/// list of member names kept here.
 fn stated_refusal(refusal: RequestRefusal) -> InvokeHarnessErrorModeled {
     match refusal {
         RequestRefusal::Invalid(violations) => {
-            validation(crate::service::validation::stated_envelope(&violations))
+            let message = crate::service::validation::stated_envelope(&violations);
+            let payload_at_fault = violations.iter().any(|violation| {
+                ::service_common::front_door::binds_to_body(
+                    &InvokeHarnessInput::SCHEMA,
+                    &violation.path,
+                )
+            });
+            if payload_at_fault {
+                payload_validation(message)
+            } else {
+                request_line_refusal(message)
+            }
         }
-        RequestRefusal::Unreadable(message) => validation(message),
+        RequestRefusal::Unreadable(message) => payload_validation(message),
     }
 }
 
@@ -242,17 +280,14 @@ const RUNTIME_SESSION_ID_MIN_LENGTH: i64 = 33;
 fn refused_session_id(runtime_session_id: &str) -> Option<InvokeHarnessErrorModeled> {
     let length = runtime_session_id.chars().count() as i64;
     (length < RUNTIME_SESSION_ID_MIN_LENGTH).then(|| {
-        // The body carries `message` alone ([`ValidationRefusal::unclassified`]): this is a
-        // refusal of an input CONSTRAINT, and the framework's own boundary answers every
-        // constraint it catches on this same member — its `@pattern`, or a value past the
-        // maximum its target shape and the member both declare — with that envelope and
-        // nothing beside the sentence. One member and one bound cannot answer two bodies
-        // depending on which layer measured the value.
-        InvokeHarnessErrorModeled::ValidationException(ValidationRefusal::unclassified(
-            crate::service::validation::member_length_minimum_refusal(
-                RUNTIME_SESSION_ID_MEMBER,
-                RUNTIME_SESSION_ID_MIN_LENGTH,
-            ),
+        // The member arrives on a HEADER, so the body carries `message` alone
+        // ([`request_line_refusal`]): the framework's own boundary answers every constraint it
+        // catches on this same member — its `@pattern`, or a value past the maximum its target
+        // shape and the member both declare — with that envelope and nothing beside the
+        // sentence.
+        request_line_refusal(crate::service::validation::member_length_minimum_refusal(
+            RUNTIME_SESSION_ID_MEMBER,
+            RUNTIME_SESSION_ID_MIN_LENGTH,
         ))
     })
 }
@@ -328,8 +363,11 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             .as_ref()
             .map(crate::state::ConfiguredModel::of_request)
             .or_else(|| harness.model.clone())
+            // Carries `message` alone: every member of the request is well formed — the
+            // invocation simply configures no model and neither does the harness it addresses
+            // — so no member of the payload is at fault for it ([`request_line_refusal`]).
             .ok_or_else(|| {
-                validation(
+                request_line_refusal(
                     "No model is configured for this harness. Configure a model on the \
                      harness or supply one in the request.",
                 )

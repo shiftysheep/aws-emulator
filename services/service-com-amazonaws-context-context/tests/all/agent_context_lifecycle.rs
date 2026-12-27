@@ -215,7 +215,9 @@ async fn the_lifecycle_round_trips_through_stored_state() {
     }
 
     // An update mutates the stored record: the member it names changes, the ones it
-    // omits do not, and `updatedAt` moves past `createdAt`.
+    // omits do not, and `updatedAt` stands at or after `createdAt` — this service
+    // reports an instant at whole-second resolution, so an update made in the same
+    // second as the create reports that same second.
     let updated: UpdateAgentContextOutput = wire
         .served(
             case,
@@ -235,8 +237,8 @@ async fn the_lifecycle_round_trips_through_stored_state() {
         "case {case:?}: an update writes the member it names and leaves the rest, got {updated:?}"
     );
     assert!(
-        seconds(updated.updated_at) > seconds(created.created_at),
-        "case {case:?}: updatedAt must move past createdAt on the first update, got {} and {}",
+        seconds(updated.updated_at) >= seconds(created.created_at),
+        "case {case:?}: updatedAt must stand at or after createdAt, got {} and {}",
         seconds(updated.updated_at),
         seconds(created.created_at)
     );

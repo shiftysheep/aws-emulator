@@ -192,9 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The same shared projection every write of a set's delivery configuration
             // goes through, so a create and a later write of it cannot read the request's
             // members differently — including a member object that states nothing, which
-            // leaves the set carrying nothing of its own.
+            // leaves the set carrying the sub-resource and configuring nothing in it, as a
+            // create that states no delivery options at all does.
             record.delivery_options =
-                crate::state::configuration_set_delivery_options(options).map_err(bad_request)?;
+                Some(crate::state::configuration_set_delivery_options(options).map_err(bad_request)?);
         }
         if let Some(options) = input.tracking_options {
             // The same shared projection every write of a set's tracking options goes

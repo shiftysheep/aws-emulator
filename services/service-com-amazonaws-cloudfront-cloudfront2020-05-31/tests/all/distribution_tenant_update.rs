@@ -40,9 +40,9 @@
 //! a client takes.
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    CUSTOMIZATION_ACTION_OVERRIDE, DOMAIN_STATUS_INACTIVE,
+    CUSTOMIZATION_ACTION_OVERRIDE, DOMAIN_STATUS_ACTIVE, DOMAIN_STATUS_INACTIVE,
     INVALID_IF_MATCH_VERSION_MESSAGE, MAX_DOMAINS_PER_TENANT, MAX_PARAMETERS_PER_TENANT,
-    STATUS_DEPLOYED, STATUS_IN_PROGRESS, UNVALIDATED_DOMAIN_MESSAGE,
+    STATUS_DEPLOYED, STATUS_IN_PROGRESS, INVALID_DOMAIN_NAME_MESSAGE,
     VALIDATION_TOKEN_HOST_CLOUDFRONT,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -506,11 +506,23 @@ impl Row {
         let domains = self
             .stated_domains(tenant, slug)
             .unwrap_or_else(|| vec![tenant.domain.clone()]);
-        // `DomainResult$Status` is about what the domain SERVES: every domain in this suite
-        // is a name in a customer's own zone, which this service holds no DNS record for, so
-        // no viewer asking for one reaches the tenant and each reads `inactive` — the one
-        // whose claim this row freshly states and the one the tenant already held alike.
-        let domain_status = DOMAIN_STATUS_INACTIVE;
+        // `DomainResult$Status` is about what the domain SERVES: the tenant holds a
+        // certificate the clock has already issued ([`created_tenant`] waits for it), so the
+        // name it covers — the one the tenant was created with — reads `active`. A name this
+        // row freshly states is covered by no issued certificate yet: stating domains asks
+        // CloudFront for a certificate over the new set, which is pending again, so a fresh
+        // name reads `inactive` until that issuance falls due.
+        let domains: Vec<(String, String)> = domains
+            .into_iter()
+            .map(|domain| {
+                let status = if domain == tenant.domain {
+                    DOMAIN_STATUS_ACTIVE
+                } else {
+                    DOMAIN_STATUS_INACTIVE
+                };
+                (domain, status.to_string())
+            })
+            .collect();
         Facts {
             // Submitted by no member of the update, so untouched by every row.
             name: tenant.facts.name.clone(),
@@ -522,10 +534,7 @@ impl Row {
                 .enabled
                 .map(|enabled| enabled.to_string())
                 .unwrap_or_else(|| tenant.facts.enabled.clone()),
-            domains: domains
-                .into_iter()
-                .map(|domain| (domain, domain_status.to_string()))
-                .collect(),
+            domains,
             parameters: self
                 .parameters
                 .map(|parameters| {
@@ -1049,13 +1058,13 @@ async fn an_inadmissible_update_is_refused_and_changes_nothing() {
             answer.error_code()
         );
         if matches!(row.bad, Bad::UnprovenDomain) {
-            // Every tenant this suite updates was created with a managed certificate request,
-            // so it HOLDS a certificate: the refusal is about the domain that certificate
-            // validates nothing for, not about a certificate the account does not have.
+            // The update states no certificate of its own and asks CloudFront to obtain none,
+            // so it brings nothing that can serve the name it would newly bind: the refusal is
+            // the DOMAIN's.
             let message = answer.root().find_text("Message").unwrap_or_default();
             assert_eq!(
-                message, UNVALIDATED_DOMAIN_MESSAGE,
-                "case {case}: expected the unvalidated-domain sentence, got {message:?}"
+                message, INVALID_DOMAIN_NAME_MESSAGE,
+                "case {case}: expected the invalid-domain sentence, got {message:?}"
             );
         }
 

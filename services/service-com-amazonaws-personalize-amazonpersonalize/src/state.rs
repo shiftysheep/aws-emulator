@@ -20,6 +20,8 @@ pub mod ingested;
 #[cfg(test)]
 mod campaign_deletion;
 #[cfg(test)]
+mod import_job_lifecycle;
+#[cfg(test)]
 mod missing_resource_reporting;
 #[cfg(test)]
 mod mutations_reach_the_next_read;

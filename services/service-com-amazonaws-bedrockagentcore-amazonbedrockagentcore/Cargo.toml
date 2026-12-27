@@ -202,6 +202,12 @@ service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # restated in this crate (src/state/web_search.rs). The same crate, at the same version, this
 # workspace already reads a `GeoRestriction` location and an SMS country code against.
 rust_iso3166 = "0.2"
+# `shell-words`: the maintained reader of POSIX quoting, which the runtime COMMAND plane reads
+# a caller's `command` with — the line is an argument vector rather than shell text, so its
+# words are split and re-quoted by that crate rather than by a splitter of this crate's own
+# (src/state/agent_runtime_commands.rs). The same crate, at the same version, this workspace
+# already reads every other caller-supplied command line with.
+shell-words = "1.1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

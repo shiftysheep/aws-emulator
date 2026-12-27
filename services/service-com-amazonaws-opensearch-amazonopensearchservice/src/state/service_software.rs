@@ -41,7 +41,7 @@ use super::*;
 /// own version's label ([`available_service_software_release`]). The two readings are
 /// deliberately different: the table says what each release was provisioned with, and its
 /// newest date says what the service is publishing now.
-pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 37] = [
+pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
     ("Elasticsearch_1.5", "R20210727"),
     ("Elasticsearch_2.3", "R20210928"),
     ("Elasticsearch_5.1", "R20211123"),
@@ -78,7 +78,6 @@ pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 37] = [
     ("OpenSearch_3.3", "R20270126"),
     ("OpenSearch_3.5", "R20270323"),
     ("OpenSearch_3.7", "R20270525"),
-    ("OpenSearch_3.9", "R20270727"),
 ];
 
 /// The `R<YYYYMMDD>` build label of the service software the service currently provisions

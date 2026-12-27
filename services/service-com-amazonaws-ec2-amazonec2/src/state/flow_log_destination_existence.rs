@@ -19,8 +19,12 @@
 //!
 //! A destination its owner DOES hold can still be configured so that the delivery's own write
 //! into it cannot succeed, which turns logging on for nothing just as surely
-//! ([`undeliverable_flow_log_destination`]), so that is asked of it too and reported the same
-//! partial-success way.
+//! ([`undeliverable_flow_log_destination`]), and a destination whose own policy REFUSES that
+//! write takes no record either ([`destination_withholds_the_delivery_write`]); a destination
+//! naming a key prefix the delivery service owns is refused outright
+//! ([`flow_log_destination_is_reserved`]). All of them are asked as the one question of whether
+//! logging can be turned on towards this destination ([`flow_log_destination_fault`]) and
+//! reported the same partial-success way.
 //!
 //! Each owning service is reached the way the framework documents a handler reaching another
 //! emulated service ([`smithy_server_runtime::OperationContext::callback`]), through the
@@ -209,9 +213,16 @@ fn names_a_kms_key_arn(identifier: &str) -> bool {
 /// reconfigured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowLogDestinationFault {
+    /// The destination names a key prefix the log delivery service itself writes under, which
+    /// no flow log may be pointed at ([`flow_log_destination_is_reserved`]).
+    Reserved,
     /// The service that OWNS the destination reports holding no such thing — carrying the name
     /// it would be held under ([`absent_flow_log_destination`]).
     Absent(String),
+    /// It holds the destination, but its own policy refuses the delivery the write that would
+    /// put the records there — carrying the destination bucket
+    /// ([`destination_withholds_the_delivery_write`]).
+    Unauthorized(String),
     /// It holds the destination, but the delivery's write into it could not succeed — carrying
     /// the destination bucket ([`undeliverable_flow_log_destination`]).
     Undeliverable(String),
@@ -223,8 +234,12 @@ impl FlowLogDestinationFault {
     #[must_use]
     pub fn unsuccessful_item(&self, resource_id: &str) -> UnsuccessfulItem {
         match self {
+            Self::Reserved => flow_log_destination_reserved_item(resource_id),
             Self::Absent(destination_name) => {
                 flow_log_destination_absent_item(resource_id, destination_name)
+            }
+            Self::Unauthorized(bucket) => {
+                flow_log_destination_unauthorized_item(resource_id, bucket)
             }
             Self::Undeliverable(bucket) => {
                 flow_log_destination_undeliverable_item(resource_id, bucket)
@@ -237,9 +252,13 @@ impl FlowLogDestinationFault {
 /// destination a create may be served towards.
 ///
 /// The ONE question a create asks about its destination, so the handler cannot ask half of it:
-/// whether the service that owns the destination holds it at all, and then — only for one it
-/// does hold — whether the delivery's write into it could succeed. In that order, because a
-/// destination that is not there has no configuration to read.
+/// whether the destination the request names is one the log delivery service may write at all
+/// ([`flow_log_destination_is_reserved`]), whether the service that owns the destination holds
+/// it, whether that destination's own policy refuses the delivery's write
+/// ([`destination_withholds_the_delivery_write`]), and then — only for one it does hold —
+/// whether the delivery's write into it could succeed for any other reason. In that order,
+/// because a destination that is not there has no policy or configuration to read, and a key
+/// prefix the delivery owns is refused whatever bucket carries it.
 ///
 /// Call it with NO guard of this service's store held: it awaits.
 pub async fn flow_log_destination_fault(
@@ -248,14 +267,195 @@ pub async fn flow_log_destination_fault(
     log_destination_type: &str,
     log_destination: &str,
 ) -> Option<FlowLogDestinationFault> {
+    if flow_log_destination_is_reserved(log_destination_type, log_destination) {
+        return Some(FlowLogDestinationFault::Reserved);
+    }
     if let Some(absent) =
         absent_flow_log_destination(ctx, region, log_destination_type, log_destination).await
     {
         return Some(FlowLogDestinationFault::Absent(absent));
     }
+    if let Some(bucket) = destination_withholds_the_delivery_write(
+        ctx,
+        region,
+        log_destination_type,
+        log_destination,
+    )
+    .await
+    {
+        return Some(FlowLogDestinationFault::Unauthorized(bucket));
+    }
     undeliverable_flow_log_destination(ctx, region, log_destination_type, log_destination)
         .await
         .map(FlowLogDestinationFault::Undeliverable)
+}
+
+/// Whether the destination `log_destination` names a key prefix the LOG DELIVERY SERVICE
+/// itself writes under, which no caller may point a flow log at.
+///
+/// "Note that you can't use `AWSLogs` as a subfolder name"
+/// (`CreateFlowLogsRequest$LogDestination`): every object the delivery writes lands under the
+/// [`DELIVERED_LOGS_KEY_SEGMENT`] segment it adds after the destination's own subfolder
+/// ([`super::flow_log_s3_objects`]), so a destination whose subfolder IS that segment, or sits
+/// under one, names a layout the delivery already owns — the records of the flow log would be
+/// written among, or above, the delivery's own prefixes. The whole subfolder is read segment by
+/// segment, because a reserved segment anywhere in it collides just as surely as one at the
+/// front, and the comparison is case-sensitive: the segment the delivery writes is spelled one
+/// way.
+///
+/// Asked of the Amazon S3 destination type alone — it is the one type whose destination carries
+/// a key prefix at all — and `false` for a value that is no Amazon S3 location, which the create
+/// has already refused outright ([`flow_log_destination_names_its_type`]).
+#[must_use]
+pub fn flow_log_destination_is_reserved(
+    log_destination_type: &str,
+    log_destination: &str,
+) -> bool {
+    if log_destination_type != LOG_DESTINATION_TYPE_S3 {
+        return false;
+    }
+    flow_log_s3_destination(log_destination).is_some_and(|destination| {
+        destination
+            .prefix
+            .split('/')
+            .any(|segment| segment == DELIVERED_LOGS_KEY_SEGMENT)
+    })
+}
+
+/// The DESTINATION BUCKET whose own policy REFUSES the delivery the write that would put this
+/// flow log's records in it, and `None` when nothing established that it does.
+///
+/// A flow log delivers its records into a bucket the CALLER named, and AWS settles at create
+/// time whether those records could ever be written there — logging is not turned on towards a
+/// bucket that will take none, so the operator is answered at the call it can fix rather than
+/// left holding a flow log that delivers nothing. The write asked about is the one the log
+/// delivery service makes ([`super::DELIVERY_WRITE_ACTION`]) as the principal that makes it
+/// ([`super::LOG_DELIVERY_SERVICE_PRINCIPAL`]), on the objects this flow log would deliver
+/// ([`destination_objects_arn`]), decided by this workspace's one evaluation of a resource
+/// policy ([`::service_common::iam_authorization::resource_decision`]) over the document Amazon
+/// S3 itself holds.
+///
+/// The question carries the context that write is made UNDER ([`delivery_write_context`]),
+/// because a bucket owner's own statements are routinely conditioned on it — a refusal of
+/// anything not carrying the canned ACL the delivery writes with, or not arriving over TLS, is
+/// no refusal of this delivery, and a clause this evaluator is given no value for would
+/// otherwise read as one.
+///
+/// Only an EXPLICIT refusal establishes anything: a bucket with no policy, and a policy that
+/// says nothing about the delivery's write, leave the destination exactly where AWS leaves it,
+/// so neither refuses the create. That is the same deliberate non-refusal every cross-service
+/// pre-condition of this crate takes of a question nothing answered.
+///
+/// Call it with NO guard of this service's store held: it awaits.
+pub async fn destination_withholds_the_delivery_write(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    log_destination_type: &str,
+    log_destination: &str,
+) -> Option<String> {
+    if log_destination_type != LOG_DESTINATION_TYPE_S3 {
+        return None;
+    }
+    let destination = flow_log_s3_destination(log_destination)?;
+    let document = ::service_common::s3_object_authorization::bucket_policy_document(
+        ctx.callback(),
+        region,
+        &destination.bucket,
+    )
+    .await?;
+    let principals = [LOG_DELIVERY_SERVICE_PRINCIPAL.to_string()];
+    let context = delivery_write_context();
+    let said = ::service_common::iam_authorization::resource_decision(
+        &document,
+        &::service_common::iam_authorization::Request::new(
+            DELIVERY_WRITE_ACTION,
+            &destination_objects_arn(&destination),
+            &principals,
+        )
+        .with_context(&context),
+    );
+    (said == ::service_common::iam_authorization::Decision::Denied).then_some(destination.bucket)
+}
+
+/// The condition context the delivery's own object write carries: it is made over TLS, under the
+/// canned ACL that leaves the object's content to the bucket's owner
+/// ([`BUCKET_OWNER_FULL_CONTROL`]), and for this account's own logging — the keys a destination
+/// bucket's policy conditions such a write on, two of which the grants this service writes name
+/// themselves ([`super::grant_flow_log_delivery`]).
+fn delivery_write_context() -> Vec<(String, String)> {
+    vec![
+        ("aws:SecureTransport".to_string(), "true".to_string()),
+        (
+            "s3:x-amz-acl".to_string(),
+            BUCKET_OWNER_FULL_CONTROL.to_string(),
+        ),
+        (
+            "aws:SourceAccount".to_string(),
+            ::engine::emulator_account_id().to_string(),
+        ),
+    ]
+}
+
+/// The ARN of the objects a flow log would deliver into `destination` — the bucket, the
+/// subfolder the destination named, and everything the delivery writes under it.
+///
+/// Broader than the location the delivery GRANT names
+/// (`super::flow_log_s3_delivery`'s own `delivered_objects_arn`, which writes the account
+/// segment the layout in force puts under [`DELIVERED_LOGS_KEY_SEGMENT`]): what is asked here is
+/// whether the policy refuses the delivery's write ANYWHERE under the destination, so the
+/// question covers both layouts rather than the one this create would use.
+fn destination_objects_arn(destination: &FlowLogS3Destination) -> String {
+    let subfolder = if destination.prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}/", prefix = destination.prefix)
+    };
+    format!(
+        "{bucket}/{subfolder}{DELIVERED_LOGS_KEY_SEGMENT}/*",
+        bucket = super::flow_log_s3_delivery::bucket_arn(destination),
+    )
+}
+
+/// The sentence a create that named a reserved key prefix is refused with: wholly FIXED text —
+/// the reserved segment and the member it may not appear in — because the fault is that the
+/// prefix is that segment at all, not which bucket or which subfolder carried it.
+const RESERVED_SUBFOLDER_MESSAGE: &str =
+    "AWSLogs is not allowed as a subfolder name in log-destination";
+
+/// The failure a monitored resource is reported with when the destination the create named
+/// carries a key prefix the log delivery service writes under
+/// ([`flow_log_destination_is_reserved`]): the code every per-resource flow-log failure carries
+/// ([`FLOW_LOG_UNSUCCESSFUL_ERROR_CODE`]), and [`RESERVED_SUBFOLDER_MESSAGE`].
+pub fn flow_log_destination_reserved_item(resource_id: &str) -> UnsuccessfulItem {
+    UnsuccessfulItem {
+        error: Some(UnsuccessfulItemError {
+            code: Some(FLOW_LOG_UNSUCCESSFUL_ERROR_CODE.to_string()),
+            message: Some(RESERVED_SUBFOLDER_MESSAGE.to_string()),
+        }),
+        resource_id: Some(resource_id.to_string()),
+    }
+}
+
+/// The failure a monitored resource is reported with when the destination bucket's own policy
+/// refuses the delivery's write ([`destination_withholds_the_delivery_write`]): the code every
+/// per-resource flow-log failure carries ([`FLOW_LOG_UNSUCCESSFUL_ERROR_CODE`]), and the sentence
+/// AWS words an unwritable log destination with — the fixed `Access Denied for LogDestination: `,
+/// the bucket, and the fixed clause telling the caller which permission to look at.
+pub fn flow_log_destination_unauthorized_item(
+    resource_id: &str,
+    destination_name: &str,
+) -> UnsuccessfulItem {
+    UnsuccessfulItem {
+        error: Some(UnsuccessfulItemError {
+            code: Some(FLOW_LOG_UNSUCCESSFUL_ERROR_CODE.to_string()),
+            message: Some(format!(
+                "Access Denied for LogDestination: {destination}. Please check LogDestination \
+                 permission",
+                destination = echoed_resource_id(destination_name),
+            )),
+        }),
+        resource_id: Some(resource_id.to_string()),
+    }
 }
 
 /// The failure a monitored resource is reported with when the destination the create named is

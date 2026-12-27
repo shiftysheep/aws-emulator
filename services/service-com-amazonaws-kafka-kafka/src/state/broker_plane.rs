@@ -892,7 +892,10 @@ pub async fn ensure_cluster_endpoints<Eng: Send + Sync + 'static>(
     // grow the process's port and descriptor use without end. Read under ONE guard, taken
     // and dropped before the awaits below: a lock held across an await would make this
     // future non-`Send`.
-    let admitted = state.lock().cluster_in(region, cluster_arn).is_some();
+    let admitted = state
+        .lock()
+        .cluster_in(region, cluster_arn, std::time::SystemTime::now())
+        .is_some();
     if !admitted {
         return None;
     }
@@ -1339,8 +1342,13 @@ impl ComAmazonawsKafkaKafkaState {
     /// The ONE reading the in-process records of an endpoint are made from
     /// ([`record_node_in_process`]), so a node is recorded under the very name the bootstrap
     /// string carries for it.
+    ///
+    /// Asked of the cluster this endpoint holds AT THE INSTANT a client is being served, so a
+    /// cluster whose removal the clock already owes publishes nothing: the record is being
+    /// read for a connection rather than for one request of the control plane, and that is
+    /// the instant the question is asked at.
     fn published_nodes(&self, region: &str, cluster_arn: &str) -> Vec<PublishedNode> {
-        self.cluster_in(region, cluster_arn)
+        self.cluster_in(region, cluster_arn, SystemTime::now())
             .map(|cluster| {
                 cluster
                     .brokers
@@ -1360,9 +1368,11 @@ impl ComAmazonawsKafkaKafkaState {
     /// The broker node ids the cluster `cluster_arn` reports to a client, in id order:
     /// its own broker nodes, and the one node a cluster that publishes none stands
     /// behind ([`BROKER_NODE_ID`]).
+    ///
+    /// Read at the instant the client is served, as [`Self::published_nodes`] is.
     pub fn broker_node_ids(&self, region: &str, cluster_arn: &str) -> Vec<i32> {
         let mut held: Vec<i32> = self
-            .cluster_in(region, cluster_arn)
+            .cluster_in(region, cluster_arn, SystemTime::now())
             .map(|cluster| cluster.brokers.iter().map(|broker| broker.id).collect())
             .unwrap_or_default();
         held.sort_unstable();
@@ -1419,7 +1429,7 @@ impl ComAmazonawsKafkaKafkaState {
         path: AccessPath,
     ) -> Option<Vec<(i32, String)>> {
         // Asked of the cluster this Region holds, so an ARN it does not hold reports nothing.
-        let cluster = self.cluster_in(region, cluster_arn)?;
+        let cluster = self.cluster_in(region, cluster_arn, SystemTime::now())?;
         let Some(endpoint) = self.cluster_endpoints.get(&(cluster_arn.to_string(), path)) else {
             return Some(Vec::new());
         };
@@ -1459,7 +1469,7 @@ impl ComAmazonawsKafkaKafkaState {
         path: AccessPath,
         node_id: i32,
     ) -> Option<String> {
-        self.cluster_in(region, cluster_arn)?;
+        self.cluster_in(region, cluster_arn, SystemTime::now())?;
         self.cluster_endpoints
             .get(&(cluster_arn.to_string(), path))
             .and_then(|endpoint| endpoint.authority_of(node_id))

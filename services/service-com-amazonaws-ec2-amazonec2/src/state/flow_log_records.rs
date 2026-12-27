@@ -265,6 +265,12 @@ pub fn unknown_flow_log_fields<E>(unknown: &[&str]) -> Scaffolded<E> {
     )
 }
 
+/// The `resource-type` a record of a TRANSIT GATEWAY's own traffic carries: the kind of resource
+/// the record is of, which for a transit gateway flow log is the gateway (Amazon Web Services
+/// Transit Gateway Guide, "Flow log records" — the `resource-type` field). A record of an
+/// interface's traffic has no value for that field at all.
+pub const TRANSIT_GATEWAY_RECORD_RESOURCE_TYPE: &str = "TransitGateway";
+
 /// What a record writes for a field it has no value for: "If a field is not applicable or
 /// could not be computed for a specific record, the record displays a '-' symbol for that
 /// entry" (Amazon VPC User Guide, "Flow log records").
@@ -425,7 +431,25 @@ impl FlowLogRecordFacts<'_> {
         match field {
             "version" => self.version.to_string(),
             "account-id" => self.account_id.to_string(),
-            "interface-id" => self.interface.network_interface_id.clone(),
+            // The interface the record is about — and nothing, for a record of a TRANSIT
+            // GATEWAY's own traffic, which crossed the gateway rather than one interface of the
+            // account ([`MonitoredInterface::transit_gateway_id`]).
+            "interface-id" => match self.interface.transit_gateway_id {
+                Some(_) => missing(),
+                None => self.interface.network_interface_id.clone(),
+            },
+            // The fields a TRANSIT GATEWAY record carries about the gateway itself (Amazon Web
+            // Services Transit Gateway Guide, "Flow log records"): the gateway the traffic
+            // crossed, and the kind of resource the record is of.
+            "tgw-id" => self
+                .interface
+                .transit_gateway_id
+                .clone()
+                .unwrap_or_else(missing),
+            "resource-type" => match self.interface.transit_gateway_id {
+                Some(_) => TRANSIT_GATEWAY_RECORD_RESOURCE_TYPE.to_string(),
+                None => missing(),
+            },
             "vpc-id" => self.interface.vpc_id.clone().unwrap_or_else(missing),
             "subnet-id" => self.interface.subnet_id.clone().unwrap_or_else(missing),
             "instance-id" => self.interface.instance_id.clone().unwrap_or_else(missing),
@@ -525,6 +549,34 @@ pub fn flow_log_record_line(log_format: &str, facts: &FlowLogRecordFacts<'_>) ->
     line
 }
 
+/// The HEADER LINE a delivered plain-text log file opens with: the format's own text with each
+/// `${field-id}` token replaced by the FIELD ID it names, so the header names the columns of
+/// the records under it, in their order and with their separators.
+///
+/// Every plain-text flow log file delivered to Amazon S3 carries one — which is why the Athena
+/// table this crate renders for such a flow log is told to skip a line
+/// ([`crate::ops::get_flow_logs_integration_template`]) — so a consumer reads the layout of the
+/// records out of the file itself rather than having to fetch the flow log's `LogFormat`. The
+/// records themselves are unchanged, which is why the header belongs to the FILE: the log
+/// events a CloudWatch Logs destination receives are one record each and carry no header.
+#[must_use]
+pub fn flow_log_record_header(log_format: &str) -> String {
+    let mut header = String::with_capacity(log_format.len());
+    let mut rest = log_format;
+    while let Some((literal, opened)) = rest.split_once("${") {
+        header.push_str(literal);
+        let Some((field, tail)) = opened.split_once('}') else {
+            header.push_str("${");
+            header.push_str(opened);
+            return header;
+        };
+        header.push_str(field);
+        rest = tail;
+    }
+    header.push_str(rest);
+    header
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +590,7 @@ mod tests {
     fn interface() -> MonitoredInterface {
         MonitoredInterface {
             network_interface_id: "eni-0123456789abcdef0".to_string(),
+            transit_gateway_id: None,
             vpc_id: Some("vpc-0123456789abcdef0".to_string()),
             subnet_id: Some("subnet-0123456789abcdef0".to_string()),
             instance_id: Some("i-0123456789abcdef0".to_string()),

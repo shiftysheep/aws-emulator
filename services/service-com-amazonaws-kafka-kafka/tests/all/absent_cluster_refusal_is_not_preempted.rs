@@ -19,13 +19,15 @@
 //! the error code is told to create or re-resolve the cluster rather than sent to
 //! correct a body member or to remediate a policy.
 //!
-//! The absence comes ahead of the reading of the request BODY as well: a body
-//! member an operation reads as an ARN of a particular kind —
-//! `BatchAssociateScramSecret`'s `SecretArnList` — is judged on its own shape
-//! only once the cluster the request is addressed to has resolved
+//! The one thing decided AHEAD of the absence is what the REQUEST ALONE
+//! decides, which names no resource to resolve: the SHAPE of a reference the
+//! request carries. A body member an operation reads as an ARN of a particular
+//! kind — `BatchAssociateScramSecret`'s `SecretArnList` — is judged on its own
+//! shape before the cluster the request is addressed to is resolved, because no
+//! cluster the caller could provision would make such a value readable
 //! (`scram_secret_reference_order.rs` carries that table). The association
-//! appears here with a readable list and with an unreadable one, so both sides of
-//! that reading are rows of this table.
+//! appears here with a READABLE list, so the absence is the only thing left for
+//! its rows to be answered on, and the exception is pinned once at the end.
 //!
 //! The rows span what the rule generalises over: which operation answers and how
 //! it is addressed (a path label on a POST under `/v1/clusters/{ClusterArn}`, and
@@ -49,7 +51,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::RESOURCE_NOT_FOUND_MESSAGE;
 
 use crate::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, ConnectionRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, ConnectionRequest, Emulator, Reply,
+    ACCOUNT, REGION,
 };
 
 /// The status and wire error code (the JSON envelope's `__type`) this service
@@ -130,14 +133,10 @@ fn rows() -> Vec<Row> {
             vec![secret_arn("orders-1a2b3c")],
             None,
         ),
-        // And the same operation with an entry it CANNOT read: the absence is what
-        // answers here too, because the resource the request is addressed to is
-        // resolved before its body is read.
-        scram(
-            "an unreadable secretArnList",
-            vec!["arn:aws:s3:::a-bucket/a-key".to_string()],
-            Some("secretArnList"),
-        ),
+        // And the same operation with an entry it CANNOT read is NOT a row: a
+        // reference of that shape names no secret whichever cluster the batch is
+        // addressed to, so it is judged before anything is resolved. That
+        // exception is pinned at the end of this test.
         // And the body-addressed half, one unusable member at a time.
         connection(
             "a vpcId that is no EC2 VPC id",
@@ -299,6 +298,10 @@ async fn an_absent_cluster_is_answered_before_every_other_gate() {
         "expected DeleteCluster to be accepted, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous: the cluster is `DELETING` and still resolvable
+    // until the clock owes its removal, so this waits for the read to answer the
+    // absence the rows below are about.
+    poll_until_deleted(&emulator, &doomed, "preempt-deleted").await;
 
     let never = never_created("preempt-ghost");
     let unresolvable: [(&str, &str); 3] = [
@@ -314,6 +317,31 @@ async fn an_absent_cluster_is_answered_before_every_other_gate() {
             assert_cluster_absence(&reply, &case, cluster_arn);
         }
     }
+
+    // The ONE gate ahead of the absence, pinned here so the rule above is bounded
+    // rather than absolute: a `SecretArnList` entry this operation cannot read as
+    // a Secrets Manager secret reference is a fault of the request alone, so it
+    // answers even for a cluster this endpoint holds no record of
+    // (`scram_secret_reference_order.rs` carries the table).
+    let unreadable = emulator
+        .call(
+            "POST",
+            &format!("/v1/clusters/{}/scram-secrets", pct(&never)),
+            Some(json!({ "secretArnList": ["arn:aws:s3:::a-bucket/a-key"] })),
+        )
+        .await;
+    assert_eq!(
+        (
+            unreadable.status,
+            unreadable.error_code(),
+            unreadable.at("/invalidParameter").as_str()
+        ),
+        (400, "BadRequestException", Some("secretArnList")),
+        "an entry this operation cannot read is a fault of the request alone, so it answers ahead \
+         of the absent cluster, got {} {}",
+        unreadable.status,
+        unreadable.body
+    );
 
     // Nothing of it registered a VPC connection: a refused create writes nothing.
     let listed = emulator.call("GET", "/v1/vpc-connections", None).await;

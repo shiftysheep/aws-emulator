@@ -304,7 +304,7 @@ async fn the_sessions_filesystem_is_shared_by_its_commands_and_its_invocations()
         &router,
         &runtime,
         session,
-        &format!("mkdir -p /tmp/session && printf '%s\\n' {COMMAND_WROTE} > {WRITTEN_BY_THE_COMMAND}"),
+        &format!("/bin/sh -c 'mkdir -p /tmp/session && printf \"%s\\n\" {COMMAND_WROTE} > {WRITTEN_BY_THE_COMMAND}'"),
     )
     .await;
     assert_eq!(
@@ -390,7 +390,8 @@ async fn an_invocation_that_answered_nothing_leaves_the_sessions_filesystem_alon
         &runtime,
         session,
         &format!(
-            "mkdir -p /tmp/session && printf '%s\\n' {COMMAND_WROTE} > {WRITTEN_BY_THE_COMMAND}"
+            "/bin/sh -c 'mkdir -p /tmp/session && printf \"%s\\n\" {COMMAND_WROTE} > \
+             {WRITTEN_BY_THE_COMMAND}'"
         ),
     )
     .await;

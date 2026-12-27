@@ -10,8 +10,11 @@
 //! these tests exercise is what a real SDK client gets.
 //!
 //! The tests assert RULES over a TABLE of inputs rather than one recorded call: the ARN form
-//! for every Region and name shape; the create/get round trip for every monitoring source and
-//! every combination of the optional members (evaluation configuration, tags, client token);
+//! for every Region and name shape; the create/get round trip for every monitoring source,
+//! each member of the evaluation-configuration union and every tag set;
+//! that a create naming no evaluation configuration is refused and stores nothing; that a
+//! create whose monitoring source names an endpoint this account does not hold is refused for
+//! the source rather than for anything else;
 //! that both forms of `ModelMonitorConfigNameOrArn` address the one stored configuration and
 //! an ARN naming another Region addresses none; that addressing an identifier nothing was
 //! created under is refused as not found by every operation that takes one; that a retried
@@ -28,6 +31,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::inference_deployment_lifecycle::{one_variant_config, primary_container};
 
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
@@ -159,6 +164,51 @@ fn eval_criteria(name: &str, sampling_percentage: f64) -> Value {
     })
 }
 
+/// The evaluation configuration a create that names no particular one carries: every create is
+/// admitted only with its evaluation configuration resolved to exactly one choice, so a request
+/// whose case is about something else still has to carry one.
+fn some_evaluation_config() -> Value {
+    json!({ "EvalCriteria": eval_criteria("toxicity", 12.5) })
+}
+
+/// The model and endpoint configuration every seeded endpoint below deploys. One configuration
+/// can back many endpoints, so the rows differ only along the axis under test.
+const SEED_MODEL: &str = "monitorSeedModel";
+/// See [`SEED_MODEL`].
+const SEED_CONFIG: &str = "monitorSeedConfig";
+
+/// Create one SageMaker AI endpoint per name, through the service's OWN create path
+/// (`CreateModel` -> `CreateEndpointConfig` -> `CreateEndpoint`), so the endpoints a monitoring
+/// source resolves against are endpoints the account really holds rather than records written
+/// behind the handlers' backs.
+async fn seed_endpoints(emulator: &Emulator, names: &[&str]) {
+    for (target, body) in [
+        (
+            "CreateModel",
+            json!({ "ModelName": SEED_MODEL, "PrimaryContainer": primary_container("demo:1") }),
+        ),
+        (
+            "CreateEndpointConfig",
+            one_variant_config(SEED_CONFIG, SEED_MODEL),
+        ),
+    ] {
+        let (status, answered) = emulator.call(target, &body).await;
+        assert_eq!(status, 200, "expected {target} to answer 200, got {status} {answered}");
+    }
+    for name in names {
+        let (status, answered) = emulator
+            .call(
+                "CreateEndpoint",
+                &json!({ "EndpointName": name, "EndpointConfigName": SEED_CONFIG }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "expected the endpoint {name} to be created, got {status} {answered}"
+        );
+    }
+}
+
 /// `GetModelMonitorConfig` for `identifier`, which must answer 200.
 async fn read_config(emulator: &Emulator, identifier: &str) -> Value {
     let (status, body) = emulator
@@ -185,11 +235,13 @@ struct Row {
 fn round_trip_rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a SageMaker endpoint, no variant, no evaluation settings",
+            case: "a SageMaker endpoint, no variant, an Eval Criteria list, no tags",
             region: "us-east-1",
             name: "endpointMonitor",
             monitoring_source: json!({ "SageMakerEndpoint": { "EndpointName": "fraud-ep" } }),
-            evaluation_config: None,
+            evaluation_config: Some(json!({
+                "EvalCriteriaList": [eval_criteria("toxicity", 100.0)],
+            })),
             tags: None,
         },
         Row {
@@ -218,11 +270,11 @@ fn round_trip_rows() -> Vec<Row> {
             tags: Some(tags(3)),
         },
         Row {
-            case: "a Bedrock model, no metadata, no evaluation settings, no tags",
+            case: "a Bedrock model, no metadata, one Eval Criteria, an empty tag list",
             region: "us-west-2",
             name: "b",
             monitoring_source: json!({ "BedrockModel": { "ModelId": "amazon.titan-text-v1" } }),
-            evaluation_config: None,
+            evaluation_config: Some(json!({ "EvalCriteria": eval_criteria("accuracy", 0.5) })),
             tags: Some(tags(0)),
         },
     ]
@@ -254,6 +306,7 @@ impl Row {
 #[tokio::test]
 async fn get_replays_what_the_create_stored() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
     for row in round_trip_rows() {
         let case = row.case;
         let expected_arn = config_arn(row.region, row.name);
@@ -371,6 +424,7 @@ async fn reading_an_unknown_configuration_is_refused_as_not_found() {
             &json!({
                 "ModelMonitorConfigName": "known",
                 "MonitoringSource": { "BedrockModel": { "ModelId": "amazon.titan-text-v1" } },
+                "EvaluationConfig": some_evaluation_config(),
                 "ScheduleConfig": { "ScheduleExpression": "cron(0 * * * ? *)" },
                 "RoleArn": role_arn("SageMakerMonitor"),
             }),
@@ -442,9 +496,11 @@ async fn reading_an_unknown_configuration_is_refused_as_not_found() {
 #[tokio::test]
 async fn creating_a_name_already_in_use_is_refused() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["first-ep", "second-ep"]).await;
     let first = json!({
         "ModelMonitorConfigName": "taken",
         "MonitoringSource": { "SageMakerEndpoint": { "EndpointName": "first-ep" } },
+        "EvaluationConfig": some_evaluation_config(),
         "ScheduleConfig": { "ScheduleExpression": "rate(1 hour)" },
         "RoleArn": role_arn("First"),
     });
@@ -457,6 +513,7 @@ async fn creating_a_name_already_in_use_is_refused() {
             &json!({
                 "ModelMonitorConfigName": "taken",
                 "MonitoringSource": { "SageMakerEndpoint": { "EndpointName": "second-ep" } },
+                "EvaluationConfig": some_evaluation_config(),
                 "ScheduleConfig": { "ScheduleExpression": "rate(2 hours)" },
                 "RoleArn": role_arn("Second"),
             }),
@@ -488,6 +545,277 @@ async fn creating_a_name_already_in_use_is_refused() {
     );
 }
 
+/// The sentence AWS refuses a create that resolves no evaluation configuration with. All fixed
+/// text: what is wrong with the request is the ABSENCE of a member, so there is nothing of it
+/// to quote.
+const NO_EVALUATION_CONFIG: &str = "Exactly one of EvaluationConfig or DataDriftConfig is required";
+
+/// A monitor configuration is admitted only with its evaluation configuration resolved to
+/// exactly one choice, so a create that names none at all is refused with HTTP 400
+/// `ValidationException` and writes nothing — whatever else the request carries.
+#[tokio::test]
+async fn a_create_that_resolves_no_evaluation_configuration_is_refused() {
+    let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
+
+    // Each row is one create carrying no evaluation configuration, differing along what the
+    // rule generalises over: the monitoring source, the Region, the name's shape, and the
+    // optional members (a variant, tags, an idempotency token).
+    let rows = [
+        (
+            "a SageMaker endpoint, nothing optional",
+            "us-east-1",
+            json!({
+                "ModelMonitorConfigName": "noEvaluation",
+                "MonitoringSource": { "SageMakerEndpoint": { "EndpointName": "fraud-ep" } },
+                "ScheduleConfig": { "ScheduleExpression": "rate(1 hour)" },
+                "RoleArn": role_arn("SageMakerMonitor"),
+            }),
+        ),
+        (
+            "a SageMaker endpoint variant with tags, in another Region",
+            "eu-west-3",
+            json!({
+                "ModelMonitorConfigName": "N",
+                "MonitoringSource": {
+                    "SageMakerEndpoint": { "EndpointName": "fraud-ep", "VariantName": "AllTraffic" },
+                },
+                "ScheduleConfig": { "ScheduleExpression": "cron(0 * * * ? *)" },
+                "RoleArn": role_arn("SageMakerMonitor"),
+                "Tags": tags(2),
+            }),
+        ),
+        (
+            "a Bedrock model with an idempotency token",
+            "ap-southeast-2",
+            json!({
+                "ModelMonitorConfigName": "bedrock_no-Evaluation1",
+                "MonitoringSource": { "BedrockModel": { "ModelId": "amazon.titan-text-v1" } },
+                "ScheduleConfig": { "ScheduleExpression": "rate(2 hours)" },
+                "RoleArn": role_arn("SageMakerMonitor"),
+                "ClientToken": "no-evaluation-token",
+            }),
+        ),
+    ];
+    for (case, region, request) in &rows {
+        let (status, body) = emulator
+            .call_in(region, "CreateModelMonitorConfig", request)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 for a create resolving no evaluation \
+             configuration, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        assert_eq!(
+            message_field(&body),
+            NO_EVALUATION_CONFIG,
+            "case {case:?}: expected the message {NO_EVALUATION_CONFIG:?}, got {body}"
+        );
+
+        // Nothing was admitted: the refused name answers to no configuration at all.
+        let name = str_field(request, "ModelMonitorConfigName");
+        let (status, read) = emulator
+            .call_in(
+                region,
+                "GetModelMonitorConfig",
+                &json!({ "ModelMonitorConfigNameOrArn": name }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the refused name to hold no configuration, got {status} {read}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceNotFound",
+            "case {case:?}: expected the refused name to hold no configuration, got {read}"
+        );
+    }
+
+    // The refusal is about the member, not about the name: the same name is admitted once the
+    // request resolves one evaluation configuration — each member of the union in turn.
+    for (case, name, evaluation_config) in [
+        (
+            "one Eval Criteria",
+            "resolvedCriteria",
+            json!({ "EvalCriteria": eval_criteria("toxicity", 0.01) }),
+        ),
+        (
+            "a list of one Eval Criteria",
+            "resolvedCriteriaList",
+            json!({ "EvalCriteriaList": [eval_criteria("accuracy", 100.0)] }),
+        ),
+    ] {
+        let mut request = create_for_endpoint(name, "fraud-ep");
+        request["EvaluationConfig"] = evaluation_config.clone();
+        let (status, created) = emulator.call("CreateModelMonitorConfig", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a create resolving one evaluation configuration to answer \
+             200, got {status} {created}"
+        );
+        let read = read_config(&emulator, name).await;
+        assert_eq!(
+            read.get("EvaluationConfig"),
+            Some(&evaluation_config),
+            "case {case:?}: expected the stored configuration to replay the one sent, got {read}"
+        );
+    }
+}
+
+/// The sentence AWS refuses a monitoring source naming an endpoint the account does not hold
+/// with. The endpoint name is taken from the request; the rest is fixed text.
+fn no_such_endpoint(endpoint_name: &str) -> String {
+    format!("Endpoint [{endpoint_name}] does not exist in the caller's account")
+}
+
+/// A configuration is admitted only for a source that is THERE to be monitored: a
+/// `MonitoringSource.SageMakerEndpoint` naming an endpoint this account does not hold is
+/// refused with HTTP 400 `ValidationException` naming that endpoint, before the name of the
+/// configuration itself is weighed, and writes nothing.
+#[tokio::test]
+async fn a_monitoring_source_naming_no_endpoint_of_this_account_is_refused() {
+    let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep", "retired-ep"]).await;
+
+    // An endpoint the account HELD and has since deleted is one it no longer holds, so the
+    // source stops resolving the moment the endpoint is gone.
+    let (status, deleted) = emulator
+        .call("DeleteEndpoint", &json!({ "EndpointName": "retired-ep" }))
+        .await;
+    assert_eq!(status, 200, "the endpoint under test must be deletable, got {status} {deleted}");
+
+    // Each row is one monitoring source that resolves to no endpoint, differing along the
+    // endpoint name's shape, whether a variant is named, how the name relates to names that do
+    // resolve, and the Region the create signs for.
+    let rows = [
+        ("a name never created", "us-east-1", "absent-ep", "monitorAbsent", json!(null)),
+        ("the shortest name there is", "us-east-1", "z", "monitorShortest", json!(null)),
+        (
+            "a name at the modelled maximum",
+            "eu-west-3",
+            // `SageMakerEndpointSource$EndpointName` is `len 1..63`
+            // (smithy_query shape=SageMakerEndpointSource), so this row sits on the bound.
+            "a234567890123456789012345678901234567890123456789012345678901b",
+            "monitorLongest",
+            json!(null),
+        ),
+        (
+            "an endpoint deleted since",
+            "us-east-1",
+            "retired-ep",
+            "monitorRetired",
+            json!(null),
+        ),
+        (
+            "a name that differs from one that resolves",
+            "ap-southeast-2",
+            "fraud-ep-2",
+            "monitorNearMiss",
+            json!("AllTraffic"),
+        ),
+    ];
+    for (case, region, endpoint_name, name, variant) in &rows {
+        let mut source = json!({ "EndpointName": endpoint_name });
+        if let Some(variant) = variant.as_str() {
+            source["VariantName"] = json!(variant);
+        }
+        let mut request = create_for_endpoint(name, endpoint_name);
+        request["MonitoringSource"] = json!({ "SageMakerEndpoint": source });
+        let (status, body) = emulator
+            .call_in(region, "CreateModelMonitorConfig", &request)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 for the endpoint {endpoint_name}, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException for the endpoint {endpoint_name}, got {body}"
+        );
+        let expected = no_such_endpoint(endpoint_name);
+        assert_eq!(
+            message_field(&body),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {body}"
+        );
+
+        // Nothing was admitted for a source that resolves to nothing.
+        let (status, read) = emulator
+            .call_in(
+                region,
+                "GetModelMonitorConfig",
+                &json!({ "ModelMonitorConfigNameOrArn": name }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the refused name to hold no configuration, got {status} {read}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceNotFound",
+            "case {case:?}: expected the refused name to hold no configuration, got {read}"
+        );
+    }
+
+    // An endpoint the account DOES hold is admitted, and so is a Bedrock model source, which
+    // names no endpoint at all.
+    for (case, name, source) in [
+        (
+            "an endpoint this account holds",
+            "holdsEndpoint",
+            json!({ "SageMakerEndpoint": { "EndpointName": "fraud-ep" } }),
+        ),
+        (
+            "a Bedrock model, which is no endpoint of this account",
+            "holdsBedrockModel",
+            json!({ "BedrockModel": { "ModelId": "amazon.titan-text-v1" } }),
+        ),
+    ] {
+        let mut request = create_for_endpoint(name, "fraud-ep");
+        request["MonitoringSource"] = source.clone();
+        let (status, created) = emulator.call("CreateModelMonitorConfig", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a resolving source to answer 200, got {status} {created}"
+        );
+        let read = read_config(&emulator, name).await;
+        assert_eq!(
+            read.get("MonitoringSource"),
+            Some(&source),
+            "case {case:?}: expected the stored configuration to replay the source sent, got {read}"
+        );
+    }
+
+    // The source is resolved BEFORE the configuration's own name is weighed: a create whose
+    // name is already taken AND whose source resolves to nothing is refused for the source,
+    // because renaming it could never make it work.
+    let (status, body) = emulator
+        .call(
+            "CreateModelMonitorConfig",
+            &create_for_endpoint("holdsEndpoint", "absent-ep"),
+        )
+        .await;
+    assert_eq!(status, 400, "expected HTTP 400 for the taken name and the absent endpoint, got {body}");
+    assert_eq!(
+        error_code(&body),
+        "ValidationException",
+        "expected the dangling source to be reported rather than the name conflict, got {body}"
+    );
+    assert_eq!(
+        message_field(&body),
+        no_such_endpoint("absent-ep"),
+        "expected the message to name the endpoint that does not resolve, got {body}"
+    );
+}
+
 /// `CreateModelMonitorConfig` "is idempotent. If you retry the request with the same
 /// ClientToken, you get the result of the original request": a retry answers the ARN the
 /// first call minted and stores nothing further, whichever name it carries, while a create
@@ -499,6 +827,7 @@ async fn a_retried_client_token_answers_the_original_result() {
         json!({
             "ModelMonitorConfigName": name,
             "MonitoringSource": { "BedrockModel": { "ModelId": "amazon.titan-text-v1" } },
+            "EvaluationConfig": some_evaluation_config(),
             "ScheduleConfig": { "ScheduleExpression": "rate(1 hour)" },
             "RoleArn": role_arn("SageMakerMonitor"),
             "ClientToken": token,
@@ -556,12 +885,14 @@ async fn a_retried_client_token_answers_the_original_result() {
 #[tokio::test]
 async fn the_status_settles_on_the_clock() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
     let (status, _) = emulator
         .call(
             "CreateModelMonitorConfig",
             &json!({
                 "ModelMonitorConfigName": "settles",
                 "MonitoringSource": { "SageMakerEndpoint": { "EndpointName": "fraud-ep" } },
+                "EvaluationConfig": some_evaluation_config(),
                 "ScheduleConfig": { "ScheduleExpression": "rate(1 hour)" },
                 "RoleArn": role_arn("SageMakerMonitor"),
             }),
@@ -626,6 +957,7 @@ async fn the_status_settles_on_the_clock() {
 #[tokio::test]
 async fn the_tags_a_create_carries_are_reachable_through_the_tag_surface() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
     // Each case is one create and the tag set it should be readable with afterwards.
     let cases = [("tagged", tags(3)), ("untagged", tags(0))];
     for (name, carried) in &cases {
@@ -705,6 +1037,7 @@ fn create_for_endpoint(name: &str, endpoint: &str) -> Value {
     json!({
         "ModelMonitorConfigName": name,
         "MonitoringSource": { "SageMakerEndpoint": { "EndpointName": endpoint } },
+        "EvaluationConfig": some_evaluation_config(),
         "ScheduleConfig": { "ScheduleExpression": "rate(1 hour)" },
         "RoleArn": role_arn("SageMakerMonitor"),
     })
@@ -716,6 +1049,7 @@ fn create_for_endpoint(name: &str, endpoint: &str) -> Value {
 #[tokio::test]
 async fn an_update_replaces_only_the_members_it_carries() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
     let (status, _) = emulator
         .call("CreateModelMonitorConfig", &create_for_endpoint("edit", "fraud-ep"))
         .await;
@@ -796,6 +1130,7 @@ async fn an_update_replaces_only_the_members_it_carries() {
 #[tokio::test]
 async fn enabled_pauses_and_resumes_a_settled_configuration() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
     for name in ["pausable", "fresh"] {
         let (status, _) = emulator
             .call("CreateModelMonitorConfig", &create_for_endpoint(name, "fraud-ep"))
@@ -858,6 +1193,7 @@ async fn enabled_pauses_and_resumes_a_settled_configuration() {
 #[tokio::test]
 async fn a_retried_update_token_answers_the_original_result() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep"]).await;
     let (status, _) = emulator
         .call("CreateModelMonitorConfig", &create_for_endpoint("tokened", "fraud-ep"))
         .await;
@@ -917,6 +1253,7 @@ async fn a_retried_update_token_answers_the_original_result() {
 #[tokio::test]
 async fn deletion_is_asynchronous_and_then_the_name_is_free() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep", "other-ep"]).await;
     let (status, _) = emulator
         .call("CreateModelMonitorConfig", &create_for_endpoint("doomed", "fraud-ep"))
         .await;
@@ -1005,6 +1342,7 @@ async fn deletion_is_asynchronous_and_then_the_name_is_free() {
 #[tokio::test]
 async fn the_listing_reports_the_configurations_of_one_target_newest_first() {
     let emulator = Emulator::new();
+    seed_endpoints(&emulator, &["fraud-ep", "shared-name"]).await;
     // Three configurations on one endpoint, one on another endpoint, one on a Bedrock model
     // whose id is the same string as the second endpoint's name — so a row selected by name
     // alone would be wrong.
@@ -1022,6 +1360,7 @@ async fn the_listing_reports_the_configurations_of_one_target_newest_first() {
                 &json!({
                     "ModelMonitorConfigName": name,
                     "MonitoringSource": source,
+                    "EvaluationConfig": some_evaluation_config(),
                     "ScheduleConfig": { "ScheduleExpression": "rate(1 hour)" },
                     "RoleArn": role_arn("SageMakerMonitor"),
                 }),

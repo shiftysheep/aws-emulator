@@ -25,10 +25,14 @@
 //! no channel. Judged before the campaign is looked up: a request carrying such a
 //! config is a bad request whether or not the campaign exists.
 //!
-//! The campaign's lifecycle state is not consulted: unlike the sibling configuration
-//! updates (`UpdateCampaignCommunicationTime`, `UpdateCampaignCommunicationLimits`),
-//! this operation models no `InvalidCampaignStateException`, so the update turns on the
-//! campaign existing in this region and on nothing else.
+//! The campaign's lifecycle state is not consulted: THIS operation's own model declares
+//! no `InvalidCampaignStateException`, so the update turns on the campaign existing in
+//! this region and on nothing else. Which writers of a campaign the shared
+//! configuration-state gate does judge is enumerated once, on the gate itself
+//! ([`crate::state`]'s `configurable_campaign`) — a list of them restated here would be a
+//! second statement of that membership, free to name a subset of it — and
+//! `tests/all/configuration_gate_membership_is_the_models.rs` holds the membership to
+//! each operation's own declared errors.
 //!
 //! The config itself arrives already judged: every leaf of it — including the ones
 //! behind the per-channel `outboundMode` unions and the `PacingStrategy` union one

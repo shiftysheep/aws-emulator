@@ -26,11 +26,12 @@
 //! any one of them.
 //!
 //! The rows differ along what the rule generalises over: which published zone the
-//! load balancer's own name is wrongly declared under (the two fixed ids, one
-//! Region of the Amazon S3 website table, and another Region's id of the load
-//! balancing service ITSELF — the name Elastic Load Balancing's form gives a load
-//! balancer carries its own Region, so a zone of the same service in another Region
-//! does not hold it either). The load balancer's own
+//! load balancer's address is wrongly declared under (the two fixed ids, one
+//! Region of the Amazon S3 website table), and — for the NAME Elastic Load
+//! Balancing's own form gives that load balancer, the value kept beside the address it
+//! publishes — another Region's id of the load balancing service ITSELF: that name carries
+//! its own Region (`<name>-<id>.<region>.elb.<zone>`), so a zone of the same service in
+//! another Region does not hold it either. The load balancer's own
 //! zone id is the positive control, and a target the load balancer's own zone does not
 //! hold, declared under that very id, is the other half of the rule — so what the rows
 //! rest on is where the target LIES, not which id was named. Every expected value is
@@ -79,8 +80,10 @@ const S3_WEBSITE_ZONE_EU_WEST_1: &str = "Z1BKCTXD74EZPE";
 const LOAD_BALANCER_ZONE_EU_WEST_1: &str = "Z32O12XQLNTSW2";
 
 /// The emulator with the three services this suite exercises, mounted on ONE
-/// engine exactly as `core/router/src/lib.rs` mounts them.
-fn emulator() -> MultiServiceRouter {
+/// engine exactly as `core/router/src/lib.rs` mounts them — with the engine beside it, so the
+/// NAME Elastic Load Balancing mints for a load balancer beside the address it publishes can
+/// be read off that service's own store (no operation reports it).
+fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -93,9 +96,26 @@ fn emulator() -> MultiServiceRouter {
         ),
     );
     router.register_service(
-        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(engine),
+        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
+}
+
+/// The host NAME Elastic Load Balancing's own form gives the load balancer that published
+/// `published`, read off that service's own store — the value kept BESIDE the address the
+/// `DNSName` member carries, which is what this emulator's resolvers answer with that load
+/// balancer's nodes and what a Route 53 alias target names it by.
+fn published_name(engine: &Arc<engine::InMemoryEngine>, published: &str) -> String {
+    use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
+
+    let state = engine.state::<ElbState>();
+    let store = state.lock();
+    store
+        .load_balancers
+        .values()
+        .find(|record| record.dns_name == published)
+        .map(|record| record.published_host.clone())
+        .unwrap_or_else(|| panic!("no load balancer of this store publishes {published:?}"))
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service`, which
@@ -326,7 +346,7 @@ async fn an_alias_to_a_load_balancer_under_a_foreign_target_zone_is_refused() {
         },
     ];
 
-    let router = emulator();
+    let (router, engine) = emulator();
     let (subnets, security_group) = seed_network(&router).await;
     let created = elbv2(
         &router,
@@ -412,16 +432,20 @@ async fn an_alias_to_a_load_balancer_under_a_foreign_target_zone_is_refused() {
         );
     }
 
-    // The other side of the same rule, now that the load balancer publishes the NAME Elastic
-    // Load Balancing's own form gives it: that name carries the load balancer's own REGION
-    // (`<name>-<id>.<region>.elb.<zone>`), so another Region's id of the SAME service does not
-    // hold it either — the rows above name another service's zone, this one names the right
-    // service in the wrong Region, and both miss the zone the target lies in.
+    // The other side of the same rule, asserted on the NAME Elastic Load Balancing's own form
+    // gives the load balancer — the value kept beside the address its `DNSName` carries. That
+    // name carries the load balancer's own REGION (`<name>-<id>.<region>.elb.<zone>`), so
+    // another Region's id of the SAME service does not hold it either: the rows above name
+    // another service's zone, this one names the right service in the wrong Region, and both
+    // miss the zone the target lies in. (The published ADDRESS states no Region of its own, so
+    // against a zone AWS publishes the id of it is held against the SERVICE answering there —
+    // which is what the rows above exercise.)
+    let name = published_name(&engine, &published);
     let (status, refused) = upsert_alias(
         &router,
         &zone_id,
         &format!("other-region.{ZONE}"),
-        &published,
+        &name,
         LOAD_BALANCER_ZONE_EU_WEST_1,
     )
     .await;
@@ -434,7 +458,7 @@ async fn an_alias_to_a_load_balancer_under_a_foreign_target_zone_is_refused() {
         "[Tried to create an alias that targets {}., type A in zone \
          {LOAD_BALANCER_ZONE_EU_WEST_1}, but the alias target name does not lie within the target \
          zone]",
-        published.to_ascii_lowercase()
+        name.to_ascii_lowercase()
     );
     let message = opt_element(&refused, "Message").unwrap_or_default();
     assert_eq!(

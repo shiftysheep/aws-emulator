@@ -36,14 +36,19 @@ use super::domain_lifecycle::{error_code, Emulator};
 use super::instance_type_catalog::{family, instance_types, whole_listing};
 use super::instance_type_limits::describe_limits;
 
-/// The families of the fleet the service is still adding to: the seventh-generation Intel
-/// families, the Graviton4 ones and the storage-optimized generations that arrived beside
-/// them. Source of the rows: the published catalog itself
+/// The GRAVITON families of the fleet the service is still adding to, and the Graviton
+/// generations before it: the Graviton4 general-purpose and memory-optimized ones (with the
+/// NVMe-backed half of the latter), the storage-optimized generation that arrived beside
+/// them, and the Graviton3 families. Source of the rows: the published catalog itself
 /// (`crate::state::INSTANCE_TYPE_CATALOG`, read here through the answers), one family per
-/// class of the fleet — general purpose, compute, memory, storage, and both halves of a
-/// generation the service publishes as a pair.
-const FLEET_FAMILIES: [&str; 9] = [
-    "m7i", "m8g", "c7i", "r7i", "r8g", "r8gd", "i7i", "i8g", "i8ge",
+/// class of the fleet — general purpose, memory, storage, and both halves of a generation
+/// the service publishes as a pair.
+///
+/// What gates them is the engine build their PROCESSOR needs, so the x86 half of the same
+/// fleet is not among them: it carries its own fleet's prerequisite instead, which
+/// [`super::family_processor_and_role`] holds.
+const FLEET_FAMILIES: [&str; 8] = [
+    "m8g", "r8g", "r8gd", "i8g", "i8ge", "m7g", "r7g", "r7gd",
 ];
 
 /// The families that need the OpenSearch engine: the OpenSearch-optimized line, every
@@ -89,14 +94,19 @@ const OPENSEARCH_RELEASES: [&str; 5] = [
 ];
 
 /// The instance types one release's listing publishes, as a set.
-async fn published(emulator: &Emulator, release: &str) -> BTreeSet<String> {
+///
+/// Shared with [`super::family_processor_and_role`], which weighs the x86 half of the same
+/// fleet against the same answers.
+pub(crate) async fn published(emulator: &Emulator, release: &str) -> BTreeSet<String> {
     instance_types(&whole_listing(emulator, release, "").await)
         .into_iter()
         .collect()
 }
 
 /// The entries of a listing whose family is `named`.
-fn sizes_of(listing: &BTreeSet<String>, named: &str) -> BTreeSet<String> {
+///
+/// Shared with [`super::family_processor_and_role`] for the same reason.
+pub(crate) fn sizes_of(listing: &BTreeSet<String>, named: &str) -> BTreeSet<String> {
     listing
         .iter()
         .filter(|instance_type| family(instance_type) == named)
@@ -301,10 +311,10 @@ async fn what_a_release_publishes_is_what_the_limits_read_admits() {
     // publishes is served, and a pairing it does not publish is refused with the modelled
     // unsupported-type shape — so admission and publication are one answer.
     let offered: [(&str, &str); 6] = [
-        ("Elasticsearch_7.9", "m7i.2xlarge.search"),
+        ("Elasticsearch_7.9", "m8g.2xlarge.search"),
         ("Elasticsearch_7.10", "r8g.12xlarge.search"),
         ("OpenSearch_1.0", "i8ge.12xlarge.search"),
-        ("OpenSearch_2.3", "r7i.12xlarge.search"),
+        ("OpenSearch_2.3", "r7g.8xlarge.search"),
         ("OpenSearch_1.3", "or1.medium.search"),
         ("OpenSearch_2.11", "oi2.8xlarge.search"),
     ];
@@ -326,7 +336,7 @@ async fn what_a_release_publishes_is_what_the_limits_read_admits() {
     }
 
     let unoffered: [(&str, &str); 4] = [
-        ("Elasticsearch_7.8", "m7i.2xlarge.search"),
+        ("Elasticsearch_7.8", "m8g.2xlarge.search"),
         ("Elasticsearch_1.5", "r8g.12xlarge.search"),
         ("Elasticsearch_7.10", "or2.large.search"),
         ("Elasticsearch_5.1", "om2.2xlarge.search"),

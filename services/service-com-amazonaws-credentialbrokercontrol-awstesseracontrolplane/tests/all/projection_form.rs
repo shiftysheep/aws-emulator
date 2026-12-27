@@ -22,9 +22,10 @@
 //!   empty one;
 //! * the Secrets Manager secret this service manages for a provider is named in the
 //!   namespace reserved for this service's own secrets, under the pool holding the
-//!   provider, by what the secret holds, the provider's name and the discriminator
-//!   minted for that provider — a secret Secrets Manager really holds and really
-//!   reports as owned by this service.
+//!   provider, by what the secret holds and the provider's name — a name derived from
+//!   the RESOURCE alone, so the only token after it is the one Secrets Manager appends
+//!   itself — and a secret Secrets Manager really holds and really reports as owned by
+//!   this service.
 
 use std::sync::Arc;
 
@@ -658,28 +659,26 @@ fn secret_name_in(arn: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// Whether `tail` is what follows a provider's name in the name of a secret this
-/// service manages: the discriminator it minted for that provider (8 characters of
-/// `[0-9a-f]`), then the six characters Secrets Manager itself appends.
-fn is_discriminator_and_suffix(tail: &str) -> bool {
-    let Some((discriminator, suffix)) = tail.split_once('-') else {
-        return false;
-    };
-    discriminator.len() == 8
-        && discriminator.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        && suffix.len() == 6
-        && suffix.chars().all(|c| c.is_ascii_alphanumeric())
+/// Whether `tail` is the ONE token Secrets Manager itself appends to the name of a
+/// secret it creates: a single dash-separated group of six alphanumeric characters,
+/// and nothing else. A second dash in it would be a token the caller of `CreateSecret`
+/// put there.
+fn is_secrets_manager_suffix(tail: &str) -> bool {
+    tail.len() == 6 && tail.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// RULE: the secret this service manages for a provider is named in the namespace
-/// reserved for this service's own secrets — `<service>!<pool>/<what it holds>/<the
-/// provider's name>-<the discriminator minted for it>` — and the ARN reported for it
+/// RULE: the secret this service manages for a provider is named from the RESOURCE
+/// alone — `<service>!<pool id>/<what it holds>/<the provider's name>` in the namespace
+/// reserved for this service's own secrets — so the only token appended after it is the
+/// single six-character suffix Secrets Manager mints per secret, and the ARN reported
 /// is the ARN of a secret Secrets Manager really holds and reports as this service's.
 ///
 /// The rows differ along what the secret holds (an API key, an OAuth client secret)
 /// and along the characters a `ProviderName` admits
 /// (`smithy_query(query="shape", shape="ProviderName")`: `^[a-zA-Z0-9_.-]{1,128}$`),
-/// including the longest name it admits.
+/// including the longest name it admits and a name that itself ends in a
+/// dash-separated hexadecimal group, which no reading of the name may mistake for a
+/// token the service appended.
 #[tokio::test]
 async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() {
     let broker = Broker::new();
@@ -698,6 +697,10 @@ async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() 
         arn_at: &'static str,
         /// The JSON document the secret holds the material in.
         value: Value,
+        /// A later update of the same material, and the document the secret then holds:
+        /// the name is a function of the resource, so the update writes the SAME secret.
+        update: Value,
+        updated_value: Value,
     }
 
     let rows = vec![
@@ -708,6 +711,8 @@ async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() 
             purpose: "apikey",
             arn_at: "providerConfiguration/apiKeyConfiguration/apiKeySecretOutput/apiKeySecretArn",
             value: json!({"apiKey": "sk-live-0003"}),
+            update: api_key_configuration("sk-live-0003-rotated"),
+            updated_value: json!({"apiKey": "sk-live-0003-rotated"}),
         },
         Row {
             case: "the longest provider name the model admits",
@@ -716,6 +721,18 @@ async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() 
             purpose: "apikey",
             arn_at: "providerConfiguration/apiKeyConfiguration/apiKeySecretOutput/apiKeySecretArn",
             value: json!({"apiKey": "sk-live-0004"}),
+            update: api_key_configuration("sk-live-0004-rotated"),
+            updated_value: json!({"apiKey": "sk-live-0004-rotated"}),
+        },
+        Row {
+            case: "a provider name that itself ends in a dash and hexadecimal group",
+            name: "probe-apikey-d7217570".to_string(),
+            configuration: api_key_configuration("sk-live-0005"),
+            purpose: "apikey",
+            arn_at: "providerConfiguration/apiKeyConfiguration/apiKeySecretOutput/apiKeySecretArn",
+            value: json!({"apiKey": "sk-live-0005"}),
+            update: api_key_configuration("sk-live-0005-rotated"),
+            updated_value: json!({"apiKey": "sk-live-0005-rotated"}),
         },
         Row {
             case: "an OAuth client secret the service stores",
@@ -725,6 +742,8 @@ async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() 
             arn_at: "providerConfiguration/oauthConfiguration/vendorConfigurationOutput/\
                      githubConfiguration/clientAuthenticationConfiguration/clientSecretArn",
             value: json!({"clientSecret": "gh-secret-0001"}),
+            update: oauth_configuration("gh-secret-0002"),
+            updated_value: json!({"clientSecret": "gh-secret-0002"}),
         },
     ];
 
@@ -752,9 +771,9 @@ async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() 
         );
         let tail = name.strip_prefix(&expected_prefix);
         assert!(
-            tail.is_some_and(is_discriminator_and_suffix),
-            "case {:?}: expected a secret named {expected_prefix:?} followed by the \
-             discriminator and Secrets Manager's own suffix, got {name:?}",
+            tail.is_some_and(is_secrets_manager_suffix),
+            "case {:?}: expected a secret named {expected_prefix:?} followed by Secrets \
+             Manager's own six-character suffix and nothing else, got {name:?}",
             row.case
         );
 
@@ -801,6 +820,41 @@ async fn a_managed_secret_is_named_in_the_namespace_reserved_for_this_service() 
             read.deep(row.arn_at),
             arn,
             "case {:?}: the read must report the same secret the create stored, got {read:?}",
+            row.case
+        );
+
+        // The name is a function of the resource, so replacing the material writes the
+        // SAME secret rather than a second one standing beside it.
+        let updated = broker
+            .post(
+                "/UpdateCredentialProvider",
+                &json!({
+                    "credentialProviderPoolIdentifier": pool_id,
+                    "credentialProviderIdentifier": created.text("credentialProviderId"),
+                    "providerConfigurationInput": row.update,
+                }),
+            )
+            .await;
+        assert_eq!(
+            updated.status, 202,
+            "case {:?}: replacing the provider's material must be accepted, got {updated:?}",
+            row.case
+        );
+        broker.settle_now();
+        assert_eq!(
+            updated.deep(row.arn_at),
+            arn,
+            "case {:?}: the update must report the secret the create named, got {updated:?}",
+            row.case
+        );
+        let rotated = broker
+            .secrets("GetSecretValue", &json!({"SecretId": arn}))
+            .await;
+        assert_eq!(
+            rotated.text("SecretString"),
+            row.updated_value.to_string(),
+            "case {:?}: the secret the provider names must hold the replaced material, got \
+             {rotated:?}",
             row.case
         );
     }

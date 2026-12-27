@@ -24,6 +24,16 @@
 //! ([`crate::s3_client`]), so this module names no service crate. Delivery is BEST EFFORT —
 //! an emulator with no object store mounted, or a bucket a client has since deleted, has
 //! nowhere to deliver, and a caller is never failed because a log file could not be written.
+//!
+//! The destination is a bucket NAME and nothing else (`Trail$S3BucketName`), so the write is
+//! addressed at Amazon S3's GLOBAL endpoint ([`crate::s3_client::s3_global_client`]), the one
+//! that serves a bucket wherever it lives: a bucket name is global to Amazon S3 while a bucket
+//! lives in ONE Region and is served at that Region's endpoint, and a trail's destination
+//! states no Region at all — it may be a bucket of another Region than the calls the trail
+//! logs. Addressing the write at the Region of the recorded CALL instead would put a request
+//! for a bucket of another Region at an endpoint that does not serve it, which Amazon S3
+//! refuses for its authorization header rather than answering about the bucket; the caller
+//! would still be served, and the trail would deliver nothing at all.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -150,9 +160,6 @@ pub struct DeliveredLogFile {
     pub bucket: String,
     /// The object key, as [`log_file_key`] lays it out.
     pub key: String,
-    /// The Region the object store is addressed in, which is the Region the call was
-    /// recorded in.
-    pub region: String,
     /// The records the file carries, each one a CloudTrail event document
     /// ([`crate::management_events::ManagementEvent::to_cloudtrail_event_json`]).
     pub records: Vec<serde_json::Value>,
@@ -185,6 +192,9 @@ impl DeliveredLogFile {
     /// The object is entered in [`DELIVERING_NOW`] for as long as the write is in flight, so
     /// the object store serving it can tell CloudTrail's own delivery from a call a client
     /// made on the same bucket.
+    ///
+    /// The bucket is addressed by NAME at the endpoint that serves a bucket wherever it lives,
+    /// for the reason the module docs give.
     pub async fn deliver(self, callback: &EmbeddedEmulator) {
         let Some(body) = self.body() else {
             ::tracing::warn!(
@@ -197,7 +207,7 @@ impl DeliveredLogFile {
         // Held across the write alone, and released by its own `Drop` whichever way that
         // write ends.
         let delivering = Delivering::write_of(&self.bucket, &self.key);
-        let client = crate::s3_client::s3_client(callback, &self.region);
+        let client = crate::s3_client::s3_global_client(callback);
         let answered = client
             .put_object()
             .bucket(&self.bucket)
@@ -386,7 +396,6 @@ mod tests {
             let file = DeliveredLogFile {
                 bucket: "trail-logs".to_string(),
                 key: "k".to_string(),
-                region: "us-east-1".to_string(),
                 records: records.clone(),
             };
             let body = file

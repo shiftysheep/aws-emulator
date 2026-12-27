@@ -506,11 +506,16 @@ fn refusal_cases() -> Vec<Refusal> {
             code: "InvalidRequestContentException",
         },
         Refusal {
+            // The whole request body IS the event (`InvokeArgs` is this operation's
+            // `@httpPayload`), so a body past the published payload ceiling is a request past
+            // the quota published for the operation it addresses: refused `413` under the
+            // error code AWS's answer names on the wire, before the body is read as an input
+            // at all (`crate::service::request_quota`).
             case: "one byte past the 256 KB payload limit",
             reference: "queued".to_string(),
             event: json_payload_of(PAYLOAD_LIMIT + 1),
-            status: 402,
-            code: "ServiceQuotaExceededException",
+            status: 413,
+            code: "RequestEntityTooLargeException",
         },
     ]
 }

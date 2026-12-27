@@ -234,9 +234,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
 
         // The start is ACCEPTED under one short lock, which checks the rest of the
-        // preconditions and moves the job to `Pending` so a second start cannot
-        // begin a second import ([`crate::state::begin_user_import`]).
-        let accepted = crate::state::begin_user_import(
+        // preconditions, moves the job to `Pending` so a second start cannot begin a
+        // second import, and holds the file the import will place
+        // ([`crate::state::begin_user_import`]). The rows themselves are placed once
+        // the clock has made this job's import due
+        // ([`crate::state::place_due_user_imports`]): a started job "has not begun
+        // importing users yet" while it is `Pending`
+        // (`UserImportJobStatusType` in this service's model), so a job stopped before
+        // that instant places none of them. The answer is rendered from the STORED
+        // record, so it is exactly what a later read of the just-started job sees.
+        let job = crate::state::begin_user_import(
             &state,
             &input.user_pool_id,
             &input.job_id,
@@ -244,34 +251,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(|refusal| refused(&input, refusal))?;
-        // The import itself: the file is parsed and its rows placed in passes that
-        // release this service's store between them, and the job records what the
-        // run did ([`crate::state::run_user_import`]). Rendered from the stored
-        // record, so the response is exactly what a later read sees.
-        let run = crate::state::run_user_import(
-            &state,
-            &input.user_pool_id,
-            &input.job_id,
-            accepted,
-            now,
-        )
-        .await
-        .ok_or_else(|| job_not_found(&input.job_id))?;
-        // What the run did to each LINE of the file, logged through the role the job
-        // carries, into the log group this pool's import results are vended under
-        // ([`crate::state::deliver_user_import_log`]): the job itself reports only the
-        // three counters, so the per-row outcome is readable nowhere else. Awaited with
-        // no state guard held, and best effort — the rows are already placed.
-        crate::state::deliver_user_import_log(
-            ctx,
-            &run.log_region,
-            &run.log_group,
-            &run.log_stream,
-            &run.records,
-        )
-        .await;
         Ok(StartUserImportJobOutput {
-            user_import_job: Some(run.job),
+            user_import_job: Some(job),
         })
     }
 }

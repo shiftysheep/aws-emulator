@@ -8,8 +8,9 @@
 //! version whose team is `ACTIVE`, or already inside the pending deletion window
 //! `StartActiveApprovalTeamDeletion` opens (`DELETING`), is refused with
 //! `ConflictException` (409); and a pair that names nothing stored — an unknown team
-//! ARN, or a `VersionId` other than the stored team's current one — is a success that
-//! changes nothing, the operation being `@idempotent`.
+//! ARN, or a `VersionId` that is neither the stored team's current one nor the version it
+//! has been asked to approve — is a success that changes nothing, the operation being
+//! `@idempotent`.
 //!
 //! The table below spans that class along the two things the rule keys on: the stored
 //! version's status (all four `ApprovalTeamStatus` tokens this service reaches) and the

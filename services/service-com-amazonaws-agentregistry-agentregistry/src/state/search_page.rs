@@ -27,7 +27,6 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::aws_smithy_types::{Document, Number};
-use sha2::{Digest, Sha256};
 
 use super::page_tokens::{self, PageTokenKey};
 
@@ -38,10 +37,10 @@ pub const TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 /// How many fields a position in a search's ranked records is framed over: when this
 /// search's pages stop being resumable, how many of its records the earlier pages served,
-/// and the digest of the search itself. The framing around them — the version tag, the
-/// separator and the verdict for a payload carrying any other number of fields — belongs to
-/// both paginated reads of this service, so it is stated once ([`page_tokens::framed`] /
-/// [`page_tokens::framed_payload`]).
+/// and the digest of the search itself. The framing around them — the version tag, the read
+/// the position belongs to, the separator and the verdict for a payload framing anything
+/// else — belongs to both paginated reads of this service, so it is stated once
+/// ([`page_tokens::framed`] / [`page_tokens::framed_payload`]).
 const POSITION_FIELDS: usize = 3;
 
 /// The search a token belongs to: the digest of the members a resuming request must repeat.
@@ -71,7 +70,7 @@ impl SearchFingerprint {
     ) -> Self {
         let mut canonical = String::new();
         field(&mut canonical, "q", search_query);
-        let _ = write!(canonical, "n{};", registry_ids.len());
+        page_tokens::canonical_count(&mut canonical, registry_ids.len());
         for registry_id in registry_ids {
             field(
                 &mut canonical,
@@ -84,7 +83,7 @@ impl SearchFingerprint {
             Some(filters) => canonical_document(filters, &mut canonical),
             None => canonical.push_str("none;"),
         }
-        Self(hex::encode(Sha256::digest(canonical.as_bytes())))
+        Self(page_tokens::fingerprint_of(&canonical))
     }
 
     /// The digest as it is carried inside a token.
@@ -160,10 +159,11 @@ pub fn resume_at(
 ) -> Result<Page, TokenRefusal> {
     // The authenticator first: a value this store did not mint names no position, whatever
     // it spells, so nothing below is parsed out of a string a caller assembled. The framing
-    // around the fields — the version tag, the separator and how many fields a position of
-    // THIS read carries — is the one both reads of this service mint and parse under.
+    // around the fields — the version tag, the separator, the read a position belongs to and
+    // how many fields a position of THIS read carries — is the one both reads of this service
+    // mint and parse under.
     let [expires_at, served, fingerprint] =
-        page_tokens::framed_payload::<POSITION_FIELDS>(key, token)?;
+        page_tokens::framed_payload::<POSITION_FIELDS>(key, page_tokens::SEARCH_POSITION, token)?;
     let (Ok(expires_at), Ok(served)) = (expires_at.parse::<u64>(), served.parse::<usize>()) else {
         return Err(TokenRefusal::NotIssued);
     };
@@ -194,7 +194,11 @@ pub fn token(
 ) -> String {
     let expires_at = page.expires_at.to_string();
     let served = served.to_string();
-    page_tokens::framed(key, &[expires_at.as_str(), served.as_str(), of.as_str()])
+    page_tokens::framed(
+        key,
+        page_tokens::SEARCH_POSITION,
+        &[expires_at.as_str(), served.as_str(), of.as_str()],
+    )
 }
 
 /// The current wall-clock instant, in seconds since the Unix epoch.
@@ -205,10 +209,12 @@ pub fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// One field of the canonical text a fingerprint is taken over: length-prefixed, so no two
-/// different searches can write the same text.
+/// One field of the canonical text a fingerprint is taken over, in the one shape both
+/// paginated reads of this service write such a field in
+/// ([`page_tokens::canonical_field`]): length-prefixed, so no two different searches can
+/// write the same text.
 fn field(into: &mut String, tag: &str, value: &str) {
-    let _ = write!(into, "{tag}{}:{value};", value.len());
+    page_tokens::canonical_field(into, tag, value);
 }
 
 /// One step of the walk over a filter expression: a value still to write, a member key, or

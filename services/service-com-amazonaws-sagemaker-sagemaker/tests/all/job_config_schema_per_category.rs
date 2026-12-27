@@ -60,20 +60,25 @@ async fn listed_versions(emulator: &Emulator, category: &str) -> Vec<String> {
         .collect()
 }
 
-/// What the schema the service publishes for `(category, version)` declares: the properties
-/// a conforming document carries, and whether it allows any other — read off that schema
-/// rather than assumed.
-async fn published_schema(emulator: &Emulator, category: &str, version: &str) -> (Vec<String>, bool) {
+/// The schema the service publishes for `(category, version)`, as
+/// `DescribeJobSchemaVersion` reports it: the parsed `JobConfigSchema` document.
+async fn reported_schema(emulator: &Emulator, category: &str, version: &str) -> Value {
     let reported = emulator
         .ok(
             "DescribeJobSchemaVersion",
             &json!({ "JobCategory": category, "JobConfigSchemaVersion": version }),
         )
         .await;
-    let schema: Value = serde_json::from_str(&str_field(&reported, "JobConfigSchema"))
-        .unwrap_or_else(|error| {
-            panic!("case {category:?}/{version}: the reported schema must be JSON: {error}")
-        });
+    serde_json::from_str(&str_field(&reported, "JobConfigSchema")).unwrap_or_else(|error| {
+        panic!("case {category:?}/{version}: the reported schema must be JSON: {error}")
+    })
+}
+
+/// What the schema the service publishes for `(category, version)` declares: the properties
+/// a conforming document carries, and whether it allows any other — read off that schema
+/// rather than assumed.
+async fn published_schema(emulator: &Emulator, category: &str, version: &str) -> (Vec<String>, bool) {
+    let schema = reported_schema(emulator, category, version).await;
     let required = schema["required"]
         .as_array()
         .unwrap_or_else(|| {
@@ -349,6 +354,116 @@ async fn a_pair_the_service_publishes_no_schema_under_is_not_found() {
                 "case {case:?}: create refusal sentence, got {refused}"
             );
         }
+    }
+}
+
+/// RULE: the schema a caller is told to validate a document against states exactly the
+/// requirements the create applies to that document and claims none it does not — so the
+/// verdict a client reaches locally against the published schema is the verdict `CreateJob`
+/// reaches. Those requirements are about the document as a WHOLE (it has to be a JSON
+/// object) and about its TOP-LEVEL properties (which have to be there, and whether another
+/// is allowed); a property's own value is never looked at, so the published schema
+/// constrains none.
+#[tokio::test]
+async fn the_published_schema_claims_only_the_requirements_the_create_applies() {
+    let emulator = Emulator::new();
+
+    // The pair each category publishes first, with the properties its schema requires.
+    let mut published: Vec<(&str, String, Vec<String>)> = Vec::new();
+    for category in JOB_CATEGORIES {
+        let version = listed_versions(&emulator, category)
+            .await
+            .first()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {category:?}: expected a published version"));
+        let (required, _) = published_schema(&emulator, category, &version).await;
+        published.push((category, version, required));
+    }
+
+    // The published schema claims nothing about a property's own value: each property is
+    // the empty schema, which admits whatever that property's real grammar admits.
+    for (category, version, required) in &published {
+        let schema = reported_schema(&emulator, category, version).await;
+        for property in required {
+            assert_eq!(
+                schema["properties"][property],
+                json!({}),
+                "case {category:?}/{version}: the schema must claim no constraint on \
+                 {property:?}'s own value, got {schema}"
+            );
+        }
+    }
+
+    // Rows differ along the JSON kind every required property's value takes: a
+    // configuration carries an object for one setting and a LIST for a set of inputs, and a
+    // hand-written document can hold a scalar or a null. The create looks at none of them,
+    // so every row is accepted — and the schema the caller validated against says so.
+    let value_kinds: [(&str, Value); 7] = [
+        ("an empty object", json!({})),
+        ("a populated object", json!({ "S3OutputPath": "s3://scorer-bucket/out/" })),
+        (
+            "a list of objects",
+            json!([{ "DatasetArn": "arn:aws:sagemaker:us-east-1:000000000000:hub-content/catalog/DataSet/rows" }]),
+        ),
+        ("a string", json!("s3://scorer-bucket/out/")),
+        ("a number", json!(4)),
+        ("a boolean", json!(true)),
+        ("null", Value::Null),
+    ];
+    for (index, (kind, value)) in value_kinds.iter().enumerate() {
+        for (category, version, required) in &published {
+            let case = format!("{category}/{version}: every property holds {kind}");
+            let members: Vec<String> = required
+                .iter()
+                .map(|property| format!("\"{property}\":{value}"))
+                .collect();
+            let document = format!("{{{}}}", members.join(","));
+            let name = format!("claims{index}-{category}");
+            let (status, created) = emulator
+                .call(
+                    "CreateJob",
+                    &create_body(&name, category, version, &document),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the create constrains no property's value, so it must accept \
+                 this document, got {status} with {created}"
+            );
+        }
+    }
+
+    // The other side of the same rule: the one claim the schema DOES make about the
+    // document as a whole — that it is a JSON object — is a claim the create enforces.
+    let (category, version, _) = &published[0];
+    // (case, the document sent, the instance type the finding names it by)
+    let rows: [(&str, &str, &str); 5] = [
+        ("a list", "[]", "array"),
+        ("a quoted string", "\"a document\"", "string"),
+        ("a number", "42", "integer"),
+        ("a null", "null", "null"),
+        ("text that is no JSON at all", "not a document", "string"),
+    ];
+    for (case, document, instance_type) in rows {
+        let (status, refused) = emulator
+            .call(
+                "CreateJob",
+                &create_body("claims-not-an-object", category, version, document),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {refused}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!(
+                "{SCHEMA_VALIDATION_FAILED}instance type ({instance_type}) does not match any \
+                 allowed primitive type (allowed: [\"object\"])"
+            ),
+            "case {case:?}: the finding must name the instance type the document carried"
+        );
     }
 }
 

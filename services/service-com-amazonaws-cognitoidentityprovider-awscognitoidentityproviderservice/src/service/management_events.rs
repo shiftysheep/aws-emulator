@@ -62,6 +62,7 @@ use smithy_server_runtime::{
 };
 
 use super::api_usage::Metered;
+use super::due_user_imports::AfterDueUserImports;
 use super::iam_authorization::IamAuthorized;
 use super::region_scope::InTheReachedRegion;
 use super::representable_integers::WithRepresentableIntegers;
@@ -686,6 +687,8 @@ macro_rules! call_kind {
 /// [`BehindWebAcl`], so a pool with a web ACL associated is decided by that web ACL first —
 /// outside the metering layer, because a request that web ACL blocked is a call this API
 /// never served;
+/// [`AfterDueUserImports`], so a call is served against the users a started import job's own
+/// clock has already placed ([`super::due_user_imports`]);
 /// and, outermost, [`RequestIdReportingOperation::header`], so every response names the
 /// request it answers — which is the id the record carries.
 macro_rules! audited {
@@ -696,6 +699,7 @@ macro_rules! audited {
         $(
             {
                 let for_web_acl = ::std::sync::Arc::clone($engine);
+                let for_due_imports = ::std::sync::Arc::clone($engine);
                 let for_usage = ::std::sync::Arc::clone($engine);
                 let for_iam = ::std::sync::Arc::clone($engine);
                 let for_region = ::std::sync::Arc::clone($engine);
@@ -709,27 +713,31 @@ macro_rules! audited {
                         RequestIdReportingOperation::header(BehindWebAcl::new(
                             stringify!($operation),
                             for_web_acl,
-                            ::std::boxed::Box::new(Metered::new(
-                                stringify!($operation),
-                                for_usage,
-                                ::std::boxed::Box::new(IamAuthorized::new(
+                            ::std::boxed::Box::new(AfterDueUserImports::new(
+                                for_due_imports,
+                                ::std::boxed::Box::new(Metered::new(
                                     stringify!($operation),
-                                    for_iam,
-                                    call_kind!($kind),
-                                    ::std::boxed::Box::new(WithRepresentableIntegers::new(
-                                        <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
-                                        ::std::boxed::Box::new(InTheReachedRegion::new(
-                                            stringify!($operation),
-                                            for_region,
-                                            ::std::boxed::Box::new(WithSubmittedValues::new(
-                                                audited,
+                                    for_usage,
+                                    ::std::boxed::Box::new(IamAuthorized::new(
+                                        stringify!($operation),
+                                        for_iam,
+                                        call_kind!($kind),
+                                        ::std::boxed::Box::new(WithRepresentableIntegers::new(
+                                            <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
+                                            ::std::boxed::Box::new(InTheReachedRegion::new(
+                                                stringify!($operation),
+                                                for_region,
+                                                ::std::boxed::Box::new(WithSubmittedValues::new(
+                                                    audited,
+                                                ))
+                                                    as ::std::boxed::Box<dyn ErasedOperation>,
                                             ))
                                                 as ::std::boxed::Box<dyn ErasedOperation>,
                                         ))
                                             as ::std::boxed::Box<dyn ErasedOperation>,
-                                    ))
-                                        as ::std::boxed::Box<dyn ErasedOperation>,
-                                )) as ::std::boxed::Box<dyn ErasedOperation>,
+                                    )) as ::std::boxed::Box<dyn ErasedOperation>,
+                                ))
+                                    as ::std::boxed::Box<dyn ErasedOperation>,
                             )) as ::std::boxed::Box<dyn ErasedOperation>,
                         ))
                     },

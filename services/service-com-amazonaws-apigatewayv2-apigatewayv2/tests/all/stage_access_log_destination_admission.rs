@@ -17,21 +17,23 @@
 //! > Logs does not hold is a resource the request named and nothing holds, which is HTTP 404
 //! > `NotFoundException` stating that logging cannot be enabled and NAMING the destination
 //! > group the request pointed at ([`crate::stage_absent_access_log_destination`] is the suite
-//! > about that sentence). A destination naming the OTHER kind API Gateway delivers access
-//! > logs to — a Kinesis Data Firehose delivery stream — names one whose own name begins with
-//! > the prefix API Gateway publishes for that kind, and one outside it earns HTTP 400
-//! > `BadRequestException` stating that rule with the rejected ARN's own resource.
+//! > about that sentence). An ARN naming anything OTHER than a log group of that service — a
+//! > Kinesis Data Firehose delivery stream (the destination kind the REST plane's own member
+//! > documents), a resource of another service, a log-group ARN whose name is no name
+//! > CloudWatch Logs holds a group under — names no destination a record could be written
+//! > into, and earns HTTP 400 `BadRequestException` stating what a destination may be written
+//! > as, with the rejected ARN's own resource.
 //!
 //! Only a cross-service suite can pin the destination half: whether a log group exists is
 //! CloudWatch Logs' fact, not this service's, so every row's group is created (or not) through
 //! that service's OWN `CreateLogGroup` on one engine, as `core/router/src/lib.rs` mounts them.
 //!
 //! The rows differ along what the rule generalises over: the OPERATION that configures the
-//! settings, the KIND of destination (a log group, a delivery stream), the FORM of the
-//! destination (a log group that exists, the published form naming everything under it, a bare
-//! name, an ARN of a group nothing created, and settings naming no destination at all), WHERE
-//! the published stream prefix stands in a delivery stream's name (at its start, as the whole
-//! name, in the middle, differing in case, absent), the Region the destination names, and WHICH
+//! settings, the KIND of resource the destination names (a log group, a delivery stream, a
+//! bucket, another resource of the service that owns log groups), the FORM of the destination (a
+//! log group that exists, the published form naming everything under it, a bare name, an ARN of
+//! a group nothing created, a group name carrying a character no group's name carries, and
+//! settings naming no destination at all), the Region the destination names, and WHICH
 //! identifier the format names.
 
 use serde_json::{json, Value};
@@ -60,13 +62,9 @@ fn invalid_arn(value: &str) -> String {
 /// A format that identifies the request, for the rows that are about the DESTINATION.
 const FORMAT: &str = r#"{"rid":"$context.requestId"}"#;
 
-/// The prefix the NAME of a delivery stream a stage's access logs are delivered to has to
-/// begin with, stated here independently of the service's own constant so the assertions below
-/// hold the implementation to the published text rather than to itself.
-const STREAM_PREFIX: &str = "amazon-apigateway-";
-
 /// A delivery-stream destination naming `stream`, in the Region the harness signs in and the
-/// account the emulator answers for.
+/// account the emulator answers for — the destination kind the REST plane's member documents,
+/// which is none of this one's.
 fn delivery_stream_arn(stream: &str) -> String {
     format!(
         "arn:aws:firehose:{REGION}:{}:deliverystream/{stream}",
@@ -74,13 +72,19 @@ fn delivery_stream_arn(stream: &str) -> String {
     )
 }
 
-/// How API Gateway refuses a destination naming a delivery stream whose name is outside that
-/// prefix: fixed text stating the rule and the prefix it is about, then the rejected ARN's own
-/// resource between single quotes.
-fn outside_the_prefix(stream: &str) -> String {
+/// How API Gateway refuses a destination it can read no log group off: fixed text stating what
+/// a destination may be written as — the characters a log group's name is written in, stated
+/// here independently of the service's own constant so the assertion holds the implementation
+/// to the published text rather than to itself — then the rejected ARN's own resource between
+/// single quotes.
+///
+/// `pub(crate)` because the suite about what a refused create LEAVES BEHIND
+/// ([`crate::stage_access_log_destination_creates_nothing`]) asserts the same sentence, and one
+/// statement of it keeps the two suites from drifting apart.
+pub(crate) fn no_log_group(resource: &str) -> String {
     format!(
-        "Kinesis Firehose delivery stream name must begin with the characters \
-         '{STREAM_PREFIX}': 'deliverystream/{stream}'"
+        "Access log destination must only contain characters \
+         a-z, A-Z, 0-9, '_', '-', '/', '.': '{resource}'"
     )
 }
 
@@ -277,52 +281,53 @@ fn rows() -> Vec<Row> {
             refused_with: Some((NOT_FOUND, absent_destination(HELD_GROUP))),
         },
         Row {
-            case: "a delivery stream inside the published prefix",
+            case: "a delivery stream carrying the prefix the REST plane publishes for one",
             settings: json!({
                 "destinationArn": delivery_stream_arn("amazon-apigateway-access"),
                 "format": FORMAT,
             }),
-            refused_with: None,
+            refused_with: Some((
+                BAD_REQUEST,
+                no_log_group("deliverystream/amazon-apigateway-access"),
+            )),
         },
         Row {
-            case: "a delivery stream named exactly that prefix",
-            settings: json!({
-                "destinationArn": delivery_stream_arn("amazon-apigateway-"),
-                "format": FORMAT,
-            }),
-            refused_with: None,
-        },
-        Row {
-            case: "a delivery stream outside the prefix",
+            case: "a delivery stream named anything else",
             settings: json!({
                 "destinationArn": delivery_stream_arn("orders"),
                 "format": FORMAT,
             }),
-            refused_with: Some((BAD_REQUEST, outside_the_prefix("orders"))),
+            refused_with: Some((BAD_REQUEST, no_log_group("deliverystream/orders"))),
         },
         Row {
-            case: "a delivery stream carrying the prefix in the middle of its name",
+            case: "a bucket of the service that holds no log groups at all",
             settings: json!({
-                "destinationArn": delivery_stream_arn("logs-amazon-apigateway-1"),
+                "destinationArn": "arn:aws:s3:::apigwv2-access-logs",
                 "format": FORMAT,
             }),
-            refused_with: Some((BAD_REQUEST, outside_the_prefix("logs-amazon-apigateway-1"))),
+            refused_with: Some((BAD_REQUEST, no_log_group("apigwv2-access-logs"))),
         },
         Row {
-            case: "a delivery stream whose name differs from the prefix in case",
+            case: "another resource of the service that owns log groups",
             settings: json!({
-                "destinationArn": delivery_stream_arn("AMAZON-APIGATEWAY-logs"),
+                "destinationArn": format!(
+                    "arn:aws:logs:{REGION}:{}:destination:central",
+                    engine::emulator_account_id()
+                ),
                 "format": FORMAT,
             }),
-            refused_with: Some((BAD_REQUEST, outside_the_prefix("AMAZON-APIGATEWAY-logs"))),
+            refused_with: Some((BAD_REQUEST, no_log_group("destination:central"))),
         },
         Row {
-            case: "a delivery stream named by no name at all",
+            case: "a log group ARN whose name carries a character no group's name carries",
             settings: json!({
-                "destinationArn": delivery_stream_arn(""),
+                "destinationArn": format!("{}*", log_group_arn(HELD_GROUP)),
                 "format": FORMAT,
             }),
-            refused_with: Some((BAD_REQUEST, outside_the_prefix(""))),
+            refused_with: Some((
+                BAD_REQUEST,
+                no_log_group(&format!("log-group:{HELD_GROUP}*")),
+            )),
         },
         Row {
             case: "a format identifying no request",

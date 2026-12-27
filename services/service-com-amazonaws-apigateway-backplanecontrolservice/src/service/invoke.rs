@@ -2531,6 +2531,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                 integration.method.as_ref(),
                 &integration.call,
                 &held.answer,
+                // A held answer is served with no request template rendered for this call, so
+                // nothing states an override of its method response.
+                &mapping_template::StatedOverrides::default(),
             ) {
                 Ok(mapped) => warned(served_response(mapped), plan.warn),
                 Err(unserved) => refuse(unserved, recorded),
@@ -2555,8 +2558,20 @@ async fn serving<Eng: Send + Sync + 'static>(
     // WHICH of the two types that name an HTTP endpoint this is, which decides both what the
     // integration request carries and what becomes of the answer ([`http_integration`]).
     let endpoint_type = record.and_then(http_endpoint);
-    let passed_on = record
-        .and_then(|record| onward_request(record, req, hop, &integration.call, &integration.api_id));
+    // What the integration REQUEST's own template stated about this call, filled by whichever
+    // way the integration is performed below: what it said about the method response travels
+    // with the call to the mapping of the answer ([`integration_response::mapped`]).
+    let mut stated = mapping_template::StatedOverrides::default();
+    let passed_on = record.and_then(|record| {
+        onward_request(
+            record,
+            req,
+            hop,
+            &integration.call,
+            &integration.api_id,
+            &mut stated,
+        )
+    });
     // The INTEGRATION response this call was answered from, which is what the stage's cache
     // holds: filled by the integration below, and left for the passed-on half to read off
     // the response the endpoint it reached answered ([`integration_response::served_answer`]).
@@ -2693,6 +2708,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     integration.method.as_ref(),
                     &integration.call,
                     &answer,
+                    &stated,
                 ) {
                     Ok(mapped) => served_response(mapped),
                     Err(unserved) => return refuse(unserved, recorded),
@@ -2755,6 +2771,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     integration.method.as_ref(),
                     &integration.call,
                     &answer,
+                    &performed.stated,
                 ) {
                     Ok(mapped) => served_response(mapped),
                     Err(unserved) => return refuse(unserved, recorded),

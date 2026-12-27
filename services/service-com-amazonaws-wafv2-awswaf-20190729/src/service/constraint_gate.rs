@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The halves of a constraint refusal that only the REQUEST can state: the COLLECTION a
-//! clause about a collection member quotes, and the clause a constraint broken by one of
-//! a list's ELEMENTS earns.
+//! The halves of a constraint refusal that only the REQUEST can state: the VALUE a clause
+//! quotes, the COLLECTION a clause about a collection member quotes, and the clause a
+//! constraint broken by one of a list's ELEMENTS earns.
 //!
 //! # The rule
+//!
+//! A clause QUOTES the value the request carried at the member it is stated at, however
+//! long that value was: the framework's validating walk stores a value too long to
+//! interpolate as a byte-bounded prefix plus `... [<n> bytes]`
+//! (`vendor/smithy-schema-server/src/constraints.rs`), which is text no caller sent and
+//! AWS never emits, so the value half is restored from the echo this layer's own read of
+//! the request collected
+//! ([`::service_common::validation_message::quoting_the_whole_submitted_value`]).
 //!
 //! A clause names the value of the MEMBER it is stated at. For a collection member that
 //! value is the collection itself — `[<element>, …]` for a list, `{}` for a map with no
@@ -57,7 +65,9 @@ use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtRespons
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::ProtocolError;
 use ::service_common::validation::{refusing_violations_with_mapped_echoes, SubmittedEcho};
-use ::service_common::validation_message::quoting_the_submitted_collection;
+use ::service_common::validation_message::{
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+};
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refused, Service, Violation,
 };
@@ -103,7 +113,13 @@ fn stated(
     }
     let violations: Vec<Violation> = refusing
         .into_iter()
-        .map(|(violation, echo)| quoting_the_submitted_collection(violation, echo))
+        .map(|(violation, echo)| {
+            // Two restorations over the one echo, and they touch different clauses: the
+            // COLLECTION one replaces the walk's size summary, and the VALUE one replaces
+            // the walk's elision of a value with the bytes the request carried.
+            let quoted = quoting_the_submitted_collection(violation, echo.clone());
+            quoting_the_whole_submitted_value(quoted, &echo)
+        })
         .collect();
     let message = crate::state::constraint_envelope_quoting_collections(
         &violations,

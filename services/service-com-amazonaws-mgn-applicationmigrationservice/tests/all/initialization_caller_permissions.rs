@@ -17,7 +17,8 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH of the IAM writes the
 //! caller's documents cover (all of them, none of them, the service-linked role alone, the
-//! three profile writes alone, everything but the binding), the FORM of the grant (the
+//! profile writes alone, everything but the binding, everything but the grant each server
+//! role runs under), the FORM of the grant (the
 //! whole IAM namespace, named actions, an action scoped to exactly the role addressed, the
 //! same action scoped to another service's role, an explicit deny beside an allow) and the
 //! PRINCIPAL form (an IAM user's long-term key, and the account's own published credential,
@@ -350,6 +351,7 @@ fn rows() -> Vec<Row> {
     let slr_of_another_service = service_linked_role_arn("ecs.amazonaws.com");
     let profile_writes = json!([
         "iam:CreateRole",
+        "iam:AttachRolePolicy",
         "iam:CreateInstanceProfile",
         "iam:AddRoleToInstanceProfile",
     ]);
@@ -405,6 +407,19 @@ fn rows() -> Vec<Row> {
                 this_service_allowed(),
                 statement("Allow", json!("iam:*"), json!("*")),
                 statement("Deny", json!("iam:AddRoleToInstanceProfile"), json!("*")),
+            ])),
+            expected: Expected {
+                message: Some("Failed to create instance profiles"),
+                service_linked_role: true,
+                instance_profiles: false,
+            },
+        },
+        Row {
+            case: "a caller allowed every IAM write but the grant each server role runs under",
+            policy: Some(document(vec![
+                this_service_allowed(),
+                statement("Allow", json!("iam:*"), json!("*")),
+                statement("Deny", json!("iam:AttachRolePolicy"), json!("*")),
             ])),
             expected: Expected {
                 message: Some("Failed to create instance profiles"),

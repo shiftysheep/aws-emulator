@@ -5,13 +5,16 @@
 //!
 //! ONE RULE, driven over a table of inputs rather than one recorded request. A value the map
 //! holds under one key that is outside the bound declared for it is refused
-//! with HTTP 400 `ValidationException` and ONE clause about the MAP MEMBER, whichever end of
-//! the bound the value broke: the lowerCamel
+//! with HTTP 400 `ValidationException`, at the END of the bound it broke. A value PAST the
+//! maximum is reported against THAT ENTRY: the path the request validator builds down to the
+//! list the entry was given — the map as the model spells it on the wire, the key the caller
+//! wrote and the `member` segment that path names what a collection holds with — the `@length`
+//! maximum that list's shape declares, and NOTHING echoed; one clause per entry that broke it.
+//! A value that is EMPTY is reported against the MAP MEMBER instead: the lowerCamel
 //! path the request validator builds for it, the map the request carried quoted in the object
 //! rendering a refused request map is quoted in, and the value shape's WHOLE declared
 //! requirement set inside AWS's `Map value must satisfy constraint: [ … ]` sentence, maximum
-//! first. The clause is not stated twice: the member it is about is violated once, however many
-//! of the map's entries broke it and whichever end they broke.
+//! first — one clause, however many of the map's entries were empty.
 //!
 //! An entry outside the bound is refused whatever the map's other entries carry.
 //!
@@ -22,7 +25,6 @@
 //! `tests/all/collection_cap_constraint_reports.rs` pins that one).
 //!
 //! The rows differ along what the rule generalises over: which end of the bound was broken,
-//! (both ends earn the one clause),
 //! how far past the maximum the list went (one past it and half again as many), the shape of
 //! the write requests the list carries (puts, deletes and both together), how many entries
 //! the map has (one and two), whether the map's other entry is itself inside the bound, how
@@ -136,8 +138,8 @@ fn rendered_request_items(entries: &[(&str, Vec<Write>)]) -> String {
     format!("{{{}}}", rendered.join(", "))
 }
 
-/// The WHOLE message a map holding a value OUTSIDE the bound earns, at either end of it: the
-/// clause at the map member, quoting the map and stating the value shape's whole set.
+/// The WHOLE message a map holding an EMPTY value earns: the clause at the map member,
+/// quoting the map and stating the value shape's whole set.
 fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
     format!(
         "1 validation error detected: Value '{}' at '{MEMBER}' failed to satisfy constraint: \
@@ -147,15 +149,45 @@ fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
     )
 }
 
+/// The member path the request validator builds down to the list ONE ENTRY was given: the map
+/// as the model spells it on the wire, the key the caller wrote, and the segment that path
+/// names what a collection holds with.
+fn entry_member_path(table: &str) -> String {
+    format!("RequestItems.{table}.member")
+}
+
+/// The WHOLE message a map holding a value PAST the maximum earns: one clause per entry that
+/// broke it, stated in key order at the path down to that entry's list, echoing nothing.
+fn past_maximum_refusal(entries: &[(&str, Vec<Write>)]) -> String {
+    let mut ordered: Vec<&(&str, Vec<Write>)> = entries
+        .iter()
+        .filter(|(_, writes)| writes.len() > MOST)
+        .collect();
+    ordered.sort_by_key(|(table, _)| *table);
+    let clauses: Vec<String> = ordered
+        .into_iter()
+        .map(|(table, _)| {
+            format!(
+                "Value at '{}' failed to satisfy constraint: Member must have length less than \
+                 or equal to {MOST}",
+                entry_member_path(table)
+            )
+        })
+        .collect();
+    match clauses.len() {
+        1 => format!("1 validation error detected: {}", clauses[0]),
+        n => format!("{n} validation errors detected: {}", clauses.join("; ")),
+    }
+}
+
 #[tokio::test]
-async fn a_map_value_past_its_declared_maximum_is_stated_at_the_map_member() {
+async fn a_map_value_past_its_declared_maximum_is_stated_at_that_entry() {
     let router = emulator();
     create_active_table(&router, FIRST, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, SECOND, &[("pk", "HASH", "S")]).await;
 
-    // Each row: the case and the map the request sends. Every one of them earns the one
-    // clause about the map member, whichever of its entries broke the bound and however many
-    // did.
+    // Each row: the case and the map the request sends. Every one of them earns one clause per
+    // entry that broke the bound, at the path down to that entry's own list.
     let rows: Vec<(&str, Entries<'_>)> = vec![
         (
             "one table given one put past the maximum",
@@ -189,8 +221,8 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_the_map_member() {
             ],
         ),
         (
-            // Two entries past the maximum: the member they are values of is violated once,
-            // so the refusal still states one clause.
+            // Two entries past the maximum: each entry's own list broke the bound, so the
+            // refusal states a clause for each and counts them.
             "two tables, both past the maximum",
             vec![
                 (FIRST, puts("two-a-", MOST + 1)),
@@ -198,8 +230,8 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_the_map_member() {
             ],
         ),
         (
-            // The entries written in the order the request did NOT list them: the clause
-            // states the map in name order, so one submitted map earns one refusal.
+            // The entries written in the order the request did NOT list them: the clauses are
+            // stated in key order, so one submitted map earns one refusal.
             "the entries sent in reverse name order",
             vec![
                 (SECOND, puts("rev-b-", MOST + 1)),
@@ -222,7 +254,7 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_the_map_member() {
             "case {case:?}: expected 400 ValidationException, got {status} {code} with \
              {stated:?}"
         );
-        let expected = map_value_refusal(&entries);
+        let expected = past_maximum_refusal(&entries);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the message {expected:?}, got {stated:?}"
@@ -349,7 +381,7 @@ async fn a_map_whose_values_are_inside_the_bound_is_not_refused_at_that_member()
 const SEEDED: &str = "seeded-0";
 
 #[tokio::test]
-async fn either_end_of_the_bound_states_one_clause_and_applies_nothing() {
+async fn either_end_of_the_bound_states_its_clause_and_applies_nothing() {
     let router = emulator();
     create_active_table(&router, FIRST, &[("pk", "HASH", "S")]).await;
     ok(
@@ -361,7 +393,8 @@ async fn either_end_of_the_bound_states_one_clause_and_applies_nothing() {
 
     // Each row: the case and the map it sends. The rows span the END of the bound the value
     // left, how far past the maximum it went, and whether the writes are puts, deletes of an
-    // item the table holds, or both — one clause, in one form, for every one of them.
+    // item the table holds, or both — each refused by the clause its own end of the bound is
+    // stated in, and none of them applied.
     let rows: Vec<(&str, Entries<'_>)> = vec![
         ("a table given no write at all", vec![(FIRST, Vec::new())]),
         (
@@ -394,7 +427,12 @@ async fn either_end_of_the_bound_states_one_clause_and_applies_nothing() {
         )
         .await;
         let (code, stated) = (error_code(&body), message(&body));
-        let expected = map_value_refusal(&entries);
+        // The end of the bound the row broke decides which clause it earns: a list past the
+        // maximum is stated at that entry, an empty one at the map member.
+        let expected = match entries.iter().any(|(_, writes)| writes.len() > MOST) {
+            true => past_maximum_refusal(&entries),
+            false => map_value_refusal(&entries),
+        };
         assert_eq!(
             (status, code.as_str(), stated.as_str()),
             (400, "ValidationException", expected.as_str()),

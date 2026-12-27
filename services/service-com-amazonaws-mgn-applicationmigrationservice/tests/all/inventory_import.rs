@@ -967,9 +967,8 @@ async fn an_import_reports_what_it_could_not_place() {
 /// account that is not initialized is told so rather than being told about an object, a token
 /// or an id.
 ///
-/// A store comes up holding no onboarding at all, so the precondition is
-/// established through the one seam this target withdraws an initialization with
-/// (`Imports::withdraw_initialization`), which asserts it before the refusal is read.
+/// The precondition is established through the one seam this target withdraws an initialization
+/// with (`Imports::withdraw_initialization`), which asserts it before the refusal is read.
 #[tokio::test]
 async fn the_import_operations_refuse_an_uninitialized_account() {
     let uninitialized = Imports::fresh().await;
@@ -1005,9 +1004,8 @@ async fn the_import_operations_refuse_an_uninitialized_account() {
 }
 
 /// RULE: the account gate refuses every account this service is not initialized in — the
-/// account this emulator SERVES until `InitializeService` has run for it included — and
-/// answers the operation's own contract once it has, while an account this emulator cannot
-/// initialize stays refused.
+/// served account once its own record is taken back out included — and answers the operation's
+/// own contract otherwise, while an account this emulator cannot initialize stays refused.
 ///
 /// The rows differ along what the rule generalises over: which gated entry point of the
 /// import flow is called (the import itself, the two reads of it, and the wave and

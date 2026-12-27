@@ -631,20 +631,24 @@ pub fn duplicate_policy_name_message(policy_name: &str) -> String {
     format!("Policy Name [{policy_name}] already exists.")
 }
 
-/// How this service states `PolicyNotFoundException` — "One or more of the specified
-/// policies do not exist" — naming the policy the request asked for and, where the
-/// request named a load balancer, the load balancer whose policy set does not hold it.
+/// How Elastic Load Balancing states `PolicyNotFoundException` — "One or more of the
+/// specified policies do not exist" — naming the policy the request asked for and, where
+/// the request named a load balancer, the load balancer whose policy set does not hold it.
 ///
 /// A policy is a policy OF a load balancer, so which policies exist depends on which load
 /// balancer was asked about: a request naming none asks about the sample policies the
 /// service predefines, and its refusal names the policy alone.
+///
+/// The sentence ends with the last name it states and carries NO terminating full stop,
+/// which is how the service itself words it; the fixed text is "There is no policy with
+/// name " and " for load balancer ", and the names are the request's own.
 pub fn policy_not_found_message(policy_name: &str, load_balancer_name: Option<&str>) -> String {
     match load_balancer_name {
         Some(load_balancer_name) => format!(
             "There is no policy with name {policy_name} for load balancer \
-             {load_balancer_name}."
+             {load_balancer_name}"
         ),
-        None => format!("There is no policy with name {policy_name}."),
+        None => format!("There is no policy with name {policy_name}"),
     }
 }
 
@@ -797,6 +801,20 @@ pub struct AttributeConfig {
     /// The `AdditionalAttributes` entries, keyed so one key holds one value and the list
     /// is reported in a stable order. Bounded by the member's modelled `@length(max: 10)`.
     pub additional: BTreeMap<String, String>,
+}
+
+impl AttributeConfig {
+    /// The desync mitigation mode in force, which is what the listener's own request path
+    /// reads ([`crate::service::desync_mitigation`]).
+    ///
+    /// The stored value of [`DESYNC_MITIGATION_MODE_KEY`], and
+    /// [`DEFAULT_DESYNC_MITIGATION_MODE`] for a load balancer whose attribute set does not
+    /// carry the key at all: "The default is `defensive`."
+    pub fn desync_mitigation_mode(&self) -> &str {
+        self.additional
+            .get(DESYNC_MITIGATION_MODE_KEY)
+            .map_or(DEFAULT_DESYNC_MITIGATION_MODE, String::as_str)
+    }
 }
 
 impl Default for AttributeConfig {

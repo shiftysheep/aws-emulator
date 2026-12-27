@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How `ListConnectors` PAGES over the custom connector registrations of an account, end to end
-//! over HTTP — what `connector_registration_lifecycle.rs` leaves open, which is a store holding
-//! more registrations than one page may carry.
+//! How `ListConnectors` PAGES over the connectors it publishes, end to end over HTTP — what
+//! `connector_registration_lifecycle.rs` leaves open, which is a listing longer than one page
+//! may carry.
 //!
-//! RULE: a paginated listing of this service serves at most the page the request asks for in
-//! `maxResults`, and the page its own contract names when the request asks for none — 20 for
-//! this listing (`smithy_query(query="doc", shape="ListConnectorsRequest", member="maxResults")`:
-//! "the default for `maxResults` is 20 (for all paginated API operations)") — issuing a cursor
-//! exactly while registrations are left over, so following the cursors reports every registration
-//! the account holds once, in the order of the label it is keyed under, whatever the page size.
-//! A `maxResults` outside the modelled range (`smithy_query(query="operation",
+//! RULE: this listing serves at most the page the request asks for in `maxResults`, issuing a
+//! cursor exactly while connectors are left over, so following the cursors reports every
+//! connector the listing publishes once — the catalog Amazon Web Services manages and then the
+//! account's own registrations, in the order of the label each is keyed under — whatever the
+//! page size; a request that names no page size is served the whole listing in one answer, with
+//! no cursor. A `maxResults` outside the modelled range (`smithy_query(query="operation",
 //! operation="ListConnectors")`: `MaxResults`, range 1..100) is no page size at all and is
 //! refused with the modelled `ValidationException` (HTTP 400) instead of being served.
 //!
@@ -22,7 +21,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
-    DEFAULT_CONNECTOR_PAGE_SIZE, MAX_PAGE_SIZE, MIN_PAGE_SIZE,
+    managed_connector_catalog, MAX_PAGE_SIZE, MIN_PAGE_SIZE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -43,6 +42,17 @@ const LAMBDA: &str = "LAMBDA";
 /// (`smithy_query(query="shape", shape="ConnectorLabel")`: `^[a-zA-Z0-9][\w!@#.-]+$`).
 fn fixture_label(index: usize) -> String {
     format!("Fixture.Connector-{index:03}")
+}
+
+/// The `connectorLabel` of every connector the listing publishes once the fixtures are
+/// registered, in the order it publishes them: the catalog Amazon Web Services manages, then
+/// the account's registrations in the order of the label each is keyed under.
+fn every_published_label(fixture_labels: &[String]) -> Vec<String> {
+    managed_connector_catalog()
+        .into_iter()
+        .filter_map(|detail| detail.connector_label)
+        .chain(fixture_labels.iter().cloned())
+        .collect()
 }
 
 /// Register `count` connectors, as a client deploying each one does, and answer their labels in
@@ -137,38 +147,43 @@ async fn listed_pages(
     (listed, sizes)
 }
 
-/// A request that names no `maxResults` is served the page this listing's own contract names —
-/// 20 — and a cursor, because the account holds more registrations than that page carries.
+/// A request that names no `maxResults` asks for no page at all: the whole listing is served in
+/// one answer and no cursor is issued, however many connectors it carries.
 #[tokio::test]
-async fn a_request_naming_no_page_size_is_served_the_contract_s_default_page() {
+async fn a_request_naming_no_page_size_is_served_the_whole_listing() {
     let router = appflow();
-    // Two registrations past the default page, so the default is what cuts the listing rather
-    // than the store running out: a listing that served everything would report one page.
-    let every_label = register_fixtures(&router, DEFAULT_CONNECTOR_PAGE_SIZE + 2).await;
+    // Registrations beyond a listing already longer than the page the model names as a default
+    // for a paginated operation, so an answer that applied such a default would be seen to apply
+    // it: it would report more than one page and a cursor.
+    let fixture_labels = register_fixtures(&router, 3).await;
+    let every_label = every_published_label(&fixture_labels);
 
     let (listed, sizes) = listed_pages(&router, "maxResults absent", None).await;
     assert_eq!(
         sizes,
-        vec![DEFAULT_CONNECTOR_PAGE_SIZE, 2],
-        "case \"maxResults absent\": expected the contract's default page of \
-         {DEFAULT_CONNECTOR_PAGE_SIZE} and the remainder, got pages {sizes:?}"
+        vec![every_label.len()],
+        "case \"maxResults absent\": expected the whole listing in one answer, got pages \
+         {sizes:?}"
     );
     assert_eq!(
         listed, every_label,
-        "case \"maxResults absent\": expected every registration once, in label order, got \
-         {listed:?}"
+        "case \"maxResults absent\": expected every connector once, the managed catalog before \
+         the registrations, got {listed:?}"
     );
 }
 
 /// The listing honours each published bound of `maxResults`, and the page size decides only how
-/// the listing is cut: every page size reports the same registrations, once each, in label order.
+/// the listing is cut: every page size reports the same connectors, once each, in the order the
+/// listing publishes them.
 #[tokio::test]
-async fn each_published_page_size_reports_the_same_registrations() {
+async fn each_published_page_size_reports_the_same_connectors() {
     let router = appflow();
     // More registrations than the smallest page admits and fewer than the largest, so the bounds
-    // are told apart: the minimum pages the listing one at a time, the maximum serves it whole.
-    let held = MIN_PAGE_SIZE + 3;
-    let every_label = register_fixtures(&router, held).await;
+    // are told apart: the minimum pages the listing one at a time, the maximum serves it in as
+    // few pages as the listing's length allows.
+    let fixture_labels = register_fixtures(&router, MIN_PAGE_SIZE + 3).await;
+    let every_label = every_published_label(&fixture_labels);
+    let held = every_label.len();
 
     // The published bounds of `MaxResults` (range 1..100) and the page between them.
     let page_sizes = [MIN_PAGE_SIZE, 3, MAX_PAGE_SIZE];
@@ -187,12 +202,13 @@ async fn each_published_page_size_reports_the_same_registrations() {
         assert_eq!(
             sizes.len(),
             held.div_ceil(page_size),
-            "case {case:?}: expected a cursor only while registrations are left over, got pages \
+            "case {case:?}: expected a cursor only while connectors are left over, got pages \
              {sizes:?}"
         );
         assert_eq!(
             listed, every_label,
-            "case {case:?}: expected every registration once, in label order, got {listed:?}"
+            "case {case:?}: expected every connector once, the managed catalog before the \
+             registrations, got {listed:?}"
         );
     }
 }

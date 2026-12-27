@@ -1905,6 +1905,28 @@ impl Object {
         self.legal_hold == Some(true) || self.retention_in_force_at(at).is_some()
     }
 
+    /// The `<Message>` the 403 [`ACCESS_DENIED_CODE`] of an ANNOTATION write on this version
+    /// carries at `at` — the write of one and the removal of one, the two calls that alter the
+    /// stored record of a version in place — or `None` where S3 Object Lock bars neither.
+    ///
+    /// The facts are [`Self::object_lock_protects_at`]'s; what this adds is WHICH of the two
+    /// protections the refusal names, because on this surface the sentence states it: a
+    /// retention period that has not expired is refused as a RETENTION
+    /// ([`OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE`], recorded behaviour) whichever mode it
+    /// runs in, and a version a legal hold alone protects is refused as the lock
+    /// ([`OBJECT_LOCK_ACCESS_DENIED_MESSAGE`], the sentence every other call this protection
+    /// bars carries). The retention is read first, so a version carrying both is refused in the
+    /// sentence of the period it is still under.
+    ///
+    /// Neither call carries a `BypassGovernanceRetention` member, so there is nothing a caller
+    /// could ask to override here: the protection stands whichever mode the retention runs in.
+    pub fn annotation_write_object_lock_message(&self, at: SystemTime) -> Option<&'static str> {
+        if self.retention_in_force_at(at).is_some() {
+            return Some(OBJECT_LOCK_RETENTION_ACCESS_DENIED_MESSAGE);
+        }
+        (self.legal_hold == Some(true)).then_some(OBJECT_LOCK_ACCESS_DENIED_MESSAGE)
+    }
+
     /// Whether this object's bytes are ARCHIVED at `instant` — in a storage class that
     /// holds no copy a read can serve, with no restored temporary copy available.
     ///

@@ -229,8 +229,13 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         operation_name: &str,
     ) {
         let subject = environment.event_subject();
+        // Under the name in the namespace it belongs to: the Region the
+        // environment was created in ([`Self::environment_name_index`]).
         self.environment_name_index.insert(
-            environment.environment_name.clone(),
+            (
+                environment.region.clone(),
+                environment.environment_name.clone(),
+            ),
             environment.environment_id.clone(),
         );
         self.environments

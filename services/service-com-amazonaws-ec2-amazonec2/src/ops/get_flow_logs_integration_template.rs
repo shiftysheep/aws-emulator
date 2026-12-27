@@ -758,52 +758,23 @@ fn partition_load_schedule<E>(frequency: &str) -> Result<Option<&'static str>, S
 // The Athena table the flow log implies
 // ---------------------------------------------------------------------------
 
-/// The flow log record fields AWS's published Athena table types as `int`, every other one
-/// of them being `string` or [`BIGINT_RECORD_FIELDS`] (Amazon VPC User Guide, "Query flow
-/// logs using Amazon Athena" — the `CREATE EXTERNAL TABLE` statement's column list).
-const INT_RECORD_FIELDS: [&str; 5] = ["version", "srcport", "dstport", "tcp-flags", "traffic-path"];
-
-/// The flow log record fields that table types as `bigint`: the counters and the two window
-/// bounds of a record (same statement as [`INT_RECORD_FIELDS`]), with the packet counters a
-/// transit gateway record adds (Amazon Web Services Transit Gateway Guide, "Flow log
-/// records").
-const BIGINT_RECORD_FIELDS: [&str; 9] = [
-    "protocol",
-    "packets",
-    "bytes",
-    "start",
-    "end",
-    "packets-lost-no-route",
-    "packets-lost-blackhole",
-    "packets-lost-mtu-exceeded",
-    "packets-lost-ttl-expired",
-];
-
-/// The Athena type of the column that carries the record field `field`.
+/// The ATHENA spelling of the type the record field `field`'s column holds, read off the one
+/// catalog of a record's columns this crate keeps ([`crate::state::flow_log_column_type`]) — so
+/// the table declares every column as the type the delivered objects really carry it in.
 fn column_type(field: &str) -> &'static str {
-    if INT_RECORD_FIELDS.contains(&field) {
-        "int"
-    } else if BIGINT_RECORD_FIELDS.contains(&field) {
-        "bigint"
-    } else {
-        "string"
+    match crate::state::flow_log_column_type(field) {
+        crate::state::FlowLogColumnType::Int => "int",
+        crate::state::FlowLogColumnType::BigInt => "bigint",
+        crate::state::FlowLogColumnType::Text => "string",
     }
 }
 
-/// The column name the record field `field` is read under: its field id with every character
-/// that cannot appear in a column name replaced by `_`, which is how AWS's published table
-/// names them (`account-id` becomes `account_id`).
+/// The column name the record field `field` is read under, from that same catalog
+/// ([`crate::state::flow_log_column_name`]): its field id with every character that cannot
+/// appear in a column name replaced by `_`, which is how AWS's published table names them
+/// (`account-id` becomes `account_id`).
 fn column_name(field: &str) -> String {
-    field
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    crate::state::flow_log_column_name(field)
 }
 
 /// One column of the generated Athena table.
@@ -1196,7 +1167,10 @@ fn render_template<E>(plan: &TemplatePlan<'_>) -> Result<String, Scaffolded<E>> 
                          them out.",
                         flow_log_id = plan.flow_log_id,
                     ),
-                    "Parameters": {"EXTERNAL": "TRUE", "skip.header.line.count": "0"},
+                    // The delivered plain-text log files OPEN with a header line naming their
+                    // columns ([`crate::state::flow_log_record_header`]), so the table reads
+                    // the records under it rather than the header as a row.
+                    "Parameters": {"EXTERNAL": "TRUE", "skip.header.line.count": "1"},
                     "PartitionKeys": PARTITION_KEYS
                         .iter()
                         .map(|key| json!({"Name": key, "Type": "string"}))

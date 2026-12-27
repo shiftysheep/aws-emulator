@@ -2,9 +2,10 @@
 
 //! @op DescribeRuleGroupMetadata
 //! IMPLEMENTED: reports the high-level metadata of the rule group the request
-//! names — the capacity it reserves above all — from whichever collection holds
-//! it: the rule groups this account created, or the ones Amazon Web Services
-//! publishes (`crate::state::managed_rule_groups`).
+//! names — the capacity it reserves and how much of it its rules consume above
+//! all — from whichever collection holds it: the rule groups this account
+//! created, or the ones Amazon Web Services publishes
+//! (`crate::state::managed_rule_groups`).
 //!
 //! ## Shape of an operation
 //!
@@ -167,12 +168,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribeRuleGroupMetadata<Eng>
 {
     type Input = DescribeRuleGroupMetadataInput;
-    type Output = DescribeRuleGroupMetadataOutput;
+    type Output = ReportedRuleGroupMetadata;
     type Error = DescribeRuleGroupMetadataError;
 
     const NAME: &'static str = "DescribeRuleGroupMetadata";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_RULE_GROUP_METADATA_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_RULE_GROUP_METADATA_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::REPORTED_RULE_GROUP_METADATA_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -224,28 +225,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        Ok(DescribeRuleGroupMetadataOutput {
-            rule_group_arn: record.rule_group_arn.clone(),
-            rule_group_name: record.rule_group_name.clone(),
-            description: record.description.clone(),
-            r#type: Some(record.rule_group_type.clone()),
-            // "Rule group capacity is fixed at creation", so the metadata reports
-            // the capacity the record was created with — the same number a policy
-            // that references this rule group reserves for it.
-            capacity: Some(record.capacity),
-            // "You can only use these for stateful rule groups": the options are
-            // the ones the stored document carries, and a document that states
-            // none has none to report.
-            stateful_rule_options: record.rule_group.stateful_rule_options.clone(),
-            last_modified_time: Some(crate::state::as_date_time(record.last_modified_time)),
-            // `VendorName`, `ProductId` and `ListingName` describe a rule group
-            // offered through a PRODUCT LISTING — "the name of the Amazon Web
-            // Services Marketplace vendor that provides this rule group" — which a
-            // rule group created through this API is not: it has no seller and no
-            // listing, exactly as its `ListRuleGroups` entry reports none.
-            vendor_name: None,
-            product_id: None,
-            listing_name: None,
+        Ok(ReportedRuleGroupMetadata {
+            metadata: DescribeRuleGroupMetadataOutput {
+                rule_group_arn: record.rule_group_arn.clone(),
+                rule_group_name: record.rule_group_name.clone(),
+                description: record.description.clone(),
+                r#type: Some(record.rule_group_type.clone()),
+                // "Rule group capacity is fixed at creation", so the metadata reports
+                // the capacity the record was created with — the same number a policy
+                // that references this rule group reserves for it.
+                capacity: Some(record.capacity),
+                // "You can only use these for stateful rule groups": the options are
+                // the ones the stored document carries, and a document that states
+                // none has none to report.
+                stateful_rule_options: record.rule_group.stateful_rule_options.clone(),
+                last_modified_time: Some(crate::state::as_date_time(record.last_modified_time)),
+                // `VendorName`, `ProductId` and `ListingName` describe a rule group
+                // offered through a PRODUCT LISTING — "the name of the Amazon Web
+                // Services Marketplace vendor that provides this rule group" — which a
+                // rule group created through this API is not: it has no seller and no
+                // listing, exactly as its `ListRuleGroups` entry reports none.
+                vendor_name: None,
+                product_id: None,
+                listing_name: None,
+            },
+            // How much of that fixed capacity the rule group's CURRENT rules occupy,
+            // derived from the stored document by the one calculation
+            // `CreateRuleGroupRequest$Capacity` documents — so the number this read
+            // reports and the one `RuleGroupResponse$ConsumedCapacity` reports for the
+            // same rule group are one value, and an update that changes the rules
+            // changes both.
+            consumed_capacity: Some(crate::state::required_capacity(
+                &record.rule_group_type,
+                &record.rule_group,
+            )),
         })
     }
 }
@@ -262,7 +275,7 @@ fn published_metadata(
     input: &DescribeRuleGroupMetadataInput,
     arn: &str,
     entry: &crate::state::managed_rule_groups::ManagedRuleGroup,
-) -> Result<DescribeRuleGroupMetadataOutput, DescribeRuleGroupMetadataError> {
+) -> Result<ReportedRuleGroupMetadata, DescribeRuleGroupMetadataError> {
     if input
         .rule_group_name
         .as_deref()
@@ -283,42 +296,51 @@ fn published_metadata(
             ),
         ));
     }
-    Ok(DescribeRuleGroupMetadataOutput {
-        // The ARN the request named it by: the same rule groups are published in
-        // every Region, so the Region in that ARN is the one the caller addressed
-        // this rule group in, and the listing of that Region hands out exactly
-        // this ARN.
-        rule_group_arn: arn.to_string(),
-        rule_group_name: entry.name.to_string(),
-        r#type: Some(entry.rule_group_type.to_string()),
-        // The capacity Amazon Web Services published it with, which is the number
-        // a firewall policy referencing it reserves for it: the policy's consumed
-        // stateful capacity reads the SAME catalog row
-        // (`consumed_policy_capacity`), so a client can reconcile the one against
-        // the other.
-        capacity: Some(entry.capacity()),
-        // The rule order this published form's rules are written for; the engine
-        // form is written for neither order and so states none.
-        stateful_rule_options: entry.rule_order.map(|rule_order| StatefulRuleOptions {
-            rule_order: Some(rule_order.to_string()),
-        }),
-        vendor_name: Some(crate::state::managed_rule_groups::MANAGED_VENDOR_NAME.to_string()),
-        // `Description` is "the metadata objects for the specified rule group",
-        // `ProductId` "the unique identifier for the product listing associated
-        // with this rule group" and `ListingName` "the display name of the product
-        // listing for this rule group": the catalog publishes no description and
-        // no Marketplace listing for its rows, so none is invented here.
-        description: None,
-        product_id: None,
-        listing_name: None,
-        // `LastModifiedTime` is "a timestamp indicating when the rule group was
-        // last modified". Nothing modifies a published rule group through this
-        // API, so the instant reported is the one this service published the
-        // catalog at (see `managed_rule_groups::published_at`), the same for every
-        // read of every row.
-        last_modified_time: Some(crate::state::as_date_time(
-            crate::state::managed_rule_groups::published_at(),
-        )),
+    Ok(ReportedRuleGroupMetadata {
+        metadata: DescribeRuleGroupMetadataOutput {
+            // The ARN the request named it by: the same rule groups are published in
+            // every Region, so the Region in that ARN is the one the caller addressed
+            // this rule group in, and the listing of that Region hands out exactly
+            // this ARN.
+            rule_group_arn: arn.to_string(),
+            rule_group_name: entry.name.to_string(),
+            r#type: Some(entry.rule_group_type.to_string()),
+            // The capacity Amazon Web Services published it with, which is the number
+            // a firewall policy referencing it reserves for it: the policy's consumed
+            // stateful capacity reads the SAME catalog row
+            // (`consumed_policy_capacity`), so a client can reconcile the one against
+            // the other.
+            capacity: Some(entry.capacity()),
+            // The rule order this published form's rules are written for; the engine
+            // form is written for neither order and so states none.
+            stateful_rule_options: entry.rule_order.map(|rule_order| StatefulRuleOptions {
+                rule_order: Some(rule_order.to_string()),
+            }),
+            vendor_name: Some(crate::state::managed_rule_groups::MANAGED_VENDOR_NAME.to_string()),
+            // `Description` is "the metadata objects for the specified rule group": the
+            // description of the protection the published row carries, which is part of
+            // the published listing rather than anything a caller wrote.
+            description: Some(entry.description.to_string()),
+            // `ProductId` is "the unique identifier for the product listing associated
+            // with this rule group" and `ListingName` "the display name of the product
+            // listing for this rule group": Amazon Web Services publishes its own rule
+            // groups rather than offering them through a Marketplace listing, so
+            // neither is invented here.
+            product_id: None,
+            listing_name: None,
+            // `LastModifiedTime` is "a timestamp indicating when the rule group was
+            // last modified". Nothing modifies a published rule group through this
+            // API, so the instant reported is the one this service published the
+            // catalog at (see `managed_rule_groups::published_at`), the same for every
+            // read of every row.
+            last_modified_time: Some(crate::state::as_date_time(
+                crate::state::managed_rule_groups::published_at(),
+            )),
+        },
+        // What its own rules occupy of that capacity: Amazon Web Services publishes the
+        // protection complete, so a published rule group's rules fill the capacity it is
+        // published with (`ManagedRuleGroup::consumed_capacity`).
+        consumed_capacity: Some(entry.consumed_capacity()),
     })
 }
 

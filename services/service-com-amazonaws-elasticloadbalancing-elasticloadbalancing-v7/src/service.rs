@@ -62,6 +62,9 @@ pub mod api_version;
 /// The plane that SERVES a load balancer's own traffic: how a request addressed to the name
 /// a load balancer published is recognised, and which registered instance it is sent to.
 pub mod data_plane;
+/// What a load balancer's desync mitigation mode does to a request whose framing is
+/// ambiguous: forward it, or answer it on the listener's own request path.
+pub mod desync_mitigation;
 /// The connection [`data_plane`] makes to the registered instance it selected, and what the
 /// server behind that instance answers.
 pub mod instance_connection;

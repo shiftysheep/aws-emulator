@@ -226,6 +226,25 @@ fn work_out(engine: &Arc<engine::InMemoryEngine>, region: &str) {
     }
 }
 
+/// Hold off the instant `preview_id` of `region` is due to have been worked out at, so the
+/// span before it cannot close while a case asserts what the preview reports there.
+///
+/// The twin of [`work_out`]: the service works a preview out on its own clock whether or not
+/// anybody reads, so a case that asserts the state BEFORE that transition pins the stored
+/// instant exactly as one that looks past it moves the clock to it — neither of them turning on
+/// how fast the host runs. Only the one preview the case means is held.
+fn hold_working_out(engine: &Arc<engine::InMemoryEngine>, region: &str, preview_id: &str) {
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    let preview = store
+        .execution_previews
+        .get_mut(&(region.to_string(), preview_id.to_string()))
+        .unwrap_or_else(|| {
+            panic!("the store must hold the preview {preview_id:?} of {region:?} to hold")
+        });
+    preview.ready_at = SystemTime::now() + Duration::from_secs(3_600);
+}
+
 /// Start a preview, let the clock reach the instant it is due, and answer what the read
 /// reports for it.
 async fn previewed(
@@ -650,6 +669,10 @@ async fn a_preview_is_pending_until_the_service_has_worked_it_out() {
 
     let case = "straight after the start";
     let id = started(&router, case, &json!({"DocumentName": "Pending"})).await;
+    // The service works the preview out on its own clock a span after the start, so the span
+    // the assertions below are about is pinned through the store rather than raced
+    // ([`hold_working_out`]).
+    hold_working_out(&engine, REGION, &id);
     let pending = read(&router, case, &id).await;
     assert_eq!(
         (

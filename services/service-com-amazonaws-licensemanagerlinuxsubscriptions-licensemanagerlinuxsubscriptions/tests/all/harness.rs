@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -126,6 +127,52 @@ pub fn jwt(header: &Value, payload: &Value, pad: bool) -> String {
 /// checks is that the header names one, not which.
 pub fn token_header() -> Value {
     json!({ "alg": "RS256", "typ": "JWT" })
+}
+
+/// The issuer an offline token names: the provider's single sign-on realm.
+pub const SSO_ISSUER: &str = "https://sso.example-provider.com/auth/realms/external";
+
+/// Whole seconds since the epoch — the NumericDate form `exp` and `nbf` are written in
+/// (RFC 7519 §2).
+///
+/// Held HERE rather than per suite for the same reason [`denial_message`] is: it is one
+/// rendering of one value, the one every suite that places a validity claim in a token
+/// writes that claim with.
+pub fn unix_seconds(at: SystemTime) -> i64 {
+    at.duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+/// The payload of an OFFLINE token, carrying `window`: the claims that make a value the
+/// credential a `RedHat` registration needs — the offline token type, the issuer and the
+/// offline scope (`SecretArn`: "the secret contains your Red Hat Offline token") — merged
+/// with the caller's validity claims (`exp` / `nbf`, RFC 7519 §4.1.4/§4.1.5), which an
+/// empty object names none of.
+///
+/// One statement of that form for the whole crate, beside [`jwt`] and [`token_header`],
+/// because it is one credential form of one provider: a suite that varies the token's
+/// window, the Region its secret lives in or the value it is rotated to compares against
+/// the same payload, so a change to the form this service accepts is made once.
+pub fn offline_payload(window: &Value) -> Value {
+    let mut payload = json!({
+        "typ": "Offline",
+        "iss": SSO_ISSUER,
+        "scope": "offline_access",
+    });
+    for (claim, value) in window
+        .as_object()
+        .expect("a token's window claims are a JSON object")
+    {
+        payload[claim] = value.clone();
+    }
+    payload
+}
+
+/// An offline token declaring [`offline_payload`]'s claims, unpadded — the form a provider
+/// hands the account holder.
+pub fn offline_token(window: &Value) -> String {
+    jwt(&token_header(), &offline_payload(window), false)
 }
 
 /// Wait out the span the clock owes a fresh registration before its terminal

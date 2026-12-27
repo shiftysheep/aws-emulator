@@ -15,6 +15,13 @@
 //! and a type the table holds no optimizer of is the operation's modelled
 //! `EntityNotFoundException`.
 //!
+//! The table an optimizer belongs to is governed by LAKE FORMATION, so removing the work an
+//! optimizer stands for over that table's own data files is a change only a principal Lake
+//! Formation lets describe the table may make: a caller holding no permission on it is
+//! refused with `AccessDeniedException` and the optimizer stays registered
+//! ([`crate::state::lake_formation::table_describe_refusal`], the decision the create makes
+//! too).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -196,6 +203,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
+        }
+
+        // Whether the optimizer's table exists at all, resolved in a scope of its own so the
+        // store guard is RELEASED before Lake Formation is asked about that table below: Lake
+        // Formation resolves the resources its grants name in this same Data Catalog.
+        let table_exists = state
+            .lock()
+            .table(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            )
+            .is_some();
+        if !table_exists {
+            return Err(DeleteTableOptimizerErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::table_optimizer_entity_not_found()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // A Data Catalog TABLE is governed by LAKE FORMATION and an optimizer is a resource OF
+        // one, so REMOVING it — stopping work that reads the table's metadata and rewrites the
+        // data files behind it — is a change only a principal Lake Formation lets describe the
+        // table may make: a caller holding no permission on it is refused with
+        // `AccessDeniedException` and the optimizer stays registered, the same decision the
+        // create and the update make (`crate::ops::create_table_optimizer`). Asked with no
+        // store guard held.
+        if let Some(message) = crate::state::lake_formation::table_describe_refusal(
+            &*self.engine,
+            ctx,
+            &region,
+            &catalog_id,
+            &input.database_name,
+            &input.table_name,
+        )
+        .await
+        {
+            return Err(DeleteTableOptimizerErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         let mut store = state.lock();

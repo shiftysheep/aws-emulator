@@ -324,7 +324,7 @@ async fn the_run_surface_of_such_a_crawler_starts_and_comes_back_to_ready() {
         );
         assert_eq!(
             error_message(&body),
-            messages::CRAWLER_ALREADY_RUNNING,
+            messages::crawler_already_running(&name),
             "case {case:?}: expected the refusal of a crawl in progress, got {:?}",
             error_message(&body)
         );

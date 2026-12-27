@@ -366,7 +366,8 @@ async fn a_cancel_of_a_task_that_has_already_stopped_is_refused_and_changes_noth
 }
 
 /// A task is held under the agent context it imports into, so a cancel is refused for
-/// any reference this account does not hold — exactly as a read of the task is.
+/// any reference this account does not hold — exactly as a read of the task is, and
+/// naming the task the request addressed whichever half of the reference missed.
 #[tokio::test]
 async fn a_cancel_of_a_reference_this_account_does_not_hold_is_refused() {
     let wire = Wire::new();
@@ -404,10 +405,7 @@ async fn a_cancel_of_a_reference_this_account_does_not_hold_is_refused() {
             "an unknown agent context",
             unknown_context,
             &started.id,
-            format!(
-                "Agent context not found: {}",
-                expected_agent_context_arn(unknown_context)
-            ),
+            format!("No task {} in agent context {unknown_context}.", started.id),
         ),
     ];
 

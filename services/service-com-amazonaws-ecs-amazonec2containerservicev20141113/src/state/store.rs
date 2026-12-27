@@ -1521,18 +1521,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// "Use this value when calling `ContinueServiceDeployment` to continue or roll back a
     /// paused deployment" — and it carries the hook's own
     /// `DeploymentLifecycleHookTargetType` beside an id of its own
-    /// ([`LIFECYCLE_HOOK_ID_FORMAT`]). A hook no caller acts on is reported with no `hookId`
-    /// at all ([`lifecycle_hook_detail`]), so the id this store holds it under is the bare
-    /// identifier: it addresses the hook's own record and names nothing a request may send
-    /// back. Amazon ECS spells an id of this kind as a UUID ([`uuid_from_sequence`]), and the
+    /// ([`LIFECYCLE_HOOK_ID_FORMAT`], whose identifier segment is the unbroken hexadecimal
+    /// token [`lifecycle_hook_identifier`] writes). A hook no caller acts on is reported with
+    /// no `hookId` at all ([`lifecycle_hook_detail`]), so the id this store holds it under is a
+    /// bare identifier: it addresses the hook's own record and names nothing a request may send
+    /// back, which is the UUID this service spells such an id as ([`uuid_from_sequence`]). The
     /// counter is what makes every hook of every rollout distinct.
     pub(super) fn next_lifecycle_hook_id(&mut self, hook_type: &str) -> String {
         self.next_lifecycle_hook_seq += 1;
-        let id = uuid_from_sequence(self.next_lifecycle_hook_seq);
         if hook_type == LIFECYCLE_HOOK_TARGET_PAUSE {
+            let id = lifecycle_hook_identifier(self.next_lifecycle_hook_seq);
             return lifecycle_hook_id(hook_type, &id);
         }
-        id
+        uuid_from_sequence(self.next_lifecycle_hook_seq)
     }
 
     /// Materialise the SERVICE-DEPLOYMENT transitions the clock owes, as of `now`: the
@@ -1589,28 +1590,32 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
             // The hooked stage the rollout was travelling to: once that is due it stands at
-            // the stage, and the hook there is waiting for its action or running.
+            // the stage, and EVERY hook configured there is waiting for its action or running
+            // ([`take_next_stage_hook_stops`]).
             let reached = self
                 .service_deployments
                 .get(&arn)
                 .and_then(|record| record.hook_due_at)
                 .filter(|due| *due <= now);
             if let Some(due) = reached {
-                if let Some(stop) = self
+                let stops = self
                     .service_deployments
                     .get_mut(&arn)
-                    .and_then(|record| {
+                    .map(|record| {
                         record.hook_due_at = None;
-                        (!record.pending_hook_stops.is_empty())
-                            .then(|| record.pending_hook_stops.remove(0))
+                        take_next_stage_hook_stops(&mut record.pending_hook_stops)
                     })
-                {
+                    .unwrap_or_default();
+                if !stops.is_empty() {
                     // Reached only once the stop it belongs to is the rollout's, which is
                     // where its id is minted ([`Self::reach_lifecycle_hook`]).
-                    let held = self.reach_lifecycle_hook(&arn, stop, due);
+                    let mut held = false;
+                    for stop in stops {
+                        held |= self.reach_lifecycle_hook(&arn, stop, due);
+                    }
                     if !held {
-                        // A hook that holds the rollout at nothing leaves it travelling on to
-                        // the next stop its configuration put ahead of it.
+                        // Hooks that hold the rollout at nothing leave it travelling on to the
+                        // next stage its configuration put ahead of it.
                         if let Some(record) = self.service_deployments.get_mut(&arn) {
                             record.hook_due_at = (!record.pending_hook_stops.is_empty())
                                 .then(|| due + TRANSITION_SPAN);
@@ -1624,9 +1629,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 record
                     .unresolved_hook()
                     .filter(|hook| hook.expires_at <= now)
-                    .map(|hook| (hook.hook_id.clone(), hook.timeout_action.clone(), hook.expires_at))
+                    .map(|hook| {
+                        (
+                            hook.hook_id.clone(),
+                            hook.target_type.clone(),
+                            hook.stage.clone(),
+                            hook.timeout_action.clone(),
+                            hook.expires_at,
+                        )
+                    })
             });
-            if let Some((hook_id, action, at)) = expired {
+            if let Some((hook_id, hook_type, stage, action, at)) = expired {
                 let refusal = self
                     .resume_service_deployment(&arn, &action, at, &hook_rollback_reason())
                     .err();
@@ -1648,6 +1661,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         record.finished_at = Some(reported_instant(at));
                     }
                 }
+                // The hook MOVED into its timed-out status, which the bus carries like every
+                // other move of the rollout ([`super::deployment_events`]).
+                self.record_lifecycle_hook_event(
+                    &arn,
+                    LifecycleHookMove {
+                        hook_id: &hook_id,
+                        hook_type: &hook_type,
+                        stage: &stage,
+                        status: LIFECYCLE_HOOK_TIMED_OUT,
+                        reason: &hook_timed_out_reason(&action),
+                    },
+                    at,
+                );
             }
             // The end of a rollout a CONTINUE resumed with no stop left ahead of it: it
             // reached the steady state it was rolling out.

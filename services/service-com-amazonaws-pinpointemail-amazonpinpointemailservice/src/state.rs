@@ -724,10 +724,13 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
     /// spells them with. Everything this surface adds beside them — the set's tags and its
     /// event destinations — is untouched.
     ///
-    /// Each of the four option structures exists exactly while the ACCOUNT's set carries a
+    /// Each of the other option structures exists exactly while the ACCOUNT's set carries a
     /// value this surface can report in it: a structure whose every member is the account's
-    /// own is dropped where the account holds none, and the one member of a structure this
-    /// surface has of its own (`DeliveryOptions$SendingPoolName`) is kept.
+    /// own is dropped where the account holds none. The set's DELIVERY options are the
+    /// sub-resource the account's set either carries or does not, so they follow it entire:
+    /// the one member of that structure this surface has of its own
+    /// (`DeliveryOptions$SendingPoolName`) is kept while the sub-resource is there and goes
+    /// with it when a write removes it.
     fn take_shared(
         &mut self,
         published: &::service_common::ses_configuration_sets::SesConfigurationSetRecord,
@@ -738,24 +741,28 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             .map(|custom_redirect_domain| TrackingOptions {
                 custom_redirect_domain,
             });
-        // This surface spells the TLS policy with its own model's value set
+        // The set's delivery options are a sub-resource the ACCOUNT's set either carries or
+        // does not, so the structure follows it: the dedicated IP pool inside it is this
+        // surface's own member, kept while the sub-resource is there and gone with it when a
+        // write removed it. This surface spells the TLS policy with its own model's value set
         // (`shared_types::TLS_POLICY_VALUES`), which is the SES v2 spelling.
-        let tls_policy = published.tls_policy.map(|policy| {
-            match policy {
-                ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "REQUIRE",
-                ::service_common::ses_configuration_sets::SesTlsPolicy::Optional => "OPTIONAL",
-            }
-            .to_string()
-        });
         let sending_pool_name = self
             .delivery_options
             .as_ref()
             .and_then(|options| options.sending_pool_name.clone());
-        self.delivery_options = (tls_policy.is_some() || sending_pool_name.is_some())
-            .then_some(DeliveryOptions {
+        self.delivery_options = published.delivery_options.map(|options| {
+            let tls_policy = options.tls_policy.map(|policy| {
+                match policy {
+                    ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "REQUIRE",
+                    ::service_common::ses_configuration_sets::SesTlsPolicy::Optional => "OPTIONAL",
+                }
+                .to_string()
+            });
+            DeliveryOptions {
                 tls_policy,
                 sending_pool_name,
-            });
+            }
+        });
         self.reputation_options = match self.reputation_options.take() {
             // A structure this surface already holds takes the account's value for the one
             // member both publish, and keeps the fresh start the account holds for the set.
@@ -805,11 +812,14 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
                 .tracking_options
                 .as_ref()
                 .map(|options| options.custom_redirect_domain.clone()),
-            tls_policy: self
-                .delivery_options
-                .as_ref()
-                .and_then(|options| options.tls_policy.as_deref())
-                .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+            delivery_options: self.delivery_options.as_ref().map(|options| {
+                ::service_common::ses_configuration_sets::SesDeliveryOptions {
+                    tls_policy: options
+                        .tls_policy
+                        .as_deref()
+                        .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+                }
+            }),
             reputation_metrics_enabled: self
                 .reputation_options
                 .as_ref()

@@ -13,22 +13,30 @@
 //!
 //! RULE: `Customizations$Certificate$Arn` is "the Amazon Resource Name (ARN) of the ACM
 //! certificate" a distribution tenant's viewers terminate TLS under
-//! (`smithy_query(query="shape",shape="Customizations,Certificate")`), so a create or an
-//! update naming a certificate CloudFront cannot present — one held outside the one Region
-//! CloudFront presents an ACM certificate from, one that service reports in any status but
-//! issued, or one that does not cover a domain the call binds — is refused `InvalidArgument`
-//! (HTTP 400) with the one sentence CloudFront states for a certificate it will not present,
-//! and nothing is written. That judgement comes BEFORE the account's control of the domains:
-//! the same request naming a certificate CloudFront CAN present gets past it and is refused
-//! about the DOMAIN instead, and is accepted once the call asks CloudFront to validate the
-//! domain.
+//! (`smithy_query(query="shape",shape="Customizations,Certificate")`). A create or an update
+//! naming a certificate CloudFront cannot present — one held outside the one Region CloudFront
+//! presents an ACM certificate from, one that service reports in any status but issued, or one
+//! that does not cover a domain the call binds — is refused `InvalidArgument` (HTTP 400) with
+//! the one sentence CloudFront states for a certificate it will not present, and nothing is
+//! written.
+//!
+//! WHEN that judgement is made is what the call ASKS. A call that asks CloudFront to obtain a
+//! certificate (`ManagedCertificateRequest`) is judged on the certificate it named first,
+//! because the validation it asks for says nothing about that certificate. A call that asks for
+//! none is judged on its DOMAIN first: CloudFront binds a domain only to one the account's
+//! control of which is proven, which an IMPORTED certificate is not (an import validates no
+//! domain at all), so such a create is refused about the domain — under the sentence about a
+//! domain "that was previously validated" where the certificate it names can be presented for
+//! the name, and under the sentence stating the request's domain name is not one where nothing
+//! it brings can serve the name at all.
 //!
 //! What the rows span: the Region the certificate is held in (the supported one and two
 //! others), the status the holder reports (issued, still waiting for its domain, a request it
-//! could not carry out), the coverage half (a certificate over the domain claimed and one over
-//! another name), an ARN that service holds nothing under, and no certificate at all — each
-//! run with and without a `ManagedCertificateRequest`, and then through
-//! `UpdateDistributionTenant`.
+//! could not carry out), the coverage half (a certificate over the domain claimed, one over a
+//! wildcard that covers it, and one over another name), an ARN that service holds nothing
+//! under, and no certificate at all — each run with and without a `ManagedCertificateRequest`,
+//! and then through `UpdateDistributionTenant`, including an update that states no domains at
+//! all.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -59,16 +67,15 @@ const SUPPORTED_REGION: &str = "us-east-1";
 const UNUSABLE_CERTIFICATE_SENTENCE: &str = "The specified SSL certificate doesn't exist, isn't \
      in us-east-1 region, isn't valid, or doesn't include a valid certificate chain.";
 
-/// The sentence the same write is refused with once the certificate it names CAN be presented:
-/// what is left unproven is the DOMAIN. A literal here for the same reason.
+/// The sentence a write that brings a certificate CloudFront CAN present for the name is
+/// refused with when the account's control of that name is not proven: the certificate is
+/// usable, so what is left unproven is the DOMAIN. A literal here for the same reason.
 const UNVALIDATED_DOMAIN_SENTENCE: &str = "The specified domain isn't valid. Specify a domain \
      that was previously validated and try again.";
 
-/// The sentence a write that claims a domain nothing proves and attaches NO certificate at all
-/// is refused with: the requirement it has not met. A literal here for the same reason.
-const MISSING_CERTIFICATE_SENTENCE: &str =
-    "There must be at least one certificate in the distribution tenant or distribution, or \
-     there must be a managed certificate request";
+/// The sentence a write that brings nothing able to serve the domain it claims is refused
+/// with: what is left unserved is the DOMAIN. A literal here for the same reason.
+const INVALID_DOMAIN_NAME_SENTENCE: &str = "The request contains an invalid domain name.";
 
 /// The `CertificateStatus` Certificate Manager reports for a certificate it has issued, and the
 /// two a request can land in here — values of the enum the model declares
@@ -227,6 +234,9 @@ enum Staged {
     /// domain: an import leaves that service nothing to validate, so it holds the certificate
     /// as issued.
     Imported(&'static str),
+    /// Material imported in the supported Region covering the WILDCARD one label above the
+    /// row's own domain, which covers that domain as a TLS client matches a name.
+    ImportedOverTheWildcard,
     /// Material imported in the supported Region covering ANOTHER name, so only the coverage
     /// half of the rule fails.
     ImportedOverAnotherName,
@@ -237,7 +247,8 @@ enum Staged {
     Requested(&'static str),
 }
 
-/// One row: the certificate it names and whether CloudFront can present it.
+/// One row: the certificate it names, whether CloudFront can present it, and whether it SERVES
+/// the domain the row claims.
 struct Row {
     /// What this row is, named in every assertion it makes.
     case: &'static str,
@@ -249,6 +260,17 @@ struct Row {
     /// Whether the certificate this row names is one CloudFront can present — true as well for
     /// the rows that name no certificate for it to judge.
     presentable: bool,
+    /// Whether the only thing wrong with the certificate is the names it COVERS — so a call
+    /// that binds no name has nothing to judge it against, while the Region it is held in and
+    /// the status the holder reports are faults of the certificate itself whatever the call
+    /// binds.
+    coverage_only: bool,
+    /// Whether that certificate can be presented FOR THE ROW'S DOMAIN: false for every row
+    /// whose certificate CloudFront cannot present, and false too where there is no certificate
+    /// for it to be presented. Every row's certificate is one Certificate Manager IMPORTED, so
+    /// none of them proves the account's control of the name — which is what decides WHICH
+    /// domain refusal the row earns.
+    serves: bool,
 }
 
 /// The table the rule is asserted over.
@@ -259,6 +281,17 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::Imported(SUPPORTED_REGION),
         presentable: true,
+        coverage_only: false,
+        serves: true,
+    },
+    Row {
+        case: "a wildcard certificate imported in that Region",
+        slug: "tcc-wildcard",
+        zone: "example.com",
+        staged: Staged::ImportedOverTheWildcard,
+        presentable: true,
+        coverage_only: false,
+        serves: true,
     },
     Row {
         case: "a certificate imported in another Region",
@@ -266,6 +299,8 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::Imported("us-west-2"),
         presentable: false,
+        coverage_only: false,
+        serves: false,
     },
     Row {
         case: "a certificate imported in a Region of another continent",
@@ -273,6 +308,8 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::Imported("eu-west-1"),
         presentable: false,
+        coverage_only: false,
+        serves: false,
     },
     Row {
         case: "a certificate still waiting for its domain to be validated",
@@ -280,6 +317,8 @@ const ROWS: &[Row] = &[
         zone: "cf-alias-fixture.com",
         staged: Staged::Requested(STATUS_PENDING_VALIDATION),
         presentable: false,
+        coverage_only: false,
+        serves: false,
     },
     Row {
         case: "a request the holder could not carry out",
@@ -287,6 +326,8 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::Requested(STATUS_FAILED),
         presentable: false,
+        coverage_only: false,
+        serves: false,
     },
     Row {
         case: "a certificate that covers another name",
@@ -294,6 +335,8 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::ImportedOverAnotherName,
         presentable: false,
+        coverage_only: true,
+        serves: false,
     },
     Row {
         case: "an ARN Certificate Manager holds nothing under",
@@ -301,6 +344,8 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::Unheld,
         presentable: true,
+        coverage_only: false,
+        serves: false,
     },
     Row {
         case: "no certificate at all",
@@ -308,6 +353,8 @@ const ROWS: &[Row] = &[
         zone: "example.com",
         staged: Staged::None,
         presentable: true,
+        coverage_only: false,
+        serves: false,
     },
 ];
 
@@ -334,6 +381,15 @@ impl Row {
                     .import(self.case, region, &mint(&[domain], Some(signer)))
                     .await,
             ),
+            Staged::ImportedOverTheWildcard => Some(
+                emulator
+                    .import(
+                        self.case,
+                        SUPPORTED_REGION,
+                        &mint(&[format!("*.{}", self.zone)], Some(signer)),
+                    )
+                    .await,
+            ),
             Staged::ImportedOverAnotherName => Some(
                 emulator
                     .import(
@@ -357,16 +413,6 @@ impl Row {
         }
     }
 
-    /// The sentence a write of this row is refused with when nothing asks CloudFront to
-    /// validate the domain: the CERTIFICATE where CloudFront cannot present the one named, the
-    /// DOMAIN where it can, and the requirement where no certificate is named at all.
-    fn expected_sentence(&self, names_certificate: bool) -> &'static str {
-        match (self.presentable, names_certificate) {
-            (false, _) => UNUSABLE_CERTIFICATE_SENTENCE,
-            (true, true) => UNVALIDATED_DOMAIN_SENTENCE,
-            (true, false) => MISSING_CERTIFICATE_SENTENCE,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -469,12 +515,14 @@ fn reported_certificate(answer: &Answer) -> Option<String> {
 // The rule
 // ---------------------------------------------------------------------------
 
-/// A create that asks CloudFront to validate nothing is refused whatever certificate it names —
-/// but WHICH refusal says which half of the rule it failed: a certificate CloudFront cannot
-/// present is answered about the CERTIFICATE, and one it can get past that gate and is answered
-/// about the DOMAIN. Nothing is persisted either way.
+/// A create that asks CloudFront to obtain no certificate is refused about its DOMAIN, because
+/// nothing it brings proves the account controls the name: every certificate below is one
+/// Certificate Manager imported, and an import validates no domain. WHICH refusal says what the
+/// call did bring for the name — the certificate sentence's counterpart about a domain that was
+/// previously validated where CloudFront can present it, and the one stating the request's
+/// domain name is not one where it cannot. Nothing is persisted either way.
 #[tokio::test]
-async fn a_create_judges_the_certificate_before_the_domain() {
+async fn a_create_judges_the_domain_where_it_is_asked_to_obtain_no_certificate() {
     let emulator = Emulator::new();
     let signer = authority();
     let distribution_id = multi_tenant_distribution(&emulator.router, "ref-tcc-order").await;
@@ -493,12 +541,13 @@ async fn a_create_judges_the_certificate_before_the_domain() {
             ),
         )
         .await;
-        assert_refused(
-            &answer,
-            case,
-            "CreateDistributionTenant",
-            row.expected_sentence(arn.is_some()),
-        );
+
+        let expected = if row.serves {
+            UNVALIDATED_DOMAIN_SENTENCE
+        } else {
+            INVALID_DOMAIN_NAME_SENTENCE
+        };
+        assert_refused(&answer, case, "CreateDistributionTenant", expected);
 
         // Nothing was written: no tenant under the name the refused create named.
         let read = get_tenant(&emulator.router, row.slug).await;
@@ -618,21 +667,43 @@ async fn an_update_admits_only_a_certificate_cloudfront_can_present() {
                 "UpdateDistributionTenant",
                 UNUSABLE_CERTIFICATE_SENTENCE,
             );
-            let read = get_tenant(&emulator.router, &id).await;
-            assert_eq!(
-                reported_certificate(&read),
-                None,
-                "case {case}: expected the refused update to leave the tenant without a \
-                 certificate, got {:?}",
-                reported_certificate(&read)
-            );
-            assert_eq!(
-                read.header("etag"),
-                etag,
-                "case {case}: expected the refused update to leave the version at {etag:?}, got \
-                 {:?}",
-                read.header("etag")
-            );
+            // The same certificate on an update that states NO domains at all: it binds no
+            // name, so the names the certificate COVERS have nothing to be judged against — but
+            // the Region it is held in and the status its holder reports are faults of the
+            // certificate itself, which that update is refused for all the same.
+            let no_domains = update_xml(&customizations(&arn));
+            let without_domains =
+                update_tenant(&emulator.router, &id, &no_domains, Some(&etag)).await;
+            if row.coverage_only {
+                assert_eq!(
+                    without_domains.status, 200,
+                    "case {case} (UpdateDistributionTenant stating no domains): expected HTTP \
+                     200, got {} with {}",
+                    without_domains.status, without_domains.raw
+                );
+            } else {
+                assert_refused(
+                    &without_domains,
+                    case,
+                    "UpdateDistributionTenant stating no domains",
+                    UNUSABLE_CERTIFICATE_SENTENCE,
+                );
+                let read = get_tenant(&emulator.router, &id).await;
+                assert_eq!(
+                    reported_certificate(&read),
+                    None,
+                    "case {case}: expected the refused update to leave the tenant without a \
+                     certificate, got {:?}",
+                    reported_certificate(&read)
+                );
+                assert_eq!(
+                    read.header("etag"),
+                    etag,
+                    "case {case}: expected the refused update to leave the version at {etag:?}, \
+                     got {:?}",
+                    read.header("etag")
+                );
+            }
             continue;
         }
 

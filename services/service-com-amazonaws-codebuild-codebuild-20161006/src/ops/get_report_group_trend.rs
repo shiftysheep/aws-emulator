@@ -380,6 +380,9 @@ fn trend_data(report: &Report, trend_field: &str) -> Option<f64> {
     // already refused any value outside this catalogue before this handler runs.
     match trend_field {
         "TOTAL" => test.map(|summary| f64::from(summary.total)),
+        // The run's OWN span, as the summary states it — never a total of the spans the raw
+        // data stated for the individual cases, which is each case's own and is reported by
+        // `DescribeTestCases` (`crate::state::build_reports`).
         "DURATION" => test.map(|summary| summary.duration_in_nano_seconds as f64),
         TREND_FIELD_PASS_RATE => test.and_then(|summary| {
             if summary.total <= 0 {

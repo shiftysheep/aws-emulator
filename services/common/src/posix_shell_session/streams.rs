@@ -150,11 +150,18 @@ impl ShellSession {
 
     /// [`Self::write_capture`] of the BYTES the capture holds ([`Capture::held`]).
     pub(super) fn write_capture_bytes(&mut self, index: usize, bytes: &[u8]) -> bool {
+        // The ALLOWANCE one run has for everything it holds for its caller
+        // ([`ShellSession::holding_at_most`]) is weighed first, over the whole capture stack
+        // and the two kept streams together: a caller's line chooses how many captures are
+        // live, so a ceiling on one of them bounds nothing by itself.
+        let room = self.stream_room();
         let Some(capture) = self.captures.get_mut(index) else {
             self.keep_output(&String::from_utf8_lossy(bytes));
             return true;
         };
-        if capture.held.len().saturating_add(bytes.len()) > capture.limit {
+        if capture.held.len().saturating_add(bytes.len()) > capture.limit
+            || room.is_some_and(|left| bytes.len() > left)
+        {
             capture.overflowed = true;
             return false;
         }
@@ -162,12 +169,31 @@ impl ShellSession {
         true
     }
 
+    /// How many more bytes this session may hold for its caller — its captures and the two
+    /// streams it keeps, together — and `None` for a caller that stated no allowance.
+    ///
+    /// ONE figure over every place a run's bytes are held, so no form of a caller's line
+    /// multiplies a per-site ceiling: a pipeline stage, a command substitution nested inside
+    /// another, and the output and error streams all spend the same allowance.
+    pub(super) fn stream_room(&self) -> Option<usize> {
+        let allowance = self.stream_allowance?;
+        let held = self
+            .captures
+            .iter()
+            .map(|capture| capture.held.len())
+            .chain(self.output.iter().map(String::len))
+            .chain(self.errors.iter().map(String::len))
+            .fold(0usize, |total, bytes| total.saturating_add(bytes));
+        Some(allowance.saturating_sub(held))
+    }
+
     /// Keep `text` for the caller, one entry per LINE of it: a console and a log are read
     /// by the line, so a command that wrote several lines is kept as several.
     ///
     /// Nothing is kept for a session whose configuration asks for no output. A line past
     /// [`OutputLimits::line_bytes`] is truncated on a character boundary, and a line past
-    /// [`OutputLimits::lines`] is not kept at all.
+    /// [`OutputLimits::lines`] is not kept at all — and so is everything past what this
+    /// session may hold at all ([`ShellSession::holding_at_most`]).
     pub(super) fn keep_output(&mut self, text: &str) {
         let Some(limits) = self.config.output else {
             return;
@@ -175,6 +201,13 @@ impl ShellSession {
         if text.is_empty() {
             // Nothing was written, so there is no line to keep: a command that wrote no
             // bytes at all is not one that wrote an empty line.
+            return;
+        }
+        // What is left of the ALLOWANCE this session holds for its caller, which covers its
+        // captures and both streams together ([`Self::stream_room`]). A caller that stated
+        // none has room for whatever the line ceilings admit.
+        let mut room = self.stream_room();
+        if room == Some(0) {
             return;
         }
         // Whether the bytes this write ended with a newline, which the lines below cannot
@@ -192,18 +225,28 @@ impl ShellSession {
         if !self.output_ended_line && !self.output.is_empty() {
             if let Some(piece) = pieces.next() {
                 if let Some(held) = self.output.last_mut() {
+                    let was = held.len();
                     held.push_str(piece);
                     within_line_bytes(held, limits.line_bytes);
+                    if let Some(left) = room.as_mut() {
+                        let grew = held.len().saturating_sub(was);
+                        within_line_bytes(held, was.saturating_add(*left));
+                        *left = left.saturating_sub(grew);
+                    }
                 }
                 self.output_ended_line = ends_line;
             }
         }
         for piece in pieces {
-            if self.output.len() >= limits.lines {
+            if self.output.len() >= limits.lines || room == Some(0) {
                 return;
             }
             let mut line = piece.to_string();
             within_line_bytes(&mut line, limits.line_bytes);
+            if let Some(left) = room.as_mut() {
+                within_line_bytes(&mut line, *left);
+                *left = left.saturating_sub(line.len());
+            }
             self.output.push(line);
             self.output_ended_line = ends_line;
         }
@@ -218,6 +261,11 @@ impl ShellSession {
         if text.is_empty() {
             return;
         }
+        // The same allowance as [`Self::keep_output`], over everything this session holds.
+        let mut room = self.stream_room();
+        if room == Some(0) {
+            return;
+        }
         // See [`Self::errors_ended_line`]: recorded only for a write at least one line of
         // which is KEPT.
         let ends_line = text.ends_with('\n');
@@ -227,18 +275,28 @@ impl ShellSession {
         if !self.errors_ended_line && !self.errors.is_empty() {
             if let Some(piece) = pieces.next() {
                 if let Some(held) = self.errors.last_mut() {
+                    let was = held.len();
                     held.push_str(piece);
                     within_line_bytes(held, limits.line_bytes);
+                    if let Some(left) = room.as_mut() {
+                        let grew = held.len().saturating_sub(was);
+                        within_line_bytes(held, was.saturating_add(*left));
+                        *left = left.saturating_sub(grew);
+                    }
                 }
                 self.errors_ended_line = ends_line;
             }
         }
         for piece in pieces {
-            if self.errors.len() >= limits.lines {
+            if self.errors.len() >= limits.lines || room == Some(0) {
                 return;
             }
             let mut line = piece.to_string();
             within_line_bytes(&mut line, limits.line_bytes);
+            if let Some(left) = room.as_mut() {
+                within_line_bytes(&mut line, *left);
+                *left = left.saturating_sub(line.len());
+            }
             self.errors.push(line);
             self.errors_ended_line = ends_line;
         }

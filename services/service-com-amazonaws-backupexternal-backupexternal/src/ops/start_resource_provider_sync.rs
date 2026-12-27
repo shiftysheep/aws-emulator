@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartResourceProviderSync
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartResourceProviderSync`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartResourceProviderSync::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the synchronisation of the resource targets of the provider the request's `Arn`
+//! names, against the stored record that ARN resolves to
+//! ([`crate::state::ResourceProvider`]): the provider enters `SYNCING`, the instant the
+//! synchronisation started is recorded on it, and `SyncStartedAt` is read back out of that
+//! record, so this answer and every later read of the provider agree about when its most
+//! recent synchronisation started. An ARN this emulator holds no provider for is REFUSED
+//! (404 `ResourceNotFoundException`), and a provider that is on its way to another appliance
+//! or out of the service is refused (409 `ConflictException`) with nothing changed.
 //!
 //! ## Shape of an operation
 //!
@@ -77,9 +77,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `StartResourceProviderSyncError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#StartResourceProviderSync")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#StartResourceProviderSync",
+    extra_errors = ["ResourceNotFoundException", "ConflictException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartResourceProviderSyncErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -133,18 +139,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartResourceProviderSync` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartResourceProviderSyncErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartResourceProviderSync"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartResourceProviderSyncError::from(
+                StartResourceProviderSyncErrorModeled::InternalServerException(store_unavailable()),
+            )
+        })?;
+        // The provider belongs to the Region its own ARN names, which is the Region a request
+        // has to be signed for to reach it.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+        let now_at = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        let Some(provider) = store.resource_provider_mut(&region, &input.arn) else {
+            return Err(StartResourceProviderSyncErrorModeled::ResourceNotFoundException(
+                resource_provider_not_found(&input.arn),
+            )
+            .into());
+        };
+        // The status the clock already owes the provider is materialised before the request
+        // is judged against it, so a synchronisation whose span has passed is seen as the
+        // completed one it is.
+        provider.settle(now);
+
+        // A provider that is being deleted or migrated holds no resource targets this call
+        // could read: the request conflicts with the status it stands in, and nothing of the
+        // provider changes.
+        if !provider.may_start_sync() {
+            return Err(StartResourceProviderSyncErrorModeled::ConflictException(
+                resource_provider_state_conflict(
+                    "sync",
+                    &provider.arn,
+                    &provider.status,
+                    NO_REQUIRED_STATUS,
+                ),
+            )
+            .into());
+        }
+
+        // "Starts synchronization of the resource targets for the specified resource
+        // provider": the provider enters `SYNCING` as of this call, and the clock owes it
+        // `SYNC_COMPLETED` a span later.
+        provider.begin_sync(now, now_at);
+
+        // "Returns the date and time that synchronization started", read out of the STORED
+        // record rather than from this call's own clock, so what this answers is what a later
+        // `GetResourceProvider` reports as `LastSyncStartedAt`.
+        Ok(StartResourceProviderSyncOutput {
+            sync_started_at: provider.last_sync_started_at.map(crate::state::timestamp),
+        })
     }
 }

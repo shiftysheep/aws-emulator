@@ -25,8 +25,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_effective_topic_configs, hold_until, pct, sleep_past_activation, ClusterRequest,
-    Emulator, Owed, Reply, ACCOUNT, HELD_WINDOW, REGION,
+    assert_effective_topic_configs, hold_until, pct, poll_until_deleted, sleep_past_activation,
+    ClusterRequest, Emulator, Owed, Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
 /// The topic calls, written as methods on the shared harness's [`Emulator`] so
@@ -836,6 +836,9 @@ async fn deleting_a_cluster_takes_its_topics_with_it() {
         "expected DeleteCluster to return 200, got {} {}",
         deleted.status, deleted.body
     );
+    // The topics leave WITH the cluster, which leaves the registry once the clock
+    // owes the removal the delete accepted.
+    poll_until_deleted(&emulator, &cluster, "doomed").await;
 
     for name in ["one", "two.2", "three_3"] {
         let described = emulator.describe_topic(&cluster, name).await;

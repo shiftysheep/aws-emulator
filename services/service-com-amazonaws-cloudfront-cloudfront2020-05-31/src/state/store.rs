@@ -420,8 +420,12 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// and a resource with no routing endpoint to compare against, are both answered `false`
     /// — nothing says the name points there.
     ///
-    /// ONE comparison, so the DNS configuration a verification reports and the status a
-    /// tenant's domain is reported under cannot disagree about one name.
+    /// ONE comparison, so every answer this service gives about a DNS RECORD reads the same
+    /// view of it. What the record says is not what a tenant's domain STATUS follows: the
+    /// status is "the reason for the domain's status", which "CloudFront evaluates when the
+    /// distribution tenant is created or updated" out of the account's control of the name and
+    /// the certificates that cover it ([`Self::domain_is_active`]), and the record is this
+    /// operation's own question.
     pub fn domain_points_at_routing_endpoint(
         &self,
         domain: &str,
@@ -433,22 +437,42 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         }
     }
 
-    /// Whether the DNS record this service can read for `domain` points at the routing
-    /// endpoint of the connection group `connection_group_id` names.
+    /// Whether `domain` is pointed at the connection group `connection_group_id` names.
     ///
     /// This is what "the domain's DNS points to this distribution tenant" asks: a tenant is
-    /// reached through the connection group it is routed through, so the endpoint the name
-    /// has to resolve to is that group's. A call that names no group, and a group this store
-    /// does not hold, resolve to no endpoint at all, so nothing points there.
+    /// reached through the connection group it is routed through, so a record pointing at a
+    /// TENANT is one pointing at that group's routing endpoint. Two things answer it, and
+    /// either is such a record:
+    ///
+    /// * the DNS view this service holds resolves the name to that group's routing endpoint
+    ///   ([`Self::domain_points_at_routing_endpoint`]) — the case of a name CloudFront itself
+    ///   minted;
+    /// * the name is one a tenant of THAT SAME group is already served at
+    ///   ([`StoredDistributionTenant::serves_domain`]): whatever record sends viewers there
+    ///   sends them to this group, so it points at a tenant of the group as surely as at the
+    ///   one holding the name today — which is exactly the condition a TAKEOVER between
+    ///   tenants of one group is admitted on.
+    ///
+    /// A call that names no group, and a group this store does not hold, are pointed at by
+    /// nothing.
     pub fn domain_points_at_connection_group(
         &self,
         domain: &str,
         connection_group_id: Option<&str>,
     ) -> bool {
-        let routing_endpoint = connection_group_id
-            .and_then(|id| self.connection_group(id))
-            .map(|group| group.routing_endpoint.as_str());
-        self.domain_points_at_routing_endpoint(domain, routing_endpoint)
+        let Some(group_id) = connection_group_id else {
+            return false;
+        };
+        let Some(group) = self.connection_group(group_id) else {
+            return false;
+        };
+        let group_id = group.id.clone();
+        if self.domain_points_at_routing_endpoint(domain, Some(&group.routing_endpoint)) {
+            return true;
+        }
+        self.distribution_tenants
+            .values()
+            .any(|tenant| tenant.connection_group_id == group_id && tenant.serves_domain(domain))
     }
 
     /// Release `domain` from every CloudFront resource of this account that holds it apart
@@ -578,16 +602,18 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// Whether `tenant`'s `domain` is ACTIVE: whether a viewer asking for it reaches the
     /// tenant.
     ///
-    /// `DomainResult$Status` is "whether the domain is active or inactive", and a viewer
-    /// reaches a distribution tenant at one of its domains only when every half of the path
-    /// to it is in place:
+    /// `DomainResult$Status` is "whether the domain is active or inactive", and the reason it
+    /// stands at that status is one "CloudFront evaluates when the distribution tenant is
+    /// created or updated": the account's control of the name and the certificates that cover
+    /// it — `domain-control-not-established` is the one reason the model gives for `inactive`,
+    /// "CloudFront couldn't validate that you control it", and every `active` reason names the
+    /// certificate the domain is served over
+    /// (`smithy_query(query="shape",shape="DomainResult")`). So a domain is active once
     ///
-    /// * the domain resolves to the routing endpoint of the connection group the tenant is
-    ///   routed through ([`Self::domain_points_at_routing_endpoint`]) — until the DNS record
-    ///   points there, the viewer never arrives at CloudFront at all, which is exactly the
-    ///   configuration `VerifyDnsConfiguration` exists to troubleshoot;
-    /// * the domain is served over a certificate that has been issued, so the handshake
-    ///   for that name completes ([`StoredDistributionTenant::serves_domain`]);
+    /// * the domain is served over a certificate that exists, so the handshake for that name
+    ///   completes ([`StoredDistributionTenant::serves_domain`]) — a claim still waiting on a
+    ///   CloudFront managed certificate has no certificate yet, which is the control CloudFront
+    ///   has not established;
     /// * and the addresses the domain is served on exist. A domain bound
     ///   [`SERVE_ON_ANYCAST_IP_LIST_ONLY`] is routed to the tenant "only when [requests]
     ///   arrive on the Anycast static IPs of the distribution tenant's connection group",
@@ -597,24 +623,18 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   at it. A domain served on [`SERVE_ON_ANY`] is reached "regardless of the IP address
     ///   that they arrive on" and asks nothing of the group.
     ///
-    /// Neither of the first two follows from writing the association down, so a domain a
-    /// create or an update has just associated is [`DOMAIN_STATUS_INACTIVE`]: the association
-    /// is a claim on the name, and the name becomes active once it is validated and served.
-    /// The DNS half is read from this service's own DNS view, which holds records only for
-    /// the names CloudFront MINTS ([`Self::resolved_cloudfront_endpoint`]) — a name in a
-    /// customer's zone is published by DNS this emulator neither runs nor reaches, so a
-    /// tenant's domain stays inactive until it is pointed at a CloudFront endpoint this
-    /// service answers for.
+    /// Whether the customer's own DNS record points at the group's routing endpoint is NOT part
+    /// of it: that record is published by DNS this emulator neither runs nor reaches, and it is
+    /// the question `VerifyDnsConfiguration` exists to answer
+    /// ([`Self::domain_points_at_routing_endpoint`]) rather than one the tenant's own record
+    /// carries an answer to.
     pub fn domain_is_active(&self, tenant: &StoredDistributionTenant, domain: &str) -> bool {
         let group = self.connection_group(&tenant.connection_group_id);
-        let routing_endpoint = group.map(|group| group.routing_endpoint.as_str());
         let arrival_addresses_exist = tenant
             .domain(domain)
             .is_none_or(|held| !held.anycast_ips_only())
             || group.is_some_and(|group| group.anycast_ip_list_id.is_some());
-        tenant.serves_domain(domain)
-            && arrival_addresses_exist
-            && self.domain_points_at_routing_endpoint(domain, routing_endpoint)
+        tenant.serves_domain(domain) && arrival_addresses_exist
     }
 
     /// The reason code a domain of `tenant` is reported under, from the status it stands at
@@ -767,8 +787,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// this emulator can resolve: a name in a CUSTOMER's zone (the domain of a
     /// distribution tenant, an alias of a distribution) is published by the customer's own
     /// DNS, which this emulator neither runs nor reaches — so it holds no record for one,
-    /// which is why a tenant's domain in such a zone stays
-    /// [`DOMAIN_STATUS_INACTIVE`] ([`Self::domain_is_active`]).
+    /// which is what `VerifyDnsConfiguration` reports about such a name.
     ///
     /// [`MULTI_TENANT_DOMAIN_NAME`] is excluded: it is the fixed placeholder a
     /// multi-tenant distribution reports in place of an edge domain, not a name that
@@ -2328,15 +2347,14 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///
     /// The group this creates is the only one carrying
     /// [`StoredConnectionGroup::is_default`], and it is created exactly as
-    /// `CreateConnectionGroup` creates one: a minted id, the address of the listener its
-    /// routing endpoint is served on and a minted version token, `InProgress` until the
-    /// clock owes it `Deployed`.
+    /// `CreateConnectionGroup` creates one: a minted id, the DNS name it publishes as its
+    /// routing endpoint and a minted version token, `InProgress` until the clock owes it
+    /// `Deployed`.
     ///
-    /// `endpoint` is that listener, opened by the handler before it took this lock (the
-    /// same way a distribution's is), or `None` on an engine that vends none — in which
-    /// case the group carries the name CloudFront's own zone would give it. A call that
-    /// finds the default group already created keeps that group's address and drops this
-    /// one, which closes the port it had opened.
+    /// `endpoint` is the listener its tenants' viewers are served on, opened by the handler
+    /// before it took this lock (the same way a distribution's is), or `None` on an engine that
+    /// vends none. A call that finds the default group already created keeps that group's
+    /// listener and drops this one, which closes the port it had opened.
     pub fn default_connection_group(
         &mut self,
         now: SystemTime,
@@ -2353,7 +2371,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             None => DEFAULT_CONNECTION_GROUP_NAME.to_string(),
             Some(_) => format!("{DEFAULT_CONNECTION_GROUP_NAME}-{id}"),
         };
-        let routing_endpoint = self.minted_routing_endpoint(endpoint.as_ref());
+        let routing_endpoint = self.minted_routing_endpoint();
         let etag = self.next_etag();
         let stored = StoredConnectionGroup {
             arn: connection_group_arn(&id),
@@ -2387,18 +2405,41 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         id
     }
 
-    /// The routing endpoint a connection group PUBLISHES: the address of the listener it is
-    /// served on ([`EdgeEndpoint`]), so a viewer that dials what the group announced reaches
-    /// this emulator — and the name CloudFront's own zone would give it on an engine that
-    /// vends no listener.
+    /// The routing endpoint a connection group PUBLISHES: the DNS name assigned to it.
+    ///
+    /// `ConnectionGroup$RoutingEndpoint` is "the routing endpoint (also known as the DNS name)
+    /// that is assigned to the connection group, such as `d111111abcdef8.cloudfront.net`" — the
+    /// value a client installs as the TARGET of the DNS record that points a tenant's domain at
+    /// this group, so it is a host NAME of two or more labels and never an address literal and
+    /// never an authority carrying a port: neither is a legal target for such a record, and a
+    /// client handed one could point no domain at the group at all. So the value is a name in
+    /// the zone CloudFront assigns its own resources names in
+    /// ([`Self::allocate_domain_name`]), minted once for the group and held on its record.
+    ///
+    /// WHERE a viewer of this group's tenants is actually served is the listener this emulator
+    /// opened for the group ([`Self::connection_group_listener_authority`]) — this plane's own
+    /// addressing, reported in no modelled member, exactly as a request carried to the data
+    /// plane under the reserved path is.
     ///
     /// The ONE derivation, read by `CreateConnectionGroup` and by the automatic creation of
-    /// the account's default group, so the two cannot publish addresses of different kinds.
-    pub fn minted_routing_endpoint(&mut self, endpoint: Option<&EdgeEndpoint>) -> String {
-        match endpoint {
-            Some(endpoint) => endpoint.authority().to_string(),
-            None => self.allocate_domain_name(),
-        }
+    /// the account's default group, so the two cannot publish names of different kinds.
+    pub fn minted_routing_endpoint(&mut self) -> String {
+        self.allocate_domain_name()
+    }
+
+    /// The `host:port` of the listener the connection group `id` is served on, or `None` for a
+    /// group that was given none — one minted on an engine that vends no listeners.
+    ///
+    /// The address a viewer of one of this group's tenants is REACHED at, which is no modelled
+    /// member of the group: what the group publishes is the DNS name a tenant's domain is
+    /// pointed at ([`Self::minted_routing_endpoint`]), and the edge resolves a request arriving
+    /// here by the tenant DOMAIN the viewer addressed ([`crate::state::edge_endpoint`]). The
+    /// sibling of [`Self::edge_listener_authority`], which answers the same question for a
+    /// distribution.
+    pub fn connection_group_listener_authority(&self, id: &str) -> Option<&str> {
+        self.connection_group_endpoints
+            .get(id)
+            .map(EdgeEndpoint::authority)
     }
 
     /// Allocate the Amazon S3 canonical user id of an origin access identity, in the
@@ -2557,25 +2598,23 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// Allocate the domain name a distribution is served on: a generated label under
     /// `cloudfront.net`, in the lowercase DNS labels take.
     ///
-    /// The one rendering of the name CloudFront's own zone would give a resource, for the one
-    /// case where this emulator has no address of its own to publish for it: an engine that
-    /// vends no listener (see [`Self::create_distribution`] and
-    /// [`Self::minted_routing_endpoint`]). A resource this emulator opened a listener for
-    /// publishes that listener's address instead, because a published value is one a client
-    /// DIALS and nothing resolves this zone to this process
-    /// (see [`crate::state::edge_endpoint`]).
+    /// The one rendering of the name CloudFront's own zone would give a resource: the name a
+    /// connection group publishes as its `RoutingEndpoint` ([`Self::minted_routing_endpoint`]),
+    /// and the name a distribution carries where this emulator has no address of its own to
+    /// publish for it — an engine that vends no listener (see [`Self::create_distribution`]). A
+    /// distribution this emulator opened a listener for publishes that listener's address
+    /// instead, because a published value is one a client DIALS and nothing resolves this zone to
+    /// this process (see [`crate::state::edge_endpoint`]).
     ///
     /// What a distribution REPORTS is [`StoredDistribution::reported_domain_name`]: a
     /// multi-tenant distribution has no domain of its own, so it reports the placeholder
     /// instead of what was allocated here.
     ///
     /// A connection group's `RoutingEndpoint` is "also known as the DNS name ... such as
-    /// `d111111abcdef8.cloudfront.net`" — the same generated name in the same shape, so a group
-    /// that is given no address of its own takes its endpoint from here rather than from a
-    /// second rendering of the mint. A group this emulator opened a listener for publishes that
-    /// listener's `host:port` instead ([`Self::minted_routing_endpoint`]): a viewer reaches a
-    /// TENANT by the domain IT addressed, so the group's own member is the address that
-    /// viewer points the tenant's domain at and dials.
+    /// `d111111abcdef8.cloudfront.net`" — the same generated name in the same shape, which is what
+    /// a group publishes for it ([`Self::minted_routing_endpoint`]): a viewer reaches a TENANT by
+    /// the domain IT addressed, and the group's own member is the name that domain's DNS record is
+    /// pointed at, which is a host name and never an address literal.
     pub fn allocate_domain_name(&mut self) -> String {
         let label = self.mint(ID_BODY_LEN).to_lowercase();
         format!("d{label}{CLOUDFRONT_DOMAIN_SUFFIX}")

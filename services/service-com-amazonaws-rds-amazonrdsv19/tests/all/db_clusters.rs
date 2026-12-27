@@ -1057,6 +1057,8 @@ async fn the_report_filters_and_pages_the_clusters_it_holds() {
                     ("DBClusterIdentifier", identifier),
                     ("Engine", engine),
                     ("Domain", "d-9067f6d4bc"),
+                    // The role half every domain join names beside its directory.
+                    ("DomainIAMRoleName", "rds-directoryservice-access"),
                 ],
             )
             .await,

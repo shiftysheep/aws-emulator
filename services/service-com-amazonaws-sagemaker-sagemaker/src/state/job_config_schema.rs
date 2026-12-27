@@ -213,12 +213,21 @@ impl PublishedSchema {
     /// object of its required properties, every one of them required, allowing another
     /// property only where this schema does — which is what its refusal diagnostic says the
     /// schema declares.
+    ///
+    /// It states exactly those requirements and NO other, because a caller validates its
+    /// document against this answer before the create judges it ("Use this schema to validate
+    /// your `JobConfigDocument` before calling `CreateJob`") and the two have to agree. The
+    /// document as a WHOLE has to be a JSON object — [`Self::findings`] reports the schema
+    /// layer's instance-type finding for one that is not — while a property's OWN value is
+    /// never looked at, so each property is published as the empty schema, which admits
+    /// whatever that property's real grammar admits: an object, or the list a configuration
+    /// of several inputs carries.
     #[must_use]
     pub fn document(&self) -> String {
         let properties: Vec<String> = self
             .required_properties
             .iter()
-            .map(|property| format!("\"{property}\":{{\"type\":\"object\"}}"))
+            .map(|property| format!("\"{property}\":{{}}"))
             .collect();
         let required: Vec<String> = self
             .required_properties

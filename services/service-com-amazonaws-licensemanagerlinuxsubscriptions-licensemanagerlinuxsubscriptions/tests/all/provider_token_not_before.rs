@@ -19,18 +19,15 @@
 //! service on one engine, so the secret a row stores is the secret the handler reads.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
 use crate::harness::{
-    create_secret, harness_with_secrets_manager, jwt, member, provider_arn, register,
-    terminal_provider_report, token_header, Reply, ACTIVE, INVALID, PENDING, RED_HAT,
+    create_secret, harness_with_secrets_manager, member, offline_token, provider_arn, register,
+    terminal_provider_report, unix_seconds, Reply, ACTIVE, INVALID, PENDING, RED_HAT,
     TOKEN_REFUSAL_MESSAGE,
 };
-
-/// The issuer an offline token names: the provider's single sign-on realm.
-const SSO_ISSUER: &str = "https://sso.example-provider.com/auth/realms/external";
 
 /// One row: the window claims the registered token declares and the terminal
 /// `SubscriptionProviderStatus` the registration naming it must reach.
@@ -45,30 +42,6 @@ struct Case {
     window: Value,
     /// The status the validation behind the registration lands on.
     lands: &'static str,
-}
-
-/// Whole seconds since the epoch — the NumericDate form `exp` and `nbf` are written in
-/// (RFC 7519 §2).
-fn unix_seconds(at: SystemTime) -> i64 {
-    at.duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs() as i64)
-        .unwrap_or_default()
-}
-
-/// An offline token whose payload declares the offline token type, the issuer and `window`.
-fn offline_token(window: &Value) -> String {
-    let mut payload = json!({
-        "typ": "Offline",
-        "iss": SSO_ISSUER,
-        "scope": "offline_access",
-    });
-    for (claim, value) in window
-        .as_object()
-        .expect("a row's window claims are a JSON object")
-    {
-        payload[claim] = value.clone();
-    }
-    jwt(&token_header(), &payload, false)
 }
 
 /// The rows, against `now` in whole seconds.

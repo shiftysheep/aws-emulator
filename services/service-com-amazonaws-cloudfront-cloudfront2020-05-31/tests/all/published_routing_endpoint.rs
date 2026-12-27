@@ -3,24 +3,30 @@
 //! The address a connection group publishes as its `RoutingEndpoint`, end to end over HTTP.
 //!
 //! RULE: `ConnectionGroup$RoutingEndpoint` is "the routing endpoint (also known as the DNS
-//! name) that is assigned to the connection group" — the address a distribution tenant's own
-//! domain is pointed at, and so an address a VIEWER then dials. The value published for it
-//! is therefore an address a client on the machine this emulator runs on can dial and that
-//! this emulator answers on FOR THAT GROUP: the `host:port` of the listener the group is
-//! served on. A name under CloudFront's own zone resolves to nothing here, so a group that
-//! reported one would send every tenant's traffic away from the emulator.
+//! name) that is assigned to the connection group, such as d111111abcdef8.cloudfront.net"
+//! (`smithy_query(query="shape",shape="ConnectionGroup")`) — the value a client installs as the
+//! TARGET of the DNS record that points a distribution tenant's own domain at this group. A
+//! record's target is a host NAME: two or more dot-separated labels, never an address literal
+//! and never an authority carrying a port, neither of which any DNS record may point at. So the
+//! value published is the name CloudFront's own zone assigns the group.
+//!
+//! WHERE that name is served is this plane's own addressing and no modelled member: the
+//! listener this emulator opened for the group
+//! ([`crate::distribution_lifecycle::connection_group_listener_authority`]) is the address a
+//! viewer of one of its tenants reaches, and it resolves the request by the tenant DOMAIN the
+//! viewer addressed.
 //!
 //! The address belongs to the group RECORD and not to the call that happened to mint it, so
-//! every projection of one group reports the one address — the create, the read by id, by
+//! every projection of one group reports the one name — the create, the read by id, by
 //! name and by ARN, the read BY that endpoint, and the update — and two groups are two
-//! addresses.
+//! names.
 //!
 //! The rows span what the rule generalises over: which optional members the create named at
 //! all (none, both booleans, a tag set), how the group was made (by a CALL, and the one
 //! CloudFront mints BY ITSELF for a distribution tenant that named no group), and which
-//! projection reports the address. Then each published address is DIALLED, which is what a
-//! viewer handed that name does: the address serves the tenant whose domain the viewer
-//! addressed, and serves no tenant of another group.
+//! projection reports the name. Then the address each group is SERVED at is dialled, which is
+//! what a viewer whose DNS record pointed it there does: the address serves the tenant whose
+//! domain the viewer addressed, and serves no tenant of another group.
 //!
 //! The wire harness is [`crate::distribution_lifecycle`]'s, the connection group calls are
 //! [`crate::connection_groups`]' and [`crate::connection_group_update`]'s, the read by
@@ -30,13 +36,15 @@
 
 use std::collections::BTreeSet;
 
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::CLOUDFRONT_DOMAIN_SUFFIX;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::connection_group_by_routing_endpoint::get_by_routing_endpoint;
 use crate::connection_group_update::update_connection_group;
 use crate::connection_groups::{create_connection_group, get_connection_group};
 use crate::distribution_lifecycle::{
-    create_distribution, emulator, is_reachable_authority, Answer, API_VERSION, HOST,
+    connection_group_listener_authority, create_distribution, emulator_with_engine, Answer,
+    API_VERSION, HOST,
 };
 use crate::distribution_tenant_lifecycle::{create_distribution_tenant, escape};
 use crate::published_edge_address::dial_as;
@@ -106,6 +114,51 @@ impl Create {
     }
 }
 
+/// Whether `value` is written as a DNS host NAME — what a DNS record may point at: two or more
+/// dot-separated labels, each of the characters a DNS label carries (letters, digits and the
+/// hyphen, never at an edge of a label), with no port, no scheme and no path. An address
+/// literal fails it because every label of one is numeric, which no host name's last label is.
+///
+/// `pub(crate)` so a sibling suite that reads a published routing endpoint holds it to the one
+/// form rather than spelling a second reading of it.
+pub(crate) fn is_dns_name(value: &str) -> bool {
+    let labels: Vec<&str> = value.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    if labels.iter().any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) {
+        return false;
+    }
+    // The last label of a host name is never all digits (RFC 3696), which is what tells a name
+    // from an IPv4 literal.
+    labels
+        .last()
+        .is_some_and(|last| !last.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Assert `endpoint` is the DNS name a connection group publishes: a host name, in the zone
+/// CloudFront assigns its own resources names in.
+fn assert_published_name(case: &str, endpoint: &str) {
+    assert!(
+        is_dns_name(endpoint),
+        "case {case}: expected a routing endpoint a DNS record can point at - a dot-separated \
+         host name - got {endpoint:?}"
+    );
+    assert!(
+        endpoint.ends_with(CLOUDFRONT_DOMAIN_SUFFIX),
+        "case {case}: expected a name in CloudFront's own zone ({CLOUDFRONT_DOMAIN_SUFFIX}), got \
+         {endpoint:?}"
+    );
+}
+
 /// The text of `member` in `answer`'s `ConnectionGroup`, which every read below is compared
 /// through.
 fn group_member(answer: &Answer, member: &str, case: &str) -> String {
@@ -140,28 +193,24 @@ pub(crate) async fn created_group(
 // The rule over every projection
 // ---------------------------------------------------------------------------
 
-/// Every connection group publishes an address a client can DIAL, that address is the
-/// group's own, and every projection of the group reports the one value: the read by id, by
+/// Every connection group publishes the DNS name a tenant's domain is pointed at, that name is
+/// the group's own, and every projection of the group reports the one value: the read by id, by
 /// name and by ARN, the read by the endpoint itself, and the update — which changes the
-/// group's settings without moving the address it is reached at.
+/// group's settings without moving the name it was assigned.
 #[tokio::test]
-async fn every_connection_group_publishes_one_dialable_address() {
-    let router = emulator();
+async fn every_connection_group_publishes_one_dns_name() {
+    let (router, _engine) = emulator_with_engine();
     let mut published: BTreeSet<String> = BTreeSet::new();
     for create in create_table() {
         let (id, endpoint, etag) = created_group(&router, &create).await;
         let case = create.case;
-        assert!(
-            is_reachable_authority(&endpoint),
-            "case {case}: expected a routing endpoint a viewer can dial - the address of the \
-             listener this group is served on - got {endpoint:?}"
-        );
+        assert_published_name(case, &endpoint);
         assert!(
             published.insert(endpoint.clone()),
-            "case {case}: the address {endpoint:?} was published for a second group"
+            "case {case}: the name {endpoint:?} was published for a second group"
         );
 
-        // Every read of the group reports that one address, whichever identifier addresses
+        // Every read of the group reports that one name, whichever identifier addresses
         // it: "The ID, name, or Amazon Resource Name (ARN) of the connection group".
         let arn = group_member(&get_connection_group(&router, &id).await, "Arn", case);
         for identifier in [id.clone(), create.name.to_string(), arn] {
@@ -175,26 +224,26 @@ async fn every_connection_group_publishes_one_dialable_address() {
             assert_eq!(
                 reported, endpoint,
                 "case {case}: expected the read by {identifier:?} to report the published \
-                 address {endpoint:?}, got {reported:?}"
+                 name {endpoint:?}, got {reported:?}"
             );
         }
 
-        // The group is also read BY that address, which is what makes the published value
+        // The group is also read BY that name, which is what makes the published value
         // the group's own rather than a label beside it.
         let by_endpoint = get_by_routing_endpoint(&router, &endpoint).await;
         assert_eq!(
             by_endpoint.status, 200,
-            "case {case}: expected the published address {endpoint:?} to resolve the group, got \
+            "case {case}: expected the published name {endpoint:?} to resolve the group, got \
              {} with {}",
             by_endpoint.status, by_endpoint.raw
         );
         assert_eq!(
             group_member(&by_endpoint, "Id", case),
             id,
-            "case {case}: expected the published address to resolve the group that published it"
+            "case {case}: expected the published name to resolve the group that published it"
         );
 
-        // An UPDATE of the group's settings reports the same address: the endpoint is
+        // An UPDATE of the group's settings reports the same name: the endpoint is
         // assigned at creation, so a mutation that versions the group does not move it.
         let updated =
             update_connection_group(&router, &id, &etag, None, Some(false), Some(true)).await;
@@ -206,7 +255,7 @@ async fn every_connection_group_publishes_one_dialable_address() {
         let after_update = group_member(&updated, "RoutingEndpoint", case);
         assert_eq!(
             after_update, endpoint,
-            "case {case}: expected the update to report the published address {endpoint:?}, got \
+            "case {case}: expected the update to report the published name {endpoint:?}, got \
              {after_update:?}"
         );
     }
@@ -214,11 +263,12 @@ async fn every_connection_group_publishes_one_dialable_address() {
 
 /// The group CloudFront mints BY ITSELF — "when you first create a distribution tenant and
 /// you don't specify a connection group, CloudFront will automatically create a default
-/// connection group for you" — publishes such an address too: the tenant that needed it is
-/// routed through an address this emulator answers on, exactly as a group a call created is.
+/// connection group for you" — publishes such a name too: the tenant that needed it is routed
+/// through a group whose endpoint is a name its domain can be pointed at, exactly as a group a
+/// call created is.
 #[tokio::test]
-async fn the_default_connection_group_publishes_a_dialable_address() {
-    let router = emulator();
+async fn the_default_connection_group_publishes_a_dns_name() {
+    let (router, _engine) = emulator_with_engine();
     let case = "the account's default connection group";
     let distribution = multi_tenant_distribution(&router, "ref-routing-default").await;
     // The tenant names NO connection group, which is what mints the default one. Its domain
@@ -244,10 +294,7 @@ async fn the_default_connection_group_publishes_a_dialable_address() {
         "case {case}: expected the group the tenant was routed through to be the default one"
     );
     let endpoint = group_member(&read, "RoutingEndpoint", case);
-    assert!(
-        is_reachable_authority(&endpoint),
-        "case {case}: expected a routing endpoint a viewer can dial, got {endpoint:?}"
-    );
+    assert_published_name(case, &endpoint);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,15 +390,16 @@ async fn create_tenant(
     created
 }
 
-/// The published address ANSWERS: a viewer that dials it under the DOMAIN of a tenant the
-/// group routes is served that tenant's distribution — the origin's own answer, reported as
-/// a cache miss — while the same address serves no tenant of another group and none at all
-/// for a host it routes nowhere.
+/// The address the group is SERVED at answers: a viewer that dials it under the DOMAIN of a
+/// tenant the group routes — which is what a DNS record pointing that domain at the group's
+/// published name makes a client do — is served that tenant's distribution, the origin's own
+/// answer reported as a cache miss, while the same address serves no tenant of another group
+/// and none at all for a host it routes nowhere.
 #[tokio::test]
-async fn the_published_routing_endpoint_serves_the_tenants_the_group_routes() {
-    let router = emulator();
+async fn the_address_a_connection_group_is_served_at_serves_the_tenants_it_routes() {
+    let (router, engine) = emulator_with_engine();
     let distribution = multi_tenant_distribution(&router, "ref-routing-serves").await;
-    let (routing_group, routed_endpoint, _) = created_group(
+    let (routing_group, _, _) = created_group(
         &router,
         &Create {
             case: "the group a tenant is routed through",
@@ -360,7 +408,7 @@ async fn the_published_routing_endpoint_serves_the_tenants_the_group_routes() {
         },
     )
     .await;
-    let (_, other_endpoint, _) = created_group(
+    let (other_group, _, _) = created_group(
         &router,
         &Create {
             case: "a group that routes nothing",
@@ -369,6 +417,15 @@ async fn the_published_routing_endpoint_serves_the_tenants_the_group_routes() {
         },
     )
     .await;
+    // WHERE each group is served is this plane's own addressing, read off the store the create
+    // wrote it to rather than out of any modelled member.
+    let routed_endpoint = connection_group_listener_authority(
+        &engine,
+        "the group a tenant is routed through",
+        &routing_group,
+    );
+    let other_endpoint =
+        connection_group_listener_authority(&engine, "a group that routes nothing", &other_group);
 
     // The tenant's domain is the address a standard distribution of this account publishes:
     // a name this service resolves, so the claim is proven without a certificate request.
@@ -382,13 +439,11 @@ async fn the_published_routing_endpoint_serves_the_tenants_the_group_routes() {
     )
     .await;
 
-    // The viewer dials the address the group published, under the tenant's own domain —
-    // which is what a DNS record pointing that domain at the routing endpoint makes a client
-    // do.
+    // The viewer dials the address the group is served at, under the tenant's own domain.
     let served = dial_as(&routed_endpoint, "GET", &viewer_path(), &domain).await;
     assert!(
         served.starts_with("HTTP/1.1 200"),
-        "expected the published routing endpoint to serve the tenant's distribution, got \
+        "expected the address the group is served at to serve the tenant's distribution, got \
          {served:?}"
     );
     assert!(

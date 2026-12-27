@@ -430,7 +430,8 @@ async fn an_import_starts_a_pending_task_that_completes_with_a_change_set_per_im
 
 /// A task is held under the agent context it imports into, so a read is refused for
 /// any reference this account does not hold — an unknown agent context, an unknown
-/// task, or a task read under another agent context.
+/// task, or a task read under another agent context — and every one of those refusals
+/// names the task the request addressed.
 #[tokio::test]
 async fn a_task_read_is_refused_for_a_reference_this_account_does_not_hold() {
     let wire = Wire::new();
@@ -456,10 +457,7 @@ async fn a_task_read_is_refused_for_a_reference_this_account_does_not_hold() {
             "an unknown agent context",
             unknown_context,
             &task.id,
-            format!(
-                "Agent context not found: {}",
-                expected_agent_context_arn(unknown_context)
-            ),
+            format!("No task {} in agent context {unknown_context}.", task.id),
         ),
         (
             "an unknown task under an agent context this account holds",
@@ -529,7 +527,8 @@ async fn a_task_read_is_refused_for_a_reference_this_account_does_not_hold() {
 }
 
 /// A change set is held under the agent context it wrote to, so a read of one is
-/// refused for any reference this account does not hold.
+/// refused for any reference this account does not hold — and the refusal names the
+/// change set the request addressed, whichever half of the reference missed.
 #[tokio::test]
 async fn a_change_set_read_is_refused_for_a_reference_this_account_does_not_hold() {
     let wire = Wire::new();
@@ -544,15 +543,12 @@ async fn a_change_set_read_is_refused_for_a_reference_this_account_does_not_hold
         (
             "an unknown change set under an agent context this account holds",
             &agent_context,
-            format!("Change set not found: {unknown_change_set}"),
+            format!("ChangeSet not found: {unknown_change_set}"),
         ),
         (
             "an unknown agent context",
             unknown_context,
-            format!(
-                "Agent context not found: {}",
-                expected_agent_context_arn(unknown_context)
-            ),
+            format!("ChangeSet not found: {unknown_change_set}"),
         ),
     ];
 
@@ -576,6 +572,172 @@ async fn a_change_set_read_is_refused_for_a_reference_this_account_does_not_hold
         assert_eq!(
             message, *expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// A request that addresses a resource HELD UNDER an agent context — a change set, a
+/// task — is refused about that resource, named by the id the request carried,
+/// whichever half of the reference this account does not hold. The parent lookup
+/// decides whether the addressed resource is reachable; it never substitutes a
+/// refusal about the parent.
+///
+/// The rows differ along the resource KIND (change set, task), the OPERATION that
+/// resolves it, which half of the reference misses (the addressed resource, its
+/// parent, or both — including a resource this account holds, addressed under
+/// another agent context) and the FORM the parent identifier was sent in, both of
+/// which `AgentContextIdentifier`'s pattern accepts.
+#[tokio::test]
+async fn a_not_found_names_the_resource_the_request_addressed_not_its_parent() {
+    let wire = Wire::new();
+    let case = "the agent context that holds them";
+    let agent_context = active_agent_context(&wire, case).await;
+    let other_context = active_agent_context(&wire, "another agent context").await;
+    let started: StartTaskOutput = wire
+        .served(
+            case,
+            "StartTask",
+            START_TASK_INPUT_SCHEMA,
+            &smallest_import(&agent_context),
+            200,
+        )
+        .await;
+    let finished = poll_until_terminal(&wire, case, &agent_context, &started.id).await;
+    let held_change_set = change_set_ids(case, finished.outputs.clone())
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the finished task wrote one change set"));
+
+    // The reference this account DOES hold still reads back, so the rows below assert
+    // a refusal about a resource that is genuinely unreachable, not a broken read.
+    let served = get_change_set(&wire, case, &agent_context, &held_change_set).await;
+    assert_eq!(
+        served.id, held_change_set,
+        "case {case:?}: the change set the task wrote reads back, got {:?}",
+        served.id
+    );
+
+    // Ids no resource of this account was ever minted under.
+    let unknown_context = "ac-00000000000000000000000000000000";
+    let unknown_change_set = "cs-00000000000000000000000000000000";
+    let unknown_task = "task-00000000000000000000000000000000";
+
+    let change_set_rows: &[(&str, String, &str)] = &[
+        (
+            "an unknown change set under an agent context this account holds",
+            agent_context.clone(),
+            unknown_change_set,
+        ),
+        (
+            "an unknown change set under that agent context's ARN form",
+            expected_agent_context_arn(&agent_context),
+            unknown_change_set,
+        ),
+        (
+            "an unknown change set under an agent context this account does not hold",
+            unknown_context.to_string(),
+            unknown_change_set,
+        ),
+        (
+            "an unknown change set under the ARN form of an agent context this account does \
+             not hold",
+            expected_agent_context_arn(unknown_context),
+            unknown_change_set,
+        ),
+        (
+            "a change set this account holds, addressed under an agent context it does not hold",
+            unknown_context.to_string(),
+            &held_change_set,
+        ),
+        (
+            "a change set this account holds, addressed under another agent context",
+            other_context.clone(),
+            &held_change_set,
+        ),
+    ];
+
+    for (case, agent_context_id, change_set_id) in change_set_rows {
+        let (status, code, message) = wire
+            .refused(
+                case,
+                "GetChangeSet",
+                GET_CHANGE_SET_INPUT_SCHEMA,
+                &GetChangeSetInput {
+                    agent_context_id: agent_context_id.clone(),
+                    change_set_id: (*change_set_id).to_string(),
+                },
+            )
+            .await;
+        let expected = format!("ChangeSet not found: {change_set_id}");
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (404, "ResourceNotFoundException", expected.as_str()),
+            "case {case:?}: expected the modelled 404 stating {expected:?}, got \
+             ({status}, {code:?}, {message:?})"
+        );
+    }
+
+    // The same rule for the other resource an agent context holds. A task's sentence
+    // names the pair that addresses it, so each row also states the agent context the
+    // sentence reports — the id the identifier carries, in either form.
+    let task_rows: &[(&str, String, &str, &str)] = &[
+        (
+            "an unknown task under an agent context this account holds",
+            agent_context.clone(),
+            unknown_task,
+            &agent_context,
+        ),
+        (
+            "an unknown task under that agent context's ARN form",
+            expected_agent_context_arn(&agent_context),
+            unknown_task,
+            &agent_context,
+        ),
+        (
+            "an unknown task under an agent context this account does not hold",
+            unknown_context.to_string(),
+            unknown_task,
+            unknown_context,
+        ),
+        (
+            "a task this account holds, addressed under an agent context it does not hold",
+            unknown_context.to_string(),
+            &started.id,
+            unknown_context,
+        ),
+        (
+            "a task this account holds, addressed under the ARN form of an agent context it \
+             does not hold",
+            expected_agent_context_arn(unknown_context),
+            &started.id,
+            unknown_context,
+        ),
+        (
+            "a task this account holds, addressed under another agent context",
+            other_context.clone(),
+            &started.id,
+            &other_context,
+        ),
+    ];
+
+    for (case, agent_context_id, task_id, named_context) in task_rows {
+        let (status, code, message) = wire
+            .refused(
+                case,
+                "GetTask",
+                GET_TASK_INPUT_SCHEMA,
+                &GetTaskInput {
+                    agent_context_id: agent_context_id.clone(),
+                    task_id: (*task_id).to_string(),
+                },
+            )
+            .await;
+        let expected = format!("No task {task_id} in agent context {named_context}.");
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (404, "ResourceNotFoundException", expected.as_str()),
+            "case {case:?}: expected the modelled 404 stating {expected:?}, got \
+             ({status}, {code:?}, {message:?})"
         );
     }
 }

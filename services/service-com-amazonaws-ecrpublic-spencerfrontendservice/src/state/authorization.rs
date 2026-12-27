@@ -304,8 +304,7 @@ pub fn denied_by_repository_policy<Eng: Send + Sync + 'static, E>(
         (
             store.registry_id.clone(),
             store
-                .repositories
-                .get(repository_name)
+                .repository_by_name(repository_name)
                 .and_then(|repository| repository.policy_text.clone())?,
         )
     };

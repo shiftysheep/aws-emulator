@@ -985,6 +985,25 @@ struct SubnetAssociation {
     vpc_id: String,
 }
 
+/// The `NetworkAclAssociationId` the subnet `subnet_id` sits under right now, or `None` for a
+/// subnet Amazon EC2 reports no association for.
+///
+/// The one published `Fn::GetAtt` attribute of `AWS::EC2::Subnet` that is a value of ANOTHER
+/// EC2 resource — the association between the subnet and the network ACL governing it, which
+/// "if you don't explicitly associate a subnet with a network ACL" is the one that service made
+/// with the VPC's default ACL — so a stack that created a subnet publishes it from this read
+/// ([`super::ec2_published_attributes`] publishes the rest of that type's), the create's own
+/// answer carrying no association at all.
+pub(in crate::state) async fn subnet_network_acl_association_id(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    subnet_id: &str,
+) -> Result<Option<String>, Refusal> {
+    Ok(subnet_association(ctx, region, subnet_id)
+        .await?
+        .map(|held| held.association_id))
+}
+
 /// The association the subnet `subnet_id` has right now, or `None` for a subnet Amazon EC2
 /// reports no association for.
 ///

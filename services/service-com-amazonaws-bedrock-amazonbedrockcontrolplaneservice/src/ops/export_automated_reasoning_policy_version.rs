@@ -4,8 +4,11 @@
 //!
 //! Reports the policy definition held by the REVISION a `policyArn` names, read out of
 //! [`crate::state`]: the working draft for an unversioned ARN, and the frozen snapshot a
-//! version cut for an ARN carrying the `:<version>` suffix the shape admits. An ARN this
-//! account holds no policy under is answered with 404 `ResourceNotFoundException`, and so
+//! version cut for an ARN carrying the `:<version>` suffix the shape admits. An ARN carrying
+//! an id this account's service never ISSUED is answered with 403 `AccessDeniedException`
+//! before the policy it names is resolved, because such an ARN names a policy of another
+//! account (`crate::state::CROSS_ACCOUNT_RESOURCE_ARN`). An ARN this account DID issue the
+//! id of but holds no policy under is answered with 404 `ResourceNotFoundException`, and so
 //! is one naming a version the policy has not cut — reported as the missing version rather
 //! than as a missing policy ([`crate::state::AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND`]),
 //! exactly as a read of that ARN is.
@@ -173,6 +176,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::ARN_INVALID_FOR_SERVICE_REGION,
             ));
+        }
+
+        // WHO the ARN was issued to, read after the endpoint it names and BEFORE the policy
+        // it addresses is resolved: a policy id is MINTED by this service for the account
+        // that created the policy and is never a name a caller chooses, so an ARN of this
+        // endpoint carrying an id this account's service never issued
+        // ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::issued_automated_reasoning_policy_id`])
+        // names a policy of SOMEBODY ELSE — the account field alone cannot say so, this
+        // endpoint presenting exactly one account. That is an authorization answer and not a
+        // report about what this account holds, so it is the modelled `AccessDeniedException`
+        // (403) with this service's own sentence for the class
+        // ([`crate::state::CROSS_ACCOUNT_RESOURCE_ARN`], which the account-field half of the
+        // same reading answers one layer earlier in `crate::service`) rather than the 404 a
+        // lookup would report — a 404 would confirm to a caller that may not reach the policy
+        // whether it exists. An id this account DID issue is resolved below, so the policy it
+        // deleted still reports the policy that is missing.
+        if !store.issued_automated_reasoning_policy_id(&input.policy_arn) {
+            return Err(
+                ExportAutomatedReasoningPolicyVersionErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::CROSS_ACCOUNT_RESOURCE_ARN.to_string()),
+                    },
+                )
+                .into(),
+            );
         }
 
         // The ARN is matched as the caller spelled it, so an ARN of another region names no

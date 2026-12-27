@@ -36,7 +36,7 @@
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The status, wire code and whole sentence this service reports a resource it does
@@ -252,6 +252,10 @@ async fn every_cluster_resolver_reports_an_absent_cluster_as_the_absence() {
         "case \"deleted\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous: the cluster reports `DELETING` and stays
+    // resolvable until the clock owes its removal, so the absence this row is
+    // about is waited for.
+    poll_until_deleted(&emulator, &deleted, "deleted").await;
 
     // Every way this endpoint comes to hold no cluster under a well-formed cluster ARN
     // of the caller's own account, as `(case, ARN, the endpoint's Region)`.

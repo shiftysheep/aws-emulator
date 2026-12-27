@@ -1204,21 +1204,31 @@ impl Parse<'_> {
         }
     }
 
-    /// The quoted string the cursor is on, with its escapes resolved.
+    /// The quoted string the cursor is on.
+    ///
+    /// A Velocity string literal carries its characters AS WRITTEN: the only escape its grammar
+    /// states is the QUOTE CHARACTER that would otherwise end the literal (`"a \" b"`), so a
+    /// backslash before anything else is a backslash of the text and the character after it is
+    /// that character — `"a\nb"` is the four characters `a\nb` and not a line break. That is
+    /// what lets a template compare a value against text that CARRIES an escape sequence (the
+    /// `\uXXXX` escapes a JavaScript escaping writes, say) rather than against what a language
+    /// with escape sequences would have made of it.
     pub fn quoted(&mut self, quote: char) -> Result<String, String> {
         self.at += 1;
         let mut text = String::new();
         while let Some(character) = self.peek(0) {
             self.at += 1;
             if character == '\\' {
-                if let Some(escaped) = self.peek(0) {
-                    self.at += 1;
-                    text.push(match escaped {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        other => other,
-                    });
+                match self.peek(0) {
+                    // The one escape the grammar states: the quote the literal is written
+                    // with, which stands for itself and does not end the literal.
+                    Some(escaped) if escaped == quote => {
+                        self.at += 1;
+                        text.push(escaped);
+                    }
+                    // Every other backslash is a character of the text; what follows it is
+                    // read as the character it is, on its own turn of this loop.
+                    _ => text.push(character),
                 }
                 continue;
             }

@@ -7,7 +7,8 @@
 //! A support code is the pair of values the service's own support team looks a
 //! record up by — the account the service holds the backing resource in and the
 //! identifier the service that runs that resource knows it by — and the store
-//! handle is an opaque token. What identifies a Lightsail record to a CALLER — the
+//! handle is the name that plane holds the store under. What identifies a
+//! Lightsail record to a CALLER — the
 //! account the call was signed for, the record's own id in its ARN — is reported
 //! by the members that carry those, and never composed into one of these codes.
 
@@ -22,11 +23,6 @@ const BACKING_RESOURCE_LABEL: &[u8] = b"lightsail-support-code";
 /// ([`backing_account_id`]).
 const BACKING_ACCOUNT_LABEL: &[u8] = b"lightsail-backing-account";
 
-/// Domain separation for the digest behind a bucket's store handle
-/// ([`backing_bucket_store_id`]), so a bucket's store handle and the id its
-/// support code names are two values rather than one.
-const BUCKET_STORE_LABEL: &[u8] = b"lightsail-bucket-store";
-
 /// How many decimal digits an AWS account number carries: 12.
 const ACCOUNT_DIGITS: usize = 12;
 
@@ -34,13 +30,9 @@ const ACCOUNT_DIGITS: usize = 12;
 /// prefix: 17, the long-id form (`vol-0123456789abcdef0`).
 const BACKING_RESOURCE_ID_HEX: usize = 17;
 
-/// The hexadecimal characters an opaque code carries, and where its fields are
-/// cut: 32, in fields of 8, 4, 4, 4 and 12 — the form every identifier this
-/// service mints for a resource of its own is written in (the id an ARN carries,
-/// as the modelled `Instance$arn` documentation shows it).
-const OPAQUE_CODE_HEX: usize = 32;
-/// See [`OPAQUE_CODE_HEX`].
-const OPAQUE_CODE_FIELDS: [usize; 5] = [8, 4, 4, 4, 12];
+/// The type prefix the object-storage plane's own name for a store carries
+/// ([`backing_bucket_store_id`]).
+const BUCKET_STORE_PREFIX: &str = "bucket";
 
 /// The support code a resource reports: "The support code. Include this code in
 /// your email to support when you have questions about an instance or another
@@ -67,6 +59,15 @@ const OPAQUE_CODE_FIELDS: [usize; 5] = [8, 4, 4, 4, 12];
 /// held under. One resource therefore reports one code for its whole lifetime and
 /// no two resources share one.
 ///
+/// Whichever of those it is, it is an address in the service that RUNS the
+/// resource, and so a value of that service's own form — a type-prefixed resource
+/// id, a name, an address. It is never an identifier of THIS service's record
+/// keeping: a code is therefore written in none of the forms a digest or a minted
+/// record id takes (hexadecimal cut into fields of 8, 4, 4, 4 and 12, or an
+/// unbroken run of the 32, 40 or 64 characters a digest is published in), because
+/// a value of one of those names the record a caller already reads in the ARN
+/// rather than anything the support team can look up.
+///
 /// The ONE owner of that form, so every resource of this service that carries a
 /// support code reports one built the same way.
 pub fn support_code(backing: &str) -> String {
@@ -90,29 +91,6 @@ fn backing_account_id() -> String {
         .take(ACCOUNT_DIGITS)
         .map(|byte| char::from(b'0' + byte % 10))
         .collect()
-}
-
-/// An opaque code for `seed`, under the domain `label`: [`OPAQUE_CODE_HEX`]
-/// hexadecimal characters of a one-way digest, cut into [`OPAQUE_CODE_FIELDS`].
-///
-/// One `seed` gives one code, every time: the value a record publishes is stable
-/// across reads and across this store's own restarts of the same record, which is
-/// what lets a caller quote it later.
-fn opaque_code(label: &[u8], seed: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(label);
-    hasher.update(seed.as_bytes());
-    let hex = hex::encode(hasher.finalize());
-    let mut code = String::with_capacity(OPAQUE_CODE_HEX + OPAQUE_CODE_FIELDS.len() - 1);
-    let mut cut = 0;
-    for (position, field) in OPAQUE_CODE_FIELDS.iter().enumerate() {
-        if position > 0 {
-            code.push('-');
-        }
-        code.push_str(&hex[cut..cut + field]);
-        cut += field;
-    }
-    code
 }
 
 /// The id of the AWS resource of type `prefix` that backs the Lightsail record
@@ -161,13 +139,15 @@ pub fn backing_image_id(id: &str) -> String {
 /// A bucket's store is NOT addressed by the name the caller gave the bucket: that
 /// name is the bucket's address in the Lightsail control plane and in the object
 /// endpoint a client signs its object requests to, while the store behind it is
-/// one the service holds under a handle of its own. An object store is not an
-/// AWS resource with a type-prefixed resource id ([`backing_resource_id`]) — the
-/// plane that serves it holds it under an opaque handle.
+/// one the service holds under a name of its own — one the plane keyed to the
+/// bucket when it provisioned the store, in the same type-prefixed form every
+/// other backing resource of this service is addressed by
+/// ([`backing_resource_id`]) and in none of the forms a digest or a minted record
+/// id is written in.
 ///
 /// That handle is what the entries of the calls that plane serves DETAIL, and
 /// what the bucket's support code names, so neither member publishes the name the
 /// caller gave the bucket.
 pub fn backing_bucket_store_id(id: &str) -> String {
-    opaque_code(BUCKET_STORE_LABEL, id)
+    backing_resource_id(BUCKET_STORE_PREFIX, id)
 }

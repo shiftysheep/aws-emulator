@@ -5,8 +5,8 @@
 //! The rule, asserted over a SET of inputs rather than over one recorded request: a name
 //! another router of this account and region already holds cannot be given to a SECOND router,
 //! so a create under it collides with the router that is already there and is refused 400
-//! `ConflictException` — Amazon Bedrock reports the taken name as the resource-state conflict
-//! it is rather than as a fault of the submitted name — in the sentence
+//! `ValidationException` — Amazon Bedrock reports the taken name as a fault of the submitted
+//! name rather than as a resource-state conflict — in the sentence
 //! naming the name asked for and the ID of the router holding it. WHAT ELSE the second request
 //! carries does not change that: the same criteria or another, the optional members or none, a
 //! `clientRequestToken` or none, all collide with the same router and earn the same refusal.
@@ -55,24 +55,27 @@ const MODEL_ARNS: &[&str] = &[
 ];
 
 /// The class a create under a name another router of the account and region already holds is
-/// refused under: Amazon Bedrock reports the taken name as the resource-state conflict it is,
-/// the modelled `ConflictException` (`@httpError 400`), rather than as a fault of the submitted
-/// name.
+/// refused under: Amazon Bedrock reports the taken name as a fault of the submitted name, the
+/// modelled `ValidationException` (`@httpError 400`), rather than as a resource-state
+/// conflict.
 ///
 /// `pub(crate)` for the sibling suite that reads WHICH of a create's faults the one sentence
 /// reports ([`crate::prompt_router_create_refusal_classes`]).
-pub(crate) const COLLISION_CLASS: &str = "ConflictException";
+pub(crate) const COLLISION_CLASS: &str = "ValidationException";
 
 /// The sentence Amazon Bedrock answers a create whose name another router already holds. The
-/// fixed text is `A router named `, ` already exists: ` and the closing `.`; the variable parts
-/// are the name THE REQUEST asked for and the ID of the router that holds it, which is the
-/// resource half of that router's ARN.
+/// fixed text is `Failed to create the resource because the prompt router with name ` and
+/// ` already exists.`; the one variable part is the name THE REQUEST asked for — what the
+/// refusal states is that the name is taken, so nothing of the router holding it is in it.
 ///
 /// `pub(crate)` because the sibling suite that reads WHICH of a create's faults the one
 /// sentence reports ([`crate::prompt_router_create_refusal_classes`]) compares against this
 /// same wording: one statement of it, not one per suite.
-pub(crate) fn already_exists(prompt_router_name: &str, held_by_prompt_router_id: &str) -> String {
-    format!("A router named {prompt_router_name} already exists: {held_by_prompt_router_id}.")
+pub(crate) fn already_exists(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
 }
 
 /// The router ID inside `arn`: the resource half, which is what the collision sentence names
@@ -228,10 +231,10 @@ async fn a_name_another_router_holds_is_the_conflict_with_that_router() {
             refused.status, refused.body
         );
         // Whatever else the second create carries, it collides with the router that already
-        // holds the name: the resource-state conflict, in the sentence naming the name and the
-        // router that holds it.
+        // holds the name: the refusal of the submitted name, in the sentence stating that a
+        // prompt router of that name already exists.
         let held_id = router_id(&arn).to_string();
-        let expected = already_exists(&row.name, &held_id);
+        let expected = already_exists(&row.name);
         assert_eq!(
             refused.error.as_deref(),
             Some(COLLISION_CLASS),
@@ -248,11 +251,11 @@ async fn a_name_another_router_holds_is_the_conflict_with_that_router() {
             "case {case}: expected the message {expected:?}, got {:?}",
             refused.body
         );
-        // The sentence's variable parts: the name the request asked for, and the id of the
-        // router holding it.
+        // The sentence's one variable part is the name the request asked for, and it states
+        // nothing of the router that holds it.
         assert!(
-            stated.contains(held_id.as_str()),
-            "case {case}: the sentence names the router holding the name \
+            !stated.contains(held_id.as_str()),
+            "case {case}: the sentence states nothing of the router holding the name \
              ({held_id}), got {stated:?}"
         );
         assert!(
@@ -410,7 +413,7 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
          router holding it, got {:?}",
         refused.error
     );
-    let expected = already_exists(held, router_id(&held_arn));
+    let expected = already_exists(held);
     let stated = refused
         .body
         .get("message")
@@ -433,7 +436,7 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
         resubmitted.status,
         resubmitted.body
     );
-    let expected = already_exists(held, router_id(&held_arn));
+    let expected = already_exists(held);
     let stated = resubmitted
         .body
         .get("message")
@@ -446,17 +449,17 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
     );
 }
 
-/// RULE, read off the STORE rather than off the request: the id the sentence names is the id of
-/// the router that HOLDS the name, so several routers of one account each earn a sentence
-/// naming their own id — and the id names a router this account can read, which is how a caller
-/// uses it.
+/// RULE, read off the REQUEST rather than off the store: the sentence states the name THE
+/// REQUEST asked for and nothing of the router that holds it, so several routers of one account
+/// each earn a sentence naming their own name — and the router holding it is left readable,
+/// which is how a caller recovers.
 ///
 /// The rows are several names held by several routers, with the collisions driven in a
 /// different order than the creates, so a sentence that named the last minted router, a
-/// constant, or anything taken from the colliding REQUEST fails: only the router holding the
-/// name the request asked for satisfies every row.
+/// constant, or the id of the holder fails: only the name the request asked for satisfies every
+/// row.
 #[tokio::test]
-async fn the_conflict_names_the_router_that_holds_the_name() {
+async fn the_conflict_states_the_name_the_request_asked_for() {
     let emu = emulator();
 
     let names = ["holder one", "holder_two", "holder-3", "4"];
@@ -489,31 +492,31 @@ async fn the_conflict_names_the_router_that_holds_the_name() {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let expected = already_exists(name, router_id(arn));
+        let expected = already_exists(name);
         assert_eq!(
             stated, expected,
             "case {case}: expected the message {expected:?}, got {:?}",
             refused.body
         );
 
-        // The id the sentence named is the one the router holding the name is published
-        // under, which is what a caller reads it for: it addresses that router and no other.
+        // The router holding the name is left as it was, which is what a caller reads next:
+        // it addresses that router and no other.
         let read = get(&emu, arn).await;
         assert_eq!(
             read.status, 200,
-            "case {case}: the router the sentence named must read back, got {} {:?}",
+            "case {case}: the router holding the name must read back, got {} {:?}",
             read.status, read.body
         );
         assert_eq!(
             read.body.get("promptRouterName").and_then(Value::as_str),
             Some(*name),
-            "case {case}: the id the sentence named must be the router holding the name, got \
-             {:?}",
+            "case {case}: the router holding the name must be the one the sentence is about, \
+             got {:?}",
             read.body
         );
         assert!(
-            stated.contains(router_id(arn)),
-            "case {case}: the sentence names the holder's id, got {stated:?}"
+            !stated.contains(router_id(arn)),
+            "case {case}: the sentence states nothing of the holder's id, got {stated:?}"
         );
     }
 }

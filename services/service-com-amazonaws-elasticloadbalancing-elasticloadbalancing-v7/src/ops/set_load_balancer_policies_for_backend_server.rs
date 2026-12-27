@@ -202,9 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     SetLoadBalancerPoliciesForBackendServerErrorModeled::PolicyNotFoundException(
                         PolicyNotFoundException {
-                            message: Some(policy_not_found_message(
+                            message: Some(crate::state::policy_not_found_message(
                                 policy_name,
-                                &input.load_balancer_name,
+                                Some(&input.load_balancer_name),
                             )),
                         },
                     )
@@ -291,16 +291,4 @@ const PORT_RANGE_MAX: i32 = 65535;
 /// one thing the request can fix: which of the policies it named cannot be enabled here.
 fn policy_cannot_be_enabled_message(policy_name: &str) -> String {
     format!("{policy_name} cannot be enabled")
-}
-
-/// How this operation states `PolicyNotFoundException` — "one or more of the specified
-/// policies do not exist" — naming the policy the request asked to enable and the load
-/// balancer whose policy set does not hold it.
-///
-/// The same facts the readers of a policy state it over
-/// ([`crate::state::policy_not_found_message`]), worded as Elastic Load Balancing words it
-/// where the request asks to ENABLE a policy: the sentence ends with the load balancer's
-/// name rather than a full stop.
-fn policy_not_found_message(policy_name: &str, load_balancer_name: &str) -> String {
-    format!("There is no policy with name {policy_name} for load balancer {load_balancer_name}")
 }

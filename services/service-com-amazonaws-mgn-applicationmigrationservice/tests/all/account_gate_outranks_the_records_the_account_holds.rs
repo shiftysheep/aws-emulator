@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a client reaches on an account this service holds no onboarding of, end to end over
-//! HTTP and with NO seam into the store.
+//! HTTP.
 //!
-//! THE RULE UNDER TEST: an account is initialized for this service only once an
-//! `InitializeService` call has concluded for it, so on a store a client has made no such call
-//! to, every operation whose model declares `UninitializedAccountException` refuses with it —
+//! THE RULE UNDER TEST: an account this service holds no initialization of — the served account
+//! with its record taken back out — is refused by every operation whose model declares
+//! `UninitializedAccountException` —
 //! HTTP 400, that shape in the `x-amzn-errortype` header and in the body's `__type`, and the
 //! fixed sentence `Account not initialized` — and the refusal OUTRANKS the operation's own
 //! answer whatever the account's records say: a request addressing a resource the account DOES
@@ -18,8 +18,7 @@
 //! What this suite adds to its siblings: `initialization_precedes_every_resource_answer.rs` and
 //! `onboarding_is_recorded_not_assumed.rs` read the gate for ids nothing holds; the rows here
 //! address records the store DOES hold, which is what separates "the gate is read first" from
-//! "the lookup happened to fail too", and they reach the refusal through the API alone, with
-//! nothing written into the store to put the account in that position.
+//! "the lookup happened to fail too".
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (three
 //! creates, three listings, a filtered read, two updates and two deletes), WHICH resource family
@@ -170,14 +169,16 @@ fn gated_calls() -> Vec<GatedCall> {
     ]
 }
 
-/// An emulator on which NOTHING has been called, holding one application and one launch
-/// configuration template of the account the requests act on.
+/// An emulator holding no initialization of the account the requests act on (the served
+/// account's standing record withdrawn), holding one application and one launch configuration
+/// template of that account.
 ///
 /// The records go straight into the store: what the rows are about is a request addressing a
 /// resource that EXISTS, and on an un-onboarded account no call of this service's API could have
 /// created one (that is the rule itself).
 fn emulator_holding_records() -> Mgn {
     let mgn = Mgn::new();
+    mgn.withdraw_initialization();
     let now = "2026-12-22T16:36:20.000000000Z".to_string();
     let stored = mgn.store().lock().insert_application(Application {
         application_id: HELD_APPLICATION.to_string(),
@@ -211,7 +212,7 @@ fn emulator_holding_records() -> Mgn {
     mgn
 }
 
-/// RULE: on a store a client has made no onboarding call to, every gated request is the account
+/// RULE: on a store holding no initialization of the account, every gated request is the account
 /// refusal — the status, the shape in both the header and the body, and the fixed sentence —
 /// whether the resource it addresses exists in the account or not; the un-gated operation is
 /// served on the same emulator, and once the onboarding is recorded each request is answered by
@@ -219,8 +220,8 @@ fn emulator_holding_records() -> Mgn {
 #[tokio::test]
 async fn the_gate_outranks_every_resource_answer_until_the_onboarding_is_recorded() {
     for call in gated_calls() {
-        // One emulator per row, holding the records and nothing called on it: the refusal below
-        // is one a client reaches with its very first request.
+        // One emulator per row, holding the records and no initialization of the account: the
+        // refusal below is the account precondition and nothing else.
         let mgn = emulator_holding_records();
         let (status, error_type, refused) = mgn
             .call_reporting_error_type(call.operation, &call.body)

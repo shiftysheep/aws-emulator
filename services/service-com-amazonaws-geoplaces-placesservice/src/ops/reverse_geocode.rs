@@ -16,10 +16,13 @@
 //!
 //! `AdditionalFeatures` (TimeZone | Access | Intersections) reports the time zone
 //! and the access points the result's record holds, each only when the request
-//! named its value ([`crate::state::RequestedFeatures`]); `Intersections` asks for
-//! the streets crossing at the result (`Address.Intersection`), which this catalog
-//! holds no crossings for, so that member stays absent whether or not it is asked
-//! for. The result's `MainAddress` is asked for by the `SecondaryAddresses` value
+//! named its value ([`crate::state::RequestedFeatures`]); `Intersections` reports
+//! the street crossings near the result
+//! ([`crate::state::NearbyIntersections`]) — the places of type Intersection the
+//! catalog holds on the result's own street, nearest first, each with its
+//! `Distance` from the queried position and its `RouteDistance` from the result's
+//! routing position. The result's `MainAddress` is asked for by the
+//! `SecondaryAddresses` value
 //! ([`crate::state::RelatedPlaces`]), which this operation's own enum does not
 //! declare — so no reverse-geocode request asks for the relation and the member
 //! stays absent, while GetPlace and Geocode, whose enums do declare it, report it.
@@ -292,6 +295,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let view = political_view.as_deref();
+        // How this request renders a place it reports BESIDE a result — the
+        // crossings near it: under the result's own attribution, language and
+        // address naming, so one answer is read in one rendering.
+        let rendering = crate::state::PlaceRendering::new(features, view, language, naming);
 
         let result_items = candidates
             .iter()
@@ -320,6 +327,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // whole service.
                     access_points: features.access_points(place),
                     time_zone: features.time_zone(place),
+                    // "All Intersections that are near the provided address": the
+                    // crossings the catalog holds on this result's own street,
+                    // nearest first, each measured from the queried position.
+                    intersections: state
+                        .intersections_near(place, features, view)
+                        .intersections(rendering, Some(query_position)),
                     political_view: political_view.clone(),
                     ..ReverseGeocodeResultItem::default()
                 }

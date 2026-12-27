@@ -668,7 +668,7 @@ async fn a_crawl_is_in_flight_until_the_clock_finishes_it() {
     );
     assert_eq!(
         error_message(&parsed),
-        messages::CRAWLER_ALREADY_RUNNING,
+        messages::crawler_already_running("crawler"),
         "case \"second start\": expected the refusal of a crawl in progress, got {parsed}"
     );
 

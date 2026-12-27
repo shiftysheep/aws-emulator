@@ -114,9 +114,12 @@ pub const DELIVER_LOGS_ACCESS_ERROR: &str = "Access error";
 ///
 /// The span itself is CHOSEN, for the reason [`super::TRANSITION_DELAY`] is chosen: it is
 /// deliberately non-zero, so the window a record reports is a real span of time, and short
-/// enough that a client polling its log group for the first records of a flow log it has just
-/// created is not left waiting minutes for them.
-pub const FLOW_LOG_CAPTURE_WINDOW: Duration = Duration::from_secs(5);
+/// enough that a client polling its log group — or its destination bucket — for the records of a
+/// flow it has just driven is not left waiting for them. A window is the span a record COVERS,
+/// so nothing of a flow is owed until the window carrying it has closed: a span of minutes would
+/// leave a client that drove traffic and then read its destination waiting out that span before
+/// anything at all could be published.
+pub const FLOW_LOG_CAPTURE_WINDOW: Duration = Duration::from_secs(1);
 
 /// The shortest a delivery-clock wake-up waits, so a window already past its span still costs
 /// a yield rather than a CPU-bound spin.
@@ -188,15 +191,23 @@ impl FlowLogDeliveryPublisher {
     }
 }
 
-/// ONE network interface a flow log captures, as the fields of its records report it.
+/// ONE resource a flow log captures, as the fields of its records report it: an elastic network
+/// interface, or the TRANSIT GATEWAY a transit gateway flow log monitors.
 ///
-/// Read off the interface the store holds, so a record's `interface-id`, `vpc-id`,
-/// `subnet-id`, `instance-id` and `az-id` are the ones `DescribeNetworkInterfaces` reports
-/// for it rather than a second copy of them.
+/// Read off the resource the store holds, so a record's `interface-id`, `vpc-id`, `subnet-id`,
+/// `instance-id` and `az-id` are the ones `DescribeNetworkInterfaces` reports for it rather than
+/// a second copy of them.
 #[derive(Debug, Clone)]
 pub struct MonitoredInterface {
-    /// "The ID of the network interface" (the `interface-id` field).
+    /// "The ID of the network interface" (the `interface-id` field) — and, for a transit gateway
+    /// flow log, the id of the GATEWAY, which is the resource its records are captured on
+    /// ([`ComAmazonawsEc2Amazonec2State::observed_interface_flows`] reads the ledger by it) and
+    /// which the `interface-id` field of such a record therefore does not name
+    /// ([`Self::transit_gateway_id`]).
     pub network_interface_id: String,
+    /// The TRANSIT GATEWAY this is, for the resource a transit gateway flow log monitors — the
+    /// `tgw-id` field of its records — and `None` for an elastic network interface.
+    pub transit_gateway_id: Option<String>,
     /// "The ID of the VPC that contains the network interface" (the `vpc-id` field).
     pub vpc_id: Option<String>,
     /// "The ID of the subnet that contains the network interface" (the `subnet-id` field).
@@ -732,6 +743,7 @@ fn due_deliveries(
                 &view,
                 &flow_log_id,
                 &region,
+                &log_format,
                 window_end,
                 records,
             ) {
@@ -914,9 +926,9 @@ impl Ec2State {
     ///
     /// The resource is resolved against the ONE store this service keeps that kind of resource
     /// in, so a flow log never captures an interface no describe of its monitored resource
-    /// would account to it. A transit gateway resource captures no elastic network interface
-    /// at all: a transit gateway flow log's records are the transit gateway record fields
-    /// (`tgw-…`), which describe an attachment rather than an interface.
+    /// would account to it. A transit gateway is captured as the GATEWAY itself: the records of
+    /// a transit gateway flow log describe the traffic that crossed the gateway rather than the
+    /// traffic of any elastic network interface.
     ///
     /// A READ: it answers from what the store holds and writes nothing.
     #[must_use]
@@ -927,6 +939,21 @@ impl Ec2State {
         let Some(resource_id) = resource_id else {
             return Vec::new();
         };
+        // A TRANSIT GATEWAY is monitored as ITSELF: its records describe the traffic that
+        // crossed the gateway ([`super::flow_log_capture`]), which is no interface's traffic —
+        // "this parameter is not supported for transit gateway resource types"
+        // (`CreateFlowLogsRequest$TrafficType`) states the same thing about those resource types.
+        if self.transit_gateways.contains_key(resource_id) {
+            return vec![MonitoredInterface {
+                network_interface_id: resource_id.to_string(),
+                transit_gateway_id: Some(resource_id.to_string()),
+                vpc_id: None,
+                subnet_id: None,
+                instance_id: None,
+                availability_zone_id: None,
+                tags: Vec::new(),
+            }];
+        }
         let captured: Vec<&NetworkInterface> = if self
             .network_interfaces
             .contains_key(resource_id)
@@ -965,6 +992,7 @@ impl Ec2State {
             .filter_map(|interface| {
                 Some(MonitoredInterface {
                     network_interface_id: interface.network_interface_id.clone()?,
+                    transit_gateway_id: None,
                     vpc_id: interface.vpc_id.clone(),
                     subnet_id: interface.subnet_id.clone(),
                     instance_id: interface
@@ -1038,7 +1066,7 @@ mod tests {
         let cases: [(&str, Option<i32>, Duration); 6] = [
             ("the documented default", Some(600), FLOW_LOG_CAPTURE_WINDOW),
             ("the shorter documented interval", Some(60), FLOW_LOG_CAPTURE_WINDOW),
-            ("an interval shorter than this emulator's span", Some(1), Duration::from_secs(1)),
+            ("an interval at this emulator's own span", Some(1), Duration::from_secs(1)),
             ("an interval of no seconds at all", Some(0), MIN_DELIVERY_WAIT),
             ("an interval below any span at all", Some(-1), FLOW_LOG_CAPTURE_WINDOW),
             ("a flow log reporting no interval", None, FLOW_LOG_CAPTURE_WINDOW),

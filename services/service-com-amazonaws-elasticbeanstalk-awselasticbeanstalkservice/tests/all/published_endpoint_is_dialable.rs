@@ -407,10 +407,10 @@ async fn given_version_carrying(
     .await;
 }
 
-/// RULE: `EnvironmentDescription$EndpointURL` is an address a client that read it
-/// REACHES the environment at — the socket this emulator answers that environment's
-/// own traffic on — so a client holding nothing but that value opens a connection
-/// to the socket it names and is answered by that environment's own deployed
+/// RULE: `EnvironmentDescription$EndpointURL` names WHAT ANSWERS the environment's
+/// traffic — the load balancer's own host, or the IP address of the instance
+/// running its application — so a client holding nothing but that value resolves it
+/// here, reaches this emulator and is answered by that environment's own deployed
 /// application, whichever of the member's two documented halves answers behind it,
 /// and the address is the environment's own: one per environment, and neither the
 /// name it carries nor the socket every environment's traffic is served on.
@@ -495,10 +495,10 @@ async fn the_published_endpoint_is_dialled_at_the_socket_it_names() {
              served on"
         );
 
-        // Dialled EXACTLY as published, by a client that knows nothing else: a
-        // connection to the socket that value names, which answers with this
+        // Dialled EXACTLY as published, by a client that knows nothing else: it
+        // resolves the value here and states it, and is answered with this
         // environment's own document …
-        let (status, body) = crate::dialled_published_address::dialled_read(case, &endpoint, "/").await;
+        let (status, body) = answered(&emulator, case, &endpoint, "/").await;
         assert_eq!(
             (status, body.as_str()),
             (200, row.document),
@@ -507,8 +507,7 @@ async fn the_published_endpoint_is_dialled_at_the_socket_it_names() {
         );
         // … and whose answer for a file no bundle carries is the application's own,
         // so what answered is the deployed application rather than this emulator.
-        let (missing, _) =
-            crate::dialled_published_address::dialled_read(case, &endpoint, MISSING_PATH).await;
+        let (missing, _) = answered(&emulator, case, &endpoint, MISSING_PATH).await;
         assert_eq!(
             missing, 404,
             "case {case:?}: expected the application's own answer for {MISSING_PATH} at \

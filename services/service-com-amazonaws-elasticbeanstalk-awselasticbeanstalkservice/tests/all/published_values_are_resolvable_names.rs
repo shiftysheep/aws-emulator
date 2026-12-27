@@ -28,7 +28,7 @@
 //!
 //! The HTTP harness is the one `all/lifecycle.rs` owns in this same test binary.
 
-use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status_in_region, Answer, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, TEST_REGION};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -172,7 +172,14 @@ async fn the_published_pair_resolves_to_this_emulator() {
         // The resources the published `EndpointURL` is answered by are provisioned
         // by the launch, so the environment is waited on as the CONDITION it
         // reaches, never as a fixed time.
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        wait_for_status_in_region(
+            &emulator,
+            row.region,
+            case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
 
         let described = ok_in(
             &emulator,

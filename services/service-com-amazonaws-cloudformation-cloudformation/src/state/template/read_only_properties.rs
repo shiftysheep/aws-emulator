@@ -160,6 +160,17 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: super::APIGATEWAY_DOCUMENTATION_PART,
         read_only: &[APIGATEWAY_DOCUMENTATION_PART_ID],
     },
+    // A GATEWAY RESPONSE publishes the plain `Id` the three types below publish: the identifier
+    // of the customization itself, which API Gateway addresses by the api and the response type
+    // the declaration states ([`crate::state::template::apigateway_gateway_response_identity`])
+    // and `PutGatewayResponse` takes no member for. It is a read-only property this emulator
+    // records the type's own handler REFUSING a declaration for
+    // ([`REFUSED_READ_ONLY_PROPERTIES`]), so it stays in the document for that refusal to be
+    // made of.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAY_GATEWAY_RESPONSE,
+        read_only: &[APIGATEWAY_ID],
+    },
     // A USAGE PLAN, a USAGE PLAN KEY and the ACCOUNT's own settings each publish ONE read-only
     // property, `Id`: the id `CreateUsagePlan` answered, the id of the association
     // `CreateUsagePlanKey` made, and the identifier of the account's own API Gateway settings,
@@ -183,6 +194,27 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
     ReadOnlyProperties {
         resource_type: super::APIGATEWAYV2_API,
         read_only: &["ApiEndpoint", "ApiId", "ExecuteApiArn"],
+    },
+    // `AWS::ApiGatewayV2::Integration`: the `IntegrationId` API Gateway v2 assigns the
+    // integration it makes. `CreateIntegration` (`POST /v2/apis/{ApiId}/integrations`) declares
+    // no member for it — the id is only in that call's ANSWER and in a read of the integration —
+    // so the declaration this type's provider deploys is the one WITHOUT it, and the identity
+    // the stack publishes for the resource (its `Ref`, its own `IntegrationId` attribute and its
+    // physical id) is the id that service minted. Which is what makes a consumer resource that
+    // reads the attribute — a route whose `Target` is `integrations/<IntegrationId>` —
+    // address the integration the api really holds.
+    //
+    // Its SIBLING types inside an api — an authorizer, a deployment, a route, a model — are not
+    // catalogued here: what each of their providers does with a declared identifier is read from
+    // that type's own recorded deployment, and what is recorded for them so far is a declared
+    // `AuthorizerId` or `DeploymentId` kept as the resource's identity
+    // ([`crate::state::provisioner::apigatewayv2_stated_identifier`]), so none of them has a row
+    // yet. A row is added as a type's behaviour is observed, exactly as the handler behaviour
+    // below ([`REFUSED_READ_ONLY_PROPERTIES`]) is, and the absence of one stays the deliberate
+    // partiality this module's header describes.
+    ReadOnlyProperties {
+        resource_type: super::APIGATEWAYV2_INTEGRATION,
+        read_only: &[APIGATEWAYV2_INTEGRATION_ID],
     },
     // `AWS::ApiGatewayV2::RoutingRule`: the rule's own id and the ARN API Gateway v2 builds
     // around it. That service assigns the id when it makes the rule and the ARN carries it, and
@@ -484,6 +516,12 @@ const APPSYNC_API_KEY_ID: &str = "ApiKeyId";
 /// refuses a declaration for ([`REFUSED_READ_ONLY_PROPERTIES`]).
 const APIGATEWAY_DOCUMENTATION_PART_ID: &str = "DocumentationPartId";
 
+/// The id API Gateway v2 mints for an integration of an api, which
+/// `AWS::ApiGatewayV2::Integration` publishes as its one read-only property: the value
+/// `CreateIntegration` answers with and `GetIntegration` reports, and a member of neither call's
+/// input.
+const APIGATEWAYV2_INTEGRATION_ID: &str = "IntegrationId";
+
 /// The name the ARN Amazon SNS mints for a topic is published under, which
 /// `AWS::SNS::Topic` states as its one read-only property and its `Ref` returns.
 const SNS_TOPIC_ARN: &str = "TopicArn";
@@ -513,22 +551,68 @@ const SCHEDULED_ACTION_NAME: &str = "ScheduledActionName";
 /// that states the `ApiKeyId` AWS AppSync mints while it ignores the key and the ARN beside it,
 /// where the read-only properties of every other `AWS::AppSync::*` type are ignored, and
 /// `AWS::ApiGateway::DocumentationPart`'s refuses one that states the `DocumentationPartId`
-/// API Gateway mints — the identity its create answers with — while the identifiers the other
-/// `AWS::ApiGateway::*` types publish are ignored. So this is
-/// stated per type, the same way every other per-type fact about a provider is, and a type with
-/// no row ignores every read-only property it carries.
+/// API Gateway mints — the identity its create answers with — and
+/// `AWS::ApiGateway::GatewayResponse`'s refuses one that states the `Id` of the customization
+/// itself, while the identifiers the other `AWS::ApiGateway::*` types publish are ignored. So
+/// this is stated per type, the same way every other per-type fact about a provider is, and a
+/// type with no row ignores every read-only property it carries. How each handler WORDS that
+/// refusal is a fact of the handler too, which is why the row carries it
+/// ([`ReadOnlyWording`]).
 ///
 /// A property named here must be one its type's row above carries: it is read-only first, and
 /// refused second, which `a_refused_read_only_property_is_one_the_type_publishes` holds the
 /// rows to.
-pub const REFUSED_READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
-    (
-        super::APIGATEWAY_DOCUMENTATION_PART,
-        &[APIGATEWAY_DOCUMENTATION_PART_ID],
-    ),
-    (super::APPSYNC_API_KEY, &[APPSYNC_API_KEY_ID]),
-    (super::SQS_QUEUE, &[SQS_QUEUE_URL]),
+pub const REFUSED_READ_ONLY_PROPERTIES: &[RefusedReadOnlyProperties] = &[
+    RefusedReadOnlyProperties {
+        resource_type: super::APIGATEWAY_DOCUMENTATION_PART,
+        refused: &[APIGATEWAY_DOCUMENTATION_PART_ID],
+        wording: ReadOnlyWording::Sentence,
+    },
+    RefusedReadOnlyProperties {
+        resource_type: super::APIGATEWAY_GATEWAY_RESPONSE,
+        refused: &[APIGATEWAY_ID],
+        wording: ReadOnlyWording::Clause,
+    },
+    RefusedReadOnlyProperties {
+        resource_type: super::APPSYNC_API_KEY,
+        refused: &[APPSYNC_API_KEY_ID],
+        wording: ReadOnlyWording::Sentence,
+    },
+    RefusedReadOnlyProperties {
+        resource_type: super::SQS_QUEUE,
+        refused: &[SQS_QUEUE_URL],
+        wording: ReadOnlyWording::Sentence,
+    },
 ];
+
+/// One type's read-only properties its own handler refuses a declaration for, and the text it
+/// refuses them in.
+#[derive(Debug, Clone, Copy)]
+pub struct RefusedReadOnlyProperties {
+    /// The resource type the row is about, as a template declares it.
+    pub resource_type: &'static str,
+    /// The read-only properties of that type its handler refuses a declaration for.
+    pub refused: &'static [&'static str],
+    /// How that handler words the refusal ([`ReadOnlyWording`]).
+    pub wording: ReadOnlyWording,
+}
+
+/// How a type's own handler WORDS the refusal of a read-only property it was handed.
+///
+/// The statement is the same for every one of them — the property is read-only — and the text
+/// is the HANDLER's, which is why it is recorded per type beside the properties it refuses: a
+/// handler is a program of its own, and two of them state it differently. Neither form carries
+/// a document location, since the handler checked the model itself rather than running it
+/// through the schema validator
+/// ([`crate::state::provisioning::model_validation::read_only_reason`] renders them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyWording {
+    /// A full SENTENCE: `<Property> is a read-only property.`
+    Sentence,
+    /// The same statement as a CLAUSE, unhyphenated and closed by nothing:
+    /// `<Property> is a read only property`
+    Clause,
+}
 
 /// The properties of `resource_type` its schema marks read-only ([`READ_ONLY_PROPERTIES`]),
 /// and the empty set for a type with no row.
@@ -542,10 +626,21 @@ pub fn read_only_properties(resource_type: &str) -> &'static [&'static str] {
 /// The read-only properties of `resource_type` its own handler REFUSES a declaration for
 /// ([`REFUSED_READ_ONLY_PROPERTIES`]), and the empty set for a type with no row.
 pub fn refused_read_only_properties(resource_type: &str) -> &'static [&'static str] {
+    refused_read_only_row(resource_type).map_or(&[], |row| row.refused)
+}
+
+/// How `resource_type`'s own handler words that refusal ([`ReadOnlyWording`]), and the
+/// sentence form for a type with no row — which is the form every handler whose wording this
+/// emulator has not recorded otherwise states it in.
+pub fn read_only_refusal_wording(resource_type: &str) -> ReadOnlyWording {
+    refused_read_only_row(resource_type).map_or(ReadOnlyWording::Sentence, |row| row.wording)
+}
+
+/// The row [`REFUSED_READ_ONLY_PROPERTIES`] holds for `resource_type`, if it holds one.
+fn refused_read_only_row(resource_type: &str) -> Option<&'static RefusedReadOnlyProperties> {
     REFUSED_READ_ONLY_PROPERTIES
         .iter()
-        .find(|(row_type, _)| *row_type == resource_type)
-        .map_or(&[], |(_, refused)| *refused)
+        .find(|row| row.resource_type == resource_type)
 }
 
 /// `properties` as the document the owning service is asked to apply: the declaration
@@ -596,7 +691,9 @@ mod tests {
     /// The rows span what the rule generalises over: which read-only property is carried, how
     /// many at once, the form of its value, a document carrying none of them, a document that
     /// is not an object at all, and a type the catalogue holds no row for — including one
-    /// whose own property set states a member another type marks read-only.
+    /// whose own property set states a member another type marks read-only, and a SIBLING of a
+    /// type with a row whose own declared identifier is kept instead
+    /// ([`crate::state::provisioner::apigatewayv2_stated_identifier`]).
     #[test]
     fn a_read_only_property_is_left_out_of_the_deployed_document() {
         // (case, resource type, the declaration, the document the deployment applies).
@@ -630,6 +727,33 @@ mod tests {
                 super::super::APIGATEWAYV2_API,
                 Value::Null,
                 Value::Null,
+            ),
+            (
+                "an integration of an api carrying the id that service mints for it, beside \
+                 its own members",
+                super::super::APIGATEWAYV2_INTEGRATION,
+                json!({"ApiId": {"Ref": "Api"}, "IntegrationType": "MOCK",
+                       "IntegrationId": "a1b2c3d"}),
+                json!({"ApiId": {"Ref": "Api"}, "IntegrationType": "MOCK"}),
+            ),
+            (
+                "an integration carrying that id as something other than text",
+                super::super::APIGATEWAYV2_INTEGRATION,
+                json!({"IntegrationType": "HTTP_PROXY", "IntegrationId": {"Ref": "Other"}}),
+                json!({"IntegrationType": "HTTP_PROXY"}),
+            ),
+            (
+                "an integration carrying none of it",
+                super::super::APIGATEWAYV2_INTEGRATION,
+                json!({"ApiId": "abcdef1", "IntegrationType": "MOCK", "Description": "echo"}),
+                json!({"ApiId": "abcdef1", "IntegrationType": "MOCK", "Description": "echo"}),
+            ),
+            (
+                "an authorizer of an api, a sibling type the catalogue holds no row for, \
+                 carrying the identifier of its own that service mints",
+                super::super::APIGATEWAYV2_AUTHORIZER,
+                json!({"ApiId": {"Ref": "Api"}, "Name": "gate", "AuthorizerId": "wv8tmp"}),
+                json!({"ApiId": {"Ref": "Api"}, "Name": "gate", "AuthorizerId": "wv8tmp"}),
             ),
             (
                 "a parameter carrying the ARN its own service mints, beside its own members",
@@ -904,6 +1028,22 @@ mod tests {
                 json!({"RestApiId": "a1b2c3", "Location": {"Type": "API"}}),
                 json!({"RestApiId": "a1b2c3", "Location": {"Type": "API"}}),
             ),
+            (
+                "a gateway response carrying the id of the customization itself",
+                super::super::APIGATEWAY_GATEWAY_RESPONSE,
+                json!({"RestApiId": "a1b2c3", "ResponseType": "DEFAULT_4XX",
+                       "Id": "a1b2c3:DEFAULT_4XX"}),
+                json!({"RestApiId": "a1b2c3", "ResponseType": "DEFAULT_4XX",
+                       "Id": "a1b2c3:DEFAULT_4XX"}),
+            ),
+            (
+                "a gateway response carrying none of it",
+                super::super::APIGATEWAY_GATEWAY_RESPONSE,
+                json!({"RestApiId": "a1b2c3", "ResponseType": "DEFAULT_4XX",
+                       "StatusCode": "404"}),
+                json!({"RestApiId": "a1b2c3", "ResponseType": "DEFAULT_4XX",
+                       "StatusCode": "404"}),
+            ),
         ];
         for (case, resource_type, declared, handled) in rows {
             let deployed = without_read_only(resource_type, declared.clone());
@@ -919,7 +1059,12 @@ mod tests {
     /// property the type's own read-only row carries.
     #[test]
     fn a_refused_read_only_property_is_one_the_type_publishes() {
-        for (resource_type, refused) in REFUSED_READ_ONLY_PROPERTIES {
+        for RefusedReadOnlyProperties {
+            resource_type,
+            refused,
+            ..
+        } in REFUSED_READ_ONLY_PROPERTIES
+        {
             let read_only = read_only_properties(resource_type);
             for property in *refused {
                 assert!(

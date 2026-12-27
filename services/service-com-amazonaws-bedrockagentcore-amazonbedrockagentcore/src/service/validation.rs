@@ -26,6 +26,12 @@
 //! service has no recorded wording to replace it with, and a sentence invented here would
 //! be worse than the framework's consistent default.
 //!
+//! Which half of a clause a refusal states is a fact about the MEMBER, not about the class
+//! alone: a member of [`QUOTED_PATTERN_VALUES`] states the value the request sent for a
+//! `@pattern` miss, as its own surface records, while every other member of that class names
+//! the member path and the requirement alone. The expression is quoted the same way either
+//! way, so one member's surface decides nothing but its own clause.
+//!
 //! A constraint broken by the ELEMENTS of a collection is stated at the COLLECTION member —
 //! no element position and no `member` step — with the element shape's WHOLE declared
 //! constraint set nested inside it ([`crate::service::element_constraint_sets`]), so one
@@ -372,14 +378,17 @@ struct StatedIdentifier {
 /// The identifiers whose refusal reads that way, with the expression each one declares
 /// (source: `smithy_query(query="operation", operation="DeleteCapacityProviderSession,\
 /// DeleteDatasetGeneration,GetDatasetGeneration,ListDatasetGenerations,\
-/// StartDatasetGeneration")` — `capacityProviderId` -> `@pattern
-/// ^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$`, and the `datasetId` every dataset
-/// operation binds as its `@httpLabel` -> `@pattern ^[a-zA-Z0-9_-]{1,110}$`).
+/// StartDatasetGeneration,InvokeHarness")` — `capacityProviderId` -> `@pattern
+/// ^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$`, the `datasetId` every dataset
+/// operation binds as its `@httpLabel` -> `@pattern ^[a-zA-Z0-9_-]{1,110}$`, and the
+/// `harnessArn` a harness invocation is addressed by -> `@pattern
+/// ^arn:([^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:harness/[a-zA-Z][a-zA-Z0-9_]{0,39}-
+/// [a-zA-Z0-9]{10}$`).
 ///
 /// Only the identifiers whose recordings show such a sentence are listed: every other
 /// `@pattern` miss of this service keeps the envelope naming the member and quoting the
 /// expression, which is what the suite at the end of this file pins the edges of.
-const STATED_IDENTIFIERS: [StatedIdentifier; 2] = [
+const STATED_IDENTIFIERS: [StatedIdentifier; 3] = [
     StatedIdentifier {
         member: "capacityProviderId",
         pattern: "^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$",
@@ -390,6 +399,12 @@ const STATED_IDENTIFIERS: [StatedIdentifier; 2] = [
         pattern: "^[a-zA-Z0-9_-]{1,110}$",
         stated: admitted_characters_refusal,
     },
+    StatedIdentifier {
+        member: "harnessArn",
+        pattern: "^arn:([^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:harness/\
+                  [a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}$",
+        stated: |_, _| Some(INVALID_HARNESS_ARN.to_owned()),
+    },
 ];
 
 /// How the capacity-provider surface words an identifier that is not one it admits: fixed
@@ -397,6 +412,13 @@ const STATED_IDENTIFIERS: [StatedIdentifier; 2] = [
 /// it. The remedy is to address a capacity provider by the id that surface issued, which no
 /// part of the request restates.
 const INVALID_CAPACITY_PROVIDER_ID: &str = "Invalid capacity provider ID format";
+
+/// How the harness invocation surface words an ARN that is not the one form it admits: fixed
+/// text naming what the value has to be, with neither the value, nor the expression, nor a
+/// clause count around it. The remedy is to address an existing harness by its ARN, and the
+/// expression the model declares for that ARN is a detail of the service rather than something
+/// a caller is quoted back.
+const INVALID_HARNESS_ARN: &str = "Invalid harness ARN format.";
 
 /// How the dataset surface words an identifier outside the form its member declares: the
 /// member the request carried it as, the bounds that member's OWN expression states, and the
@@ -454,10 +476,58 @@ fn stated_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// A member of this service whose own surface STATES the value the request sent when that
+/// value is outside the `@pattern` its member declares, rather than withholding it with the
+/// rest of its class ([`withholds_value`]).
+///
+/// Keyed by the member path AND the expression the model declares for it, matched whole, for
+/// the reason [`StatedIdentifier`] is: the refusal seam is handed violations and nothing else,
+/// with no operation and no route (`vendor/smithy-server-runtime`'s `Refusal`), so a member of
+/// another surface that happens to share the NAME keeps its own rendering unless it declares
+/// the very same form. The clause itself stays the framework's, value and all — only WHICH
+/// half of it this service states is decided here.
+struct QuotedPatternValue {
+    /// The member path the framework's validating walk reports the `@pattern` miss at,
+    /// matched WHOLE: a member of the same name nested under another member is a different
+    /// parameter.
+    member: &'static str,
+    /// The expression that member's model declares, exactly as declared.
+    pattern: &'static str,
+}
+
+/// The members whose refusal reads that way, with the expression each one declares (source:
+/// `smithy_query(query="operation", operation="InvokeHarness")` — the `qualifier` naming the
+/// endpoint a harness invocation is addressed to -> `@pattern ^[a-zA-Z][a-zA-Z0-9_]{0,47}$`).
+///
+/// Only the members whose recordings show the value stated are listed: every other `@pattern`
+/// miss of this service names the member path and the requirement alone, which is what the
+/// suite at the end of this file pins the edges of.
+const QUOTED_PATTERN_VALUES: [QuotedPatternValue; 1] = [QuotedPatternValue {
+    member: "qualifier",
+    pattern: "^[a-zA-Z][a-zA-Z0-9_]{0,47}$",
+}];
+
+/// Whether `violation` is a `@pattern` miss of a member whose surface states the value the
+/// request sent ([`QUOTED_PATTERN_VALUES`]), and `false` for every other violation.
+fn states_its_value(violation: &Violation) -> bool {
+    let ViolationKind::Pattern(declared) = &violation.kind else {
+        return false;
+    };
+    QUOTED_PATTERN_VALUES.iter().any(|quoted| {
+        // Compared without the anchors a whole-value expression wraps it in, exactly as every
+        // clause of this service quotes one, so the table states the expression as the model
+        // declares it whichever form the walk reports.
+        quoted.member == violation.path && unanchored(quoted.pattern) == unanchored(declared)
+    })
+}
+
 /// Whether `violation` is one of the classes this service states WITHOUT a value: a
 /// `@pattern` miss, a violated numeric `@range` bound, a broken `@length` bound, a value
 /// outside an enumerated type's set, or a `@required` member the request did not carry at
 /// all. Such a refusal names the member path and the requirement only.
+///
+/// A member of [`QUOTED_PATTERN_VALUES`] is the exception its own surface records: the value
+/// it sent stands in the clause, as the framework words it.
 ///
 /// An absent member is here because there IS no value to state for it — the member carries
 /// none — and this service's recordings state none: a read refused for a `sessionId` the
@@ -472,16 +542,17 @@ fn stated_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
 /// recorded refusals of one state — the remedy is a value of the length the member admits,
 /// and the request already knows what it sent.
 fn withholds_value(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::MinValue(_)
-            | ViolationKind::MaxValue(_)
-            | ViolationKind::MinLength(_)
-            | ViolationKind::MaxLength(_)
-            | ViolationKind::Pattern(_)
-            | ViolationKind::EnumValue(_)
-            | ViolationKind::MissingRequiredMember
-    )
+    !states_its_value(violation)
+        && matches!(
+            violation.kind,
+            ViolationKind::MinValue(_)
+                | ViolationKind::MaxValue(_)
+                | ViolationKind::MinLength(_)
+                | ViolationKind::MaxLength(_)
+                | ViolationKind::Pattern(_)
+                | ViolationKind::EnumValue(_)
+                | ViolationKind::MissingRequiredMember
+        )
 }
 
 /// One violation as THIS SERVICE states it: an enumerated type's value set listed as this
@@ -560,7 +631,14 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     if let Some(stated) = stated_identifier_refusal(violations) {
         return Some(stated);
     }
-    if !violations.iter().any(withholds_value) {
+    // A refusal holding no class this service has a rendering for keeps the framework's own
+    // sentence, value and all. A member of [`QUOTED_PATTERN_VALUES`] has one: its clause keeps
+    // the value the request sent, and the expression it broke is still quoted the way this
+    // service quotes one — so the reading below is still this service's.
+    if !violations
+        .iter()
+        .any(|violation| withholds_value(violation) || states_its_value(violation))
+    {
         return None;
     }
     let stated: Vec<Violation> = violations.iter().map(as_this_service_states_it).collect();
@@ -789,6 +867,13 @@ mod tests {
         // The expression a dataset GENERATION id declares, which is a different member of the
         // same requests and keeps the envelope.
         let generation = "^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$";
+        // The expressions a harness INVOCATION declares for the two query parameters it is
+        // addressed by (source: `smithy_query(query="operation", operation="InvokeHarness")`):
+        // the ARN names the harness and has a sentence of its own, while the qualifier naming
+        // an endpoint on it is another member and keeps the envelope.
+        let harness = "^arn:([^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:harness/\
+                       [a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}$";
+        let qualifier = "^[a-zA-Z][a-zA-Z0-9_]{0,47}$";
         // (case, the violations the walk reported, the whole message they earn)
         let rows: Vec<(&str, Vec<Violation>, String)> = vec![
             (
@@ -889,6 +974,77 @@ mod tests {
                 "1 validation error detected: Value at 'capacityProviderId' failed to satisfy \
                  constraint: Member must have length greater than or equal to 12"
                     .to_string(),
+            ),
+            (
+                "a malformed harness ARN, whose sentence states neither value nor expression",
+                vec![violation(
+                    "harnessArn",
+                    ViolationKind::Pattern(harness.to_owned()),
+                    Some("arn:aws:bedrock-agentcore:us-east-1:000000000000:harness/nope"),
+                )],
+                INVALID_HARNESS_ARN.to_string(),
+            ),
+            (
+                "a harness ARN reported WITHOUT the anchors it is declared with",
+                vec![violation(
+                    "harnessArn",
+                    ViolationKind::Pattern(unanchored(harness)),
+                    Some("not-an-arn"),
+                )],
+                INVALID_HARNESS_ARN.to_string(),
+            ),
+            (
+                "a malformed harness ARN beside the qualifier of the same request",
+                vec![
+                    violation(
+                        "harnessArn",
+                        ViolationKind::Pattern(harness.to_owned()),
+                        Some("not-an-arn"),
+                    ),
+                    violation(
+                        "qualifier",
+                        ViolationKind::Pattern(qualifier.to_owned()),
+                        Some("1-not-a-name"),
+                    ),
+                ],
+                INVALID_HARNESS_ARN.to_string(),
+            ),
+            (
+                "the qualifier of that same request alone, whose surface states its value",
+                vec![violation(
+                    "qualifier",
+                    ViolationKind::Pattern(qualifier.to_owned()),
+                    Some("1-not-a-name"),
+                )],
+                format!(
+                    "1 validation error detected: Value '1-not-a-name' at 'qualifier' failed to \
+                     satisfy constraint: Member must satisfy regular expression pattern: {}",
+                    unanchored(qualifier)
+                ),
+            ),
+            (
+                "a member of that name declaring another expression, which withholds its value",
+                vec![violation(
+                    "qualifier",
+                    ViolationKind::Pattern("^[0-9]{3}$".to_owned()),
+                    Some("1-not-a-name"),
+                )],
+                "1 validation error detected: Value at 'qualifier' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: [0-9]{3}"
+                    .to_string(),
+            ),
+            (
+                "a member of that name nested under another member, which withholds it too",
+                vec![violation(
+                    "endpoints.1.member.qualifier",
+                    ViolationKind::Pattern(qualifier.to_owned()),
+                    Some("1-not-a-name"),
+                )],
+                format!(
+                    "1 validation error detected: Value at 'endpoints.1.member.qualifier' failed \
+                     to satisfy constraint: Member must satisfy regular expression pattern: {}",
+                    unanchored(qualifier)
+                ),
             ),
         ];
         for (case, violations, expected) in rows {

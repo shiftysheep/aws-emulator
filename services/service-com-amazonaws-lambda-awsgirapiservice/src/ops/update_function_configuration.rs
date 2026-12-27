@@ -496,6 +496,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settled first, under a guard scoped to the read so none is held across the
         // in-process hop to IAM.
         if let Some(role) = input.role.as_deref() {
+            // The published bound on that member is narrower than the one this model's
+            // snapshot carries, so a value past it is refused on the REQUEST, before the role
+            // is resolved at all (`crate::state::role_arn_length_refusal`).
+            if let Some(message) = crate::state::role_arn_length_refusal(role) {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
             // Handing Lambda a role is an action on the ROLE, decided before anything about
             // the function is resolved: the shared `iam:PassRole` gate this crate holds
             // (`crate::state::authorize_passed_role`), the same one creation takes for the
@@ -508,7 +514,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !held {
                 return Err(not_found(&region, &reference.name));
             }
-            if crate::state::execution_role_is_unassumable(ctx, &region, role).await {
+            // A value past IAM's own bounds for a role's name or path names a role NO account
+            // can hold, so there is nothing to assume and the configuration is left as it was
+            // — the refusal every unassumable role gets
+            // ([`crate::state::names_no_holdable_role`], the one reading creation applies).
+            if crate::state::names_no_holdable_role(role)
+                || crate::state::execution_role_is_unassumable(ctx, &region, role).await
+            {
                 return Err(invalid_parameter(
                     crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
                 ));

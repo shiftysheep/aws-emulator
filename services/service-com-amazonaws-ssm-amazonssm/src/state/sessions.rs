@@ -614,14 +614,15 @@ const MAX_SESSION_ID_NAME_CHARS: usize = 32;
 /// `session_id` is the id of the session the SAME response reports, which is the one segment
 /// under that path: a channel is addressed by the session it carries, so a client that
 /// correlates the stream back to the session it started — or that reconnects one — matches it.
-/// The QUERY is the role the client opens that channel in
-/// ([`super::session_data_channel::DATA_CHANNEL_ROLE`]), the query the service attaches to a
-/// data-channel URL.
+/// The QUERY is the half of the stream the client opens
+/// ([`super::session_data_channel::DATA_CHANNEL_STREAM_INPUT`]), named with the `stream`
+/// parameter the member's own documented format writes.
 pub fn stream_url(authority: &str, session_id: &str) -> String {
     let scheme = super::session_data_channel::DATA_CHANNEL_SCHEME;
     let path = super::session_data_channel::DATA_CHANNEL_PATH_PREFIX;
-    let role = super::session_data_channel::DATA_CHANNEL_ROLE;
-    format!("{scheme}://{authority}{path}{session_id}?role={role}")
+    let parameter = super::session_data_channel::DATA_CHANNEL_STREAM_PARAMETER;
+    let stream = super::session_data_channel::DATA_CHANNEL_STREAM_INPUT;
+    format!("{scheme}://{authority}{path}{session_id}?{parameter}={stream}")
 }
 
 /// The token a call hands the caller of a session it opened or reconnected: "an encrypted

@@ -4,18 +4,19 @@
 //! across the two resource families whose refusals a client discriminates by wording.
 //!
 //! ONE rule, asserted over a TABLE of operations, selectors, name shapes and Regions rather
-//! than one recorded call: a refusal names the OUTERMOST resource the request addressed that
-//! is missing, spelled with the resource kind and the terminal punctuation SageMaker itself
+//! than one recorded call: a refusal names the resource the calling operation refuses ABOUT,
+//! spelled with the resource kind and the terminal punctuation SageMaker itself
 //! words that family's sentence with — never with this emulator's internal entity name, and
 //! never with an identifier the request did not determine.
 //!
 //! Two consequences the table pins, both of which a client matching the sentence depends on:
 //! a Studio Lifecycle Configuration is named `LifecycleConfig`, not by the full name of its
 //! shapes, and the sentence closes with a period; and a request that selects a version of an
-//! image NO store holds is refused about the IMAGE, by the image ARN the request's
-//! `ImageName` resolves to, not about a version of it by an ARN carrying a version number the
-//! request never named. The version sentence stays for the one case it is about — the image
-//! is stored and the selected version is not.
+//! image NO store holds is refused about the IMAGE by the calls that resolve the parent image
+//! first — the read and the delete — by the image ARN the request's `ImageName` resolves to,
+//! while the update is refused about the very version it was asked to update. The version
+//! sentence holds for every one of them once the image is stored and the selected version is
+//! not.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) on the harness the `inference_deployment_lifecycle` suite stands up, so
@@ -135,8 +136,9 @@ fn rows(region: &str) -> Vec<Row> {
             expected: lifecycle_config_absent(region, &longest),
         },
         // The image family: the request selects a VERSION of an image nothing is stored
-        // under, so the outermost missing resource is the image, whichever operation
-        // resolved it and however the version was selected.
+        // under, so the resource named is the one the calling operation refuses about — the
+        // image for the delete and the read, which resolve the parent image first, and the
+        // addressed version for the update.
         Row {
             case: "a version delete under an absent image, selected by number",
             target: "DeleteImageVersion",
@@ -174,10 +176,11 @@ fn rows(region: &str) -> Vec<Row> {
             expected: image_absent(region, "absent-image"),
         },
         Row {
-            case: "a version update under an absent image",
+            case: "a version update under an absent image, which refuses about the VERSION it \
+                   was asked to update",
             target: "UpdateImageVersion",
             body: json!({ "ImageName": "absent-image", "Version": 2 }),
-            expected: image_absent(region, "absent-image"),
+            expected: image_version_absent(region, "absent-image", 2),
         },
         Row {
             case: "an image read",

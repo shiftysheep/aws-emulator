@@ -15,9 +15,13 @@
 //!   never a value the service made up for it.
 //! * RULE TWO — the describe reports `InferenceImage` exactly for a job compiled for a CLOUD
 //!   instance — "specify an image only if the target device is a cloud instance"
-//!   (`DescribeCompilationJob$InferenceImage`) — as the Amazon ECR path of that framework's
-//!   inference container in the Region the job was created in, and reports none for a job
-//!   compiled for an edge device or for a target platform.
+//!   (`DescribeCompilationJob$InferenceImage`) — as the registry path of that framework's
+//!   inference container, written on an address THIS emulator answers rather than on a host AWS
+//!   publishes a registry under, and reports none for a job compiled for an edge device or for a
+//!   target platform. That the address is exactly the one Amazon ECR of this emulator publishes
+//!   its repositories at is `tests/all/compilation_inference_image_is_served.rs`'s half of the
+//!   rule; what this suite pins is the repository the path names and that the address is not
+//!   AWS's.
 //! * RULE THREE — neither projection depends on the status the clock has the job in: a job read
 //!   while it is still running and the same job read once it has settled report the same
 //!   configuration and the same image.
@@ -55,12 +59,11 @@ const MAX_RUNTIME_IN_SECONDS: i64 = 900;
 /// implementation, so the assertion is on what a client reads.
 const EMPTY_DATA_INPUT_CONFIG: &str = "{}";
 
-/// The Amazon ECR registry account AWS publishes the Deep Learning Containers from — the
-/// registry a framework's inference container lives in for this suite's Region, which the Deep
-/// Learning Containers' own registry-path table gives as one account across the Regions it
-/// publishes them in, [`REGION`] among them. Written out here rather than taken from the
-/// implementation.
-const DEEP_LEARNING_REGISTRY: &str = "763104351884";
+/// The two fixed labels every host AWS publishes an Amazon ECR registry under carries
+/// (`<account>.dkr.ecr.<region>.<dnsSuffix>`, the registry URL format
+/// `AuthorizationData$proxyEndpoint` documents). Nothing on the machine this emulator runs on
+/// resolves such a host to this process, so no address this service composes may carry them.
+const AWS_REGISTRY_HOST_LABELS: &str = ".dkr.ecr.";
 
 /// The longest `DataInputConfig` the member's own length bound admits
 /// (`smithy_query(query="shape",shape="DataInputConfig")`: length 1..16384).
@@ -198,16 +201,14 @@ fn compilation_request(row: &Row, name: &str, role: &str) -> Value {
     })
 }
 
-/// The `InferenceImage` a job of `row` has to report: the Amazon ECR path of that framework's
-/// inference container in this Region, and nothing at all for a target that is not a cloud
-/// instance. Built here from the row's own framework rather than taken from the implementation.
+/// The REPOSITORY component the `InferenceImage` of a job of `row` has to name — the framework's
+/// own inference container — and nothing at all for a target that is not a cloud instance. Built
+/// here from the row's own framework rather than taken from the implementation; WHICH address the
+/// path is written on is [`assert_the_image_is_addressed_here`]'s half of the rule, because the
+/// port this emulator answers that registry at is not a value a suite can predict.
 fn expected_inference_image(row: &Row) -> Option<String> {
-    row.cloud_instance.then(|| {
-        format!(
-            "{DEEP_LEARNING_REGISTRY}.dkr.ecr.{REGION}.amazonaws.com/{}-inference",
-            row.framework.to_lowercase()
-        )
-    })
+    row.cloud_instance
+        .then(|| format!("{}-inference", row.framework.to_lowercase()))
 }
 
 /// The `DataInputConfig` a job of `row` has to report: the value the request stated, or the
@@ -219,15 +220,41 @@ fn expected_data_input_config(row: &Row) -> String {
 }
 
 /// What one answer projects of the job, as a client reads it: the data input configuration in
-/// force and the inference image, if any.
+/// force and the repository its inference image names, if any — everything after the first `/`,
+/// which is where a container client splits a registry path.
 fn projection(read: &Value) -> (String, Option<String>) {
     let input_config = read.get("InputConfig").cloned().unwrap_or(Value::Null);
     (
         str_field(&input_config, "DataInputConfig"),
-        read.get("InferenceImage")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        reported_image(read).map(|(_, repository)| repository),
     )
+}
+
+/// The reported `InferenceImage` split where a container client splits one: the address it is
+/// written on, and the repository the rest of the path names.
+fn reported_image(read: &Value) -> Option<(String, String)> {
+    let image = read.get("InferenceImage").and_then(Value::as_str)?;
+    let (authority, repository) = image
+        .split_once('/')
+        .unwrap_or_else(|| panic!("expected <authority>/<repository>, got {image:?}"));
+    Some((authority.to_string(), repository.to_string()))
+}
+
+/// The other half of RULE TWO: the address the reported path is written on is one THIS emulator
+/// answers — the authority its own container registry is reached at — and never a host AWS
+/// publishes a registry under ([`AWS_REGISTRY_HOST_LABELS`]), which a client of this emulator
+/// resolves nothing for. A path addressing a registry of this emulator is asserted exactly, at
+/// the address Amazon ECR of this emulator publishes, by
+/// `tests/all/compilation_inference_image_is_served.rs`.
+fn assert_the_image_is_addressed_here(case: &str, read: &Value) {
+    let Some((authority, _)) = reported_image(read) else {
+        return;
+    };
+    assert!(
+        !authority.contains(AWS_REGISTRY_HOST_LABELS) && !authority.ends_with(".amazonaws.com"),
+        "case {case:?}: the inference image must be addressed at this emulator, got the \
+         authority {authority:?} in {read}"
+    );
 }
 
 /// Read `DescribeCompilationJob` again until the job's status leaves the ones it holds while its
@@ -301,6 +328,7 @@ async fn a_compilation_job_reports_its_data_inputs_and_its_inference_image() {
             "case {case:?}: an accepted job reports the data inputs in force and the image its \
              target calls for, got {accepted}"
         );
+        assert_the_image_is_addressed_here(case, &accepted);
         created.push(job);
     }
 
@@ -322,6 +350,7 @@ async fn a_compilation_job_reports_its_data_inputs_and_its_inference_image() {
             "case {case:?}: a settled job reports the same data inputs and the same image, got \
              {terminal}"
         );
+        assert_the_image_is_addressed_here(case, &terminal);
         // Nothing was derived about a model no run ever read, so a request that stated no data
         // inputs reports the dictionary that states none and NOT a derived value dressed up as
         // the request's own.

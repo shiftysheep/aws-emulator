@@ -188,19 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             SearchRequest,
         };
 
-        // What makes any search of this service answerable — the scope, the sort and the
-        // filter clause tree — is read by the one shared check, before this handler reaches
-        // the store at all.
-        if let Some(refusal) = search_request_refusal(&SearchRequest {
-            scope: &input.search_scope,
-            scope_values: TYPES_SEARCH_SCOPE_VALUES,
-            attributes: type_scope_attributes(&input.search_scope),
-            sort: input.sort.as_ref(),
-            filters: input.filters.as_ref(),
-        }) {
-            return Err(validation(refusal));
-        }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             SearchTypesErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -214,8 +201,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Authorization comes FIRST, before this handler inspects anything else the request
         // carries: a DataZone permission is held on a domain, so a caller holds none on an
         // identifier this store serves no domain for, and the search is denied before any
-        // pagination token is decoded or any type looked up, rather than reported as a miss
-        // or as bad input.
+        // member of the request is judged, any pagination token is decoded or any type looked
+        // up, rather than reported as a miss or as bad input.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(SearchTypesErrorModeled::AccessDeniedException(
                 AccessDeniedException {
@@ -223,6 +210,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // What makes any search of this service answerable — the scope, the sort and the
+        // filter clause tree — is read by the one shared check, once the caller's permission
+        // on the domain has been decided.
+        if let Some(refusal) = search_request_refusal(&SearchRequest {
+            scope: &input.search_scope,
+            scope_values: TYPES_SEARCH_SCOPE_VALUES,
+            attributes: type_scope_attributes(&input.search_scope),
+            sort: input.sort.as_ref(),
+            filters: input.filters.as_ref(),
+        }) {
+            return Err(validation(refusal));
         }
 
         // A token this service never issued satisfies `PaginationToken`'s modelled length,

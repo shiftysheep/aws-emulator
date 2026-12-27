@@ -72,6 +72,10 @@ pub mod cluster_authorization;
 /// what the cluster reports them by.
 pub mod cluster_secrets;
 
+/// The sockets a cluster's scheduler endpoints answer on, so an address this service
+/// publishes is one a client can open a connection to.
+pub mod scheduler_plane;
+
 /// The identity a call this service makes of its own presents, which is what lets it create
 /// and release a secret PCS owns.
 pub mod service_principal_call;
@@ -779,6 +783,27 @@ impl ClusterRecord {
         .collect()
     }
 
+    /// The `host:port` authority of every endpoint this cluster publishes
+    /// ([`Self::scheduler_endpoints`]), in the order they are published in.
+    ///
+    /// What a client handed one of those endpoints DIALS: the address the endpoint reports —
+    /// its private IPv4 address, or its IPv6 one for a cluster addressed over IPv6, which is
+    /// the member that carries an address at all then ("For clusters configured to use IPv6,
+    /// this is an empty string", `Endpoint$privateIpAddress`) — and the port beside it. It is
+    /// therefore the address a socket serving that endpoint has to answer at
+    /// ([`scheduler_plane`]), read off the same record the endpoint itself is read off, so
+    /// the address this service PUBLISHES and the address it SERVES cannot disagree.
+    ///
+    /// An endpoint whose address or port is not one a client could dial is left out rather
+    /// than given a socket at an address nothing published.
+    #[must_use]
+    pub fn published_endpoint_authorities(&self) -> Vec<String> {
+        self.scheduler_endpoints()
+            .iter()
+            .filter_map(endpoint_authority)
+            .collect()
+    }
+
     /// Whether this cluster's Slurm REST API is ON: "A value of `STANDARD` means the Slurm
     /// REST API is enabled" (`SlurmRest$mode`, whose documented default is
     /// [`MODE_NONE`]).
@@ -1051,6 +1076,13 @@ pub struct ComAmazonawsPcsAwsparallelcomputingserviceState {
     /// The keys of [`Self::client_tokens`] in insertion order, so the oldest entry can
     /// be evicted once the index is full. Holds exactly the map's keys.
     pub client_token_order: VecDeque<String>,
+    /// The sockets each cluster's scheduler endpoints are served on, by cluster id
+    /// ([`scheduler_plane`]). At most one entry per cluster, each holding one socket per
+    /// daemon that cluster runs, so the ports this emulator holds open are bounded by
+    /// [`MAX_CLUSTERS`] times the three daemons `EndpointType` declares; an entry is dropped
+    /// — closing its ports and withdrawing the addresses — when the cluster's record is
+    /// removed ([`Self::settle`]).
+    pub scheduler_planes: HashMap<String, scheduler_plane::ClusterSchedulerPlanes>,
 }
 
 impl ComAmazonawsPcsAwsparallelcomputingserviceState {
@@ -1389,6 +1421,13 @@ impl ComAmazonawsPcsAwsparallelcomputingserviceState {
             }
             self.forget_creates_for_cluster(&id);
         }
+        // The sockets a cluster's endpoints were served on go with the cluster, whichever
+        // path removed its record: a port held for a cluster that is no longer readable is
+        // one nothing else would ever close, and an address recorded as answering for it
+        // would resolve to a plane no endpoint publishes. Dropping the entry closes the
+        // ports, severs every connection on them and withdraws the addresses.
+        self.scheduler_planes
+            .retain(|id, _| self.clusters.contains_key(id));
     }
 
     /// The control-plane placement of the cluster `identifier` names
@@ -1440,6 +1479,25 @@ pub fn now_date_time() -> DateTime {
 /// `None` for an empty list, so an absent member stays absent on the wire.
 fn non_empty<T: Clone>(items: &[T]) -> Option<Vec<T>> {
     (!items.is_empty()).then(|| items.to_vec())
+}
+
+/// The `host:port` a client dials ONE published endpoint at, or `None` for an endpoint
+/// carrying no address or no port a client could dial.
+///
+/// The address is the one the endpoint REPORTS — `ipv6Address` where it carries one, which is
+/// the member an IPv6 cluster's address lives in, and `privateIpAddress` otherwise — written
+/// as an authority through the tree's one reading of that form, so an IPv6 literal is
+/// bracketed as RFC 3986 requires.
+fn endpoint_authority(endpoint: &Endpoint) -> Option<String> {
+    let host = endpoint
+        .ipv6_address
+        .as_deref()
+        .filter(|address| !address.is_empty())
+        .unwrap_or(&endpoint.private_ip_address);
+    let port = endpoint.port.parse::<u16>().ok()?;
+    (!host.is_empty()).then(|| {
+        ::service_common::data_plane_addressing::host_port_authority(host, port)
+    })
 }
 
 /// Apply the transition this service owes one record, if it is DUE; `true` means the

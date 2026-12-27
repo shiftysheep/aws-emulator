@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A resource this service BRINGS UP is ready for the first read a client takes
-//! of it.
+//! A resource this service BRINGS UP is reported as still coming up until its
+//! window falls due, and is ready for the first read a polling client takes
+//! after it.
 //!
 //! The RULE under test: a resource Amazon Redshift provisions is announced in a
 //! transient status by the call that asks for it and becomes usable by itself,
 //! and the only documented way a client learns it is up is to read it back — so
-//! the READER a client waits on answers from the state the resource comes up in.
+//! every read taken inside the window reports the transient status, and the first
+//! read taken past the due instant reports the status the resource comes up in.
 //! This emulator compresses the bring-up into one span
-//! ([`state::PROVISIONING_SPAN`]) recorded on the record itself, and the reader
-//! waits out the remainder of that span rather than handing the transient status
-//! back to a client whose session has only the calls it makes to spend
-//! (`state::await_provisioned`). A client's wait-then-use sequence — create, read
-//! the resource back, use it — therefore converges on the reads it takes,
-//! whatever wall-clock budget it has left.
+//! ([`state::PROVISIONING_SPAN`]) recorded on the record itself and nothing
+//! sleeps for it: the client polls, exactly as it does against Amazon Redshift,
+//! and a reader that waited the remainder of the span out would hand the settled
+//! status to the very first read — a window the next request out-waits, which is
+//! indistinguishable from none at all.
 //!
 //! The rows span what the rule generalises over: WHICH resource is brought up
 //! (a cluster of either shape, a snapshot of one, a Redshift-managed VPC
@@ -25,18 +26,18 @@
 //! ([`crate::transient_states_outlive_the_next_call`],
 //! [`crate::zero_etl_integrations`]).
 //!
-//! The second test is the case a wait keyed on the resource KIND rather than on
+//! The second test is the case a window keyed on the resource KIND rather than on
 //! the resource itself cannot serve: two bring-ups of one kind in flight at once,
-//! with the LATER resource read first. The third is the invariant the others rest
-//! on: the reader WAITED, it did not advance anything. With the emulator's clock
-//! stopped the due instant never arrives by itself, so the same first read
+//! each converging on its own due instant. The third is the invariant the others
+//! rest on: the transition is the CLOCK's, not the reader's. With the emulator's
+//! clock stopped the due instant never arrives by itself, so the same read
 //! reports the transient status — however many times it is taken, and with the
 //! state gate keyed on it still refusing the writes a client makes inside the
 //! window — and only an advance across the span settles it.
 //!
-//! Nothing here sleeps for a span or measures elapsed time: the first test makes
-//! the reads a client makes and lets the emulator do the waiting, and the second
-//! crosses the span by moving this emulator's own clock.
+//! Nothing here sleeps for a span or measures elapsed time: the first two tests
+//! wait for the CONDITION through the harness's poll loop, and the third crosses
+//! the span by moving this emulator's own clock.
 //!
 //! The harness is shared with [`crate::cluster_lifecycle`], which owns it.
 
@@ -51,7 +52,7 @@ const SOURCE_CLUSTER: &str = "bring-up-source";
 const SNAPSHOT: &str = "bring-up-snapshot";
 
 /// One row: a resource this service brings up, the call that announces it, the
-/// reader a client waits on and the two statuses that reader reports on either
+/// reader a client polls and the two statuses that reader reports on either
 /// side of the bring-up's due instant.
 struct BringUp {
     /// What the row is, for every assertion message.
@@ -60,13 +61,14 @@ struct BringUp {
     announce: &'static str,
     /// Its request parameters.
     params: Vec<(&'static str, &'static str)>,
-    /// The reader a client waits the bring-up out on.
+    /// The reader a client polls the bring-up out on.
     reader: &'static str,
     /// Its request parameters.
     read_params: Vec<(&'static str, &'static str)>,
     /// The element the resource reports its status in.
     member: &'static str,
-    /// The status the announcing call itself answers.
+    /// The status the announcing call itself answers, and every read inside the
+    /// window reports.
     transient: &'static str,
     /// The status the resource comes up in.
     settled: &'static str,
@@ -178,14 +180,15 @@ fn bring_ups() -> Vec<BringUp> {
     ]
 }
 
-/// Every row: the announcing call answers the transient status, and the FIRST
-/// read a client takes of the resource reports the status it comes up in.
+/// Every row: the announcing call answers the transient status, the FIRST read a
+/// client takes still reports it, and the read loop reaches the status the
+/// resource comes up in.
 ///
-/// The client here does nothing but make those two calls — no clock is stopped,
-/// advanced or waited on, and there is no poll loop, because the point is that
-/// one read is enough.
+/// Nothing is stopped, advanced or slept on: the settling is waited for as a
+/// CONDITION under the harness's own deadline, so a loaded host only costs a row
+/// more polls.
 #[tokio::test]
-async fn the_first_read_of_a_resource_being_brought_up_reports_the_state_it_comes_up_in() {
+async fn a_bring_up_is_reported_until_its_window_falls_due_and_then_settles() {
     let emulator = Emulator::new();
 
     for row in bring_ups() {
@@ -209,6 +212,9 @@ async fn the_first_read_of_a_resource_being_brought_up_reports_the_state_it_come
             announced.body
         );
 
+        // The FIRST read a client takes is served from inside the window, so it
+        // reports the transient status too: nothing waits the bring-up out on the
+        // client's behalf.
         let read = emulator.call(row.reader, &row.read_params).await;
         assert_eq!(
             read.status, 200,
@@ -217,34 +223,47 @@ async fn the_first_read_of_a_resource_being_brought_up_reports_the_state_it_come
         );
         assert_eq!(
             read.text(row.member).as_deref(),
-            Some(row.settled),
+            Some(row.transient),
             "case {}: expected the FIRST {} after {} to report {}={}, got {:?} with body {}",
             row.case,
             row.reader,
             row.announce,
             row.member,
-            row.settled,
+            row.transient,
             read.text(row.member),
             read.body
+        );
+
+        // And the client's own poll loop converges on the status the resource
+        // comes up in, which is the whole of the wait-then-use sequence.
+        let (settled, polls) = emulator
+            .poll_until(row.case, row.reader, &row.read_params, |answer| {
+                answer.text(row.member).as_deref() == Some(row.settled)
+            })
+            .await;
+        assert_eq!(
+            settled.text(row.member).as_deref(),
+            Some(row.settled),
+            "case {}: expected {}={} after {polls} poll(s), got {:?} with body {}",
+            row.case,
+            row.member,
+            row.settled,
+            settled.text(row.member),
+            settled.body
         );
     }
 }
 
-/// Two bring-ups of ONE kind in flight at once: each resource is ready for the
-/// first read of ITSELF, whichever order the reads are taken in.
+/// Two bring-ups of ONE kind in flight at once: each resource is reported from
+/// ITS OWN record, whichever order the reads are taken in, and each converges on
+/// its own due instant.
 ///
-/// This is the case a wait keyed on the kind rather than on the resource cannot
-/// serve: with cluster A and then cluster B announced, a wait that ended at the
-/// EARLIEST due instant would answer the read of B from inside B's own window.
-/// The rows read the LATER resource first, which is the order that pins it, and
-/// then the earlier one; the snapshot rows carry the same shape for a second
-/// kind, so the rule is read over more than the resource the defect was found
-/// on.
-///
-/// Nothing here stops, advances or waits on the clock: the client makes the
-/// calls, and the emulator does the waiting.
+/// This is the case a window keyed on the kind rather than on the resource cannot
+/// serve. The rows read the LATER resource first, which is the order that pins
+/// it, and then the earlier one; the snapshot rows carry the same shape for a
+/// second kind, so the rule is read over more than one kind of record.
 #[tokio::test]
-async fn overlapping_bring_ups_of_one_kind_are_each_ready_for_their_own_first_read() {
+async fn overlapping_bring_ups_of_one_kind_are_each_reported_from_their_own_record() {
     let emulator = Emulator::new();
 
     // Two clusters brought up back to back, so both windows are open at once.
@@ -271,21 +290,32 @@ async fn overlapping_bring_ups_of_one_kind_are_each_ready_for_their_own_first_re
         );
     }
 
-    // The LATER cluster read FIRST: its own bring-up is what its read waits for,
-    // not the earlier cluster's.
+    // The LATER cluster read FIRST: each read reports the record it names, so
+    // both are still coming up while both windows are open.
     for identifier in [second, first] {
         let read = emulator
             .call("DescribeClusters", &[("ClusterIdentifier", identifier)])
             .await;
         assert_eq!(
             read.text("ClusterStatus").as_deref(),
-            Some(state::STATUS_AVAILABLE),
-            "case read {identifier} while both bring-ups were in flight: expected the first \
-             read of it to report {}, got {:?} with body {}",
-            state::STATUS_AVAILABLE,
+            Some(state::STATUS_CREATING),
+            "case read {identifier} while both bring-ups were in flight: expected {}, got {:?} \
+             with body {}",
+            state::STATUS_CREATING,
             read.text("ClusterStatus"),
             read.body
         );
+    }
+    // Both converge, each on its own due instant.
+    for identifier in [second, first] {
+        emulator
+            .poll_until(
+                "overlapping clusters settle",
+                "DescribeClusters",
+                &[("ClusterIdentifier", identifier)],
+                |answer| answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE),
+            )
+            .await;
     }
 
     // The same shape for a second kind: two snapshots of those settled clusters,
@@ -317,13 +347,23 @@ async fn overlapping_bring_ups_of_one_kind_are_each_ready_for_their_own_first_re
             .await;
         assert_eq!(
             read.text("Status").as_deref(),
-            Some(state::STATUS_AVAILABLE),
-            "case read {snapshot} while both backups were in flight: expected the first read of \
-             it to report {}, got {:?} with body {}",
-            state::STATUS_AVAILABLE,
+            Some(state::STATUS_CREATING),
+            "case read {snapshot} while both backups were in flight: expected {}, got {:?} with \
+             body {}",
+            state::STATUS_CREATING,
             read.text("Status"),
             read.body
         );
+    }
+    for snapshot in [late_snapshot, early_snapshot] {
+        emulator
+            .poll_until(
+                "overlapping snapshots settle",
+                "DescribeClusterSnapshots",
+                &[("SnapshotIdentifier", snapshot)],
+                |answer| answer.text("Status").as_deref() == Some(state::STATUS_AVAILABLE),
+            )
+            .await;
     }
 }
 
@@ -332,7 +372,8 @@ async fn overlapping_bring_ups_of_one_kind_are_each_ready_for_their_own_first_re
 /// the whole run of reads it takes.
 const READS_INSIDE_THE_WINDOW: usize = 3;
 
-/// The reader WAITED for the due instant; it did not bring it forward.
+/// The transition is the CLOCK's: a read reports it, it does not bring it
+/// forward.
 ///
 /// With the clock stopped the due instant never arrives by itself, so every read
 /// inside the window reports the transient status, the state gate Amazon Redshift

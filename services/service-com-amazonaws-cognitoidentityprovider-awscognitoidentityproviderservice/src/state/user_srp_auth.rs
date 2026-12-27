@@ -255,12 +255,12 @@ pub fn serve_user_srp(
     let verifier = password_verifier(pool.srp_pool_name(), &user.username, password, &salt);
     let half = srp::serve(&verifier, client_srp_a)?;
 
-    let mut challenge_parameters = HashMap::new();
     // "In SRP challenges, Amazon Cognito returns the username attribute in
     // `USER_ID_FOR_SRP`" (this service's model), which is the name the claim is
-    // signed over and the name the response carries back as its `USERNAME`.
-    challenge_parameters.insert(super::USER_ID_FOR_SRP.to_string(), user.username.clone());
-    challenge_parameters.insert(CHALLENGE_USERNAME.to_string(), user.username.clone());
+    // signed over and the name the response carries back as its `USERNAME` — both
+    // entries from the one builder every challenge of this service names its user
+    // with ([`super::named_user_challenge_parameters`]).
+    let mut challenge_parameters = super::named_user_challenge_parameters(&user.username);
     half.report(&mut challenge_parameters, &salt);
     Some(ServedUserSrpChallenge {
         challenge_parameters,

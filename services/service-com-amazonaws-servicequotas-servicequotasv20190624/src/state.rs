@@ -3908,6 +3908,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             license_manager_linux_subscriptions_quotas(),
         ),
         service(
+            "license-manager-user-subscriptions",
+            "AWS License Manager User Subscriptions",
+            license_manager_user_subscriptions_quotas(),
+        ),
+        service(
             "lightsail",
             "Amazon Lightsail",
             vec![
@@ -3958,7 +3963,40 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "AWS Elemental MediaTailor",
             mediatailor_quotas(),
         ),
+        service(
+            "medical-imaging",
+            "AWS Health Imaging",
+            medical_imaging_quotas(),
+        ),
+        service("memorydb", "Amazon MemoryDB", memorydb_quotas()),
+        service("mgn", "Application Migration", mgn_quotas()),
+        service(
+            "migrationhuborchestrator",
+            "Migration Hub Orchestrator",
+            migrationhuborchestrator_quotas(),
+        ),
         service("monitoring", "Amazon CloudWatch", monitoring_quotas()),
+        service("mq", "Amazon MQ", mq_quotas()),
+        service(
+            "neptune-graph",
+            "Amazon Neptune Analytics",
+            neptune_graph_quotas(),
+        ),
+        service(
+            "network-firewall",
+            "AWS Network Firewall",
+            network_firewall_quotas(),
+        ),
+        service(
+            "network-security-manager",
+            "AWS Network Security Manager",
+            network_security_manager_quotas(),
+        ),
+        service(
+            "networkinsights",
+            "Network Insights",
+            networkinsights_quotas(),
+        ),
         service(
             "notifications-contacts",
             "AWS User Notifications Contacts",

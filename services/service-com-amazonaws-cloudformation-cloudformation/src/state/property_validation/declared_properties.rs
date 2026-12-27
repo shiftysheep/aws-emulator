@@ -279,6 +279,24 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         resource_type: "AWS::CloudFormation::WaitConditionHandle",
         declared: &[],
     },
+    // The two `AWS::ARCZonalShift::*` types, each of which states its whole property set in a
+    // handful of members. A zonal autoshift configuration states the managed resource it is
+    // ABOUT and the two records Amazon Application Recovery Controller holds for it; the
+    // account's own notification setting states the status it puts in force beside the two its
+    // schema marks read-only (the account and the Region whose setting it is), which a
+    // declaration may carry and a deployment ignores. Neither type publishes a `Tags` property:
+    // a configuration ARC keeps about a resource it did not create and an account-level setting
+    // are no taggable resources of that service
+    // ([`crate::state::provisioner::arc_zonal_shift`] holds both sets, and its deployment says
+    // the same), so a declaration stating tags states a member the type does not have.
+    DeclaredProperties {
+        resource_type: crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
+        declared: crate::state::provisioner::arc_zonal_shift::ZONAL_AUTOSHIFT_CONFIGURATION_PROPERTIES,
+    },
+    DeclaredProperties {
+        resource_type: crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
+        declared: crate::state::provisioner::arc_zonal_shift::AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_PROPERTIES,
+    },
     // `AWS::Lambda::LayerVersion`: the `PublishLayerVersion` members the type passes straight
     // through ([`crate::state::provisioning::lambda_layer_version`] maps them) — the archive the
     // version is published from, the sentence describing it, the runtimes and architectures it
@@ -299,6 +317,47 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
             "LayerName",
             "LayerVersionArn",
             "LicenseInfo",
+        ],
+    },
+    // `AWS::ApiGateway::DocumentationVersion`: the api the snapshot is taken of, the version it
+    // is taken under, the sentence describing it and the stage it is published to — the whole of
+    // the type's property set, which is the set the deployment applies
+    // (`crate::state::provisioning::apigateway_rest_api::documentation`), the schema marking
+    // none of them read-only. The type publishes no `Tags` property at all: API Gateway's
+    // tagging calls address the api, a stage, a key, a plan, a link and a client certificate,
+    // and neither a documentation snapshot nor a part of one is a resource of that service they
+    // name — so a declaration stating tags states a member this type does not have.
+    DeclaredProperties {
+        resource_type: crate::state::template::APIGATEWAY_DOCUMENTATION_VERSION,
+        declared: &[
+            "Description",
+            "DocumentationVersion",
+            "RestApiId",
+            "StageName",
+        ],
+    },
+    // `AWS::ApiGateway::DocumentationPart`: the api it documents, the api entity inside it the
+    // documentation applies to, the content itself, and the read-only `DocumentationPartId` —
+    // the id API Gateway mints for the part, which this type's own handler REFUSES a declaration
+    // for ([`crate::state::template::REFUSED_READ_ONLY_PROPERTIES`]) and which is therefore
+    // still a member of the type. No `Tags` here either, for the reason above.
+    DeclaredProperties {
+        resource_type: crate::state::template::APIGATEWAY_DOCUMENTATION_PART,
+        declared: &["DocumentationPartId", "Location", "Properties", "RestApiId"],
+    },
+    // `AWS::ApiGateway::GatewayResponse`: the api the customization is on, the response type it
+    // customizes, the status code it answers with, the two maps that shape that answer, and the
+    // read-only `Id` of the customization itself — which this type's handler refuses a
+    // declaration for as well. No `Tags`, for the reason above.
+    DeclaredProperties {
+        resource_type: crate::state::template::APIGATEWAY_GATEWAY_RESPONSE,
+        declared: &[
+            "Id",
+            "ResponseParameters",
+            "ResponseTemplates",
+            "ResponseType",
+            "RestApiId",
+            "StatusCode",
         ],
     },
 ];
@@ -501,6 +560,54 @@ mod tests {
                 "a type this stage knows no complete property set of",
                 "AWS::SNS::Topic",
                 json!({"NotATopicProperty": "x"}),
+                None,
+            ),
+            (
+                "a documentation version carrying the tags its type publishes no property for",
+                "AWS::ApiGateway::DocumentationVersion",
+                json!({"RestApiId": "a1b2c3", "DocumentationVersion": "2024-05-01",
+                       "Tags": [{"Key": "team", "Value": "ops"}]}),
+                Some("Tags"),
+            ),
+            (
+                "a documentation version carrying every member its schema states",
+                "AWS::ApiGateway::DocumentationVersion",
+                json!({"RestApiId": "a1b2c3", "DocumentationVersion": "2024-05-01",
+                       "Description": "the published snapshot", "StageName": "prod"}),
+                None,
+            ),
+            (
+                "a documentation part carrying the content member under the api's spelling",
+                "AWS::ApiGateway::DocumentationPart",
+                json!({"RestApiId": "a1b2c3", "Location": {"Type": "API"},
+                       "properties": "{\"description\":\"the api\"}"}),
+                Some("properties"),
+            ),
+            (
+                "a documentation part carrying every member its schema states, the read-only \
+                 one among them",
+                "AWS::ApiGateway::DocumentationPart",
+                json!({"RestApiId": "a1b2c3", "Location": {"Type": "API"},
+                       "Properties": "{\"description\":\"the api\"}",
+                       "DocumentationPartId": "p9k2m1"}),
+                None,
+            ),
+            (
+                "a gateway response carrying the tags its type publishes no property for",
+                "AWS::ApiGateway::GatewayResponse",
+                json!({"RestApiId": "a1b2c3", "ResponseType": "DEFAULT_4XX",
+                       "Tags": {"team": "ops"}}),
+                Some("Tags"),
+            ),
+            (
+                "a gateway response carrying every member its schema states, the read-only \
+                 one among them",
+                "AWS::ApiGateway::GatewayResponse",
+                json!({"RestApiId": "a1b2c3", "ResponseType": "DEFAULT_4XX",
+                       "StatusCode": "404",
+                       "ResponseParameters": {"gatewayresponse.header.X": "'1'"},
+                       "ResponseTemplates": {"application/json": "{}"},
+                       "Id": "a1b2c3:DEFAULT_4XX"}),
                 None,
             ),
             (

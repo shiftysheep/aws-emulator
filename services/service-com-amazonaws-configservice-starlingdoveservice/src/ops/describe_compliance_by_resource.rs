@@ -170,16 +170,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        // `INSUFFICIENT_DATA` is a `ComplianceType` a resource can roll up to but no
-        // filter may name — which is why the filter list is one value shorter than the
-        // published enum — so a filter naming it is a bad parameter rather than an empty
-        // page.
+        // This read reports the `Compliance` data type, which carries neither
+        // `NOT_APPLICABLE` ("Config does not support the NOT_APPLICABLE value for the
+        // Compliance data type") nor a value a filter may name `INSUFFICIENT_DATA` by, so
+        // a filter naming either names a verdict this report cannot select on: a bad
+        // parameter rather than an empty page
+        // ([`crate::state::SUMMARY_FILTERABLE_COMPLIANCE_TYPES`]).
         let wanted = input.compliance_types.unwrap_or_default();
-        if let Some(rejected) = wanted.iter().find(|compliance_type| {
-            !crate::state::FILTERABLE_COMPLIANCE_TYPES.contains(&compliance_type.as_str())
+        if wanted.iter().any(|compliance_type| {
+            !crate::state::SUMMARY_FILTERABLE_COMPLIANCE_TYPES.contains(&compliance_type.as_str())
         }) {
             return Err(invalid_parameter(
-                crate::state::unfilterable_compliance_type_message("ComplianceTypes", rejected),
+                crate::state::compliance_type_not_allowed_message(
+                    &crate::state::SUMMARY_FILTERABLE_COMPLIANCE_TYPES,
+                ),
             ));
         }
 

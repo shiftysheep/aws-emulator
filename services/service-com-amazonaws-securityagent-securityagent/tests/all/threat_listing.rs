@@ -43,10 +43,12 @@ use crate::support::{array, call, emulator, member, ok, Answer};
 /// (`AWSResources$iamRoles`), and so the role a threat model created in one may run as.
 const LISTED_ROLE: &str = "arn:aws:iam::000000000000:role/SecurityAgentThreats";
 
-/// The members `ThreatSummary` declares, and the only ones a summary may carry
+/// The members a summary may carry: the eleven `ThreatSummary` declares
 /// (source: `smithy_query(query="shape",shape="ThreatSummary",
-/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
-const SUMMARY_MEMBERS: [&str; 11] = [
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// plus the threat's `numericId`, which the recorded wire of a listing carries beside them
+/// and the model declares nowhere (`tests/all/threat_identity_projection.rs` owns that rule).
+const SUMMARY_MEMBERS: [&str; 12] = [
     "threatId",
     "threatJobId",
     "title",
@@ -58,6 +60,7 @@ const SUMMARY_MEMBERS: [&str; 11] = [
     "updatedBy",
     "createdAt",
     "updatedAt",
+    "numericId",
 ];
 
 /// `CreateAgentSpace` listing [`LISTED_ROLE`], as the id of the record it minted.

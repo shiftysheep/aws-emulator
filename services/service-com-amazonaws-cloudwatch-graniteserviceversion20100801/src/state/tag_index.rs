@@ -15,6 +15,7 @@
 //! the operations of this service.
 
 use super::{
+    alarm_mute_rule_arn, metric_data_query_definition_arn,
     ComAmazonawsCloudwatchGraniteserviceversion20100801State as State, alarm_arn, dashboard_arn,
     insight_rule_arn, metric_stream_arn,
 };
@@ -25,11 +26,12 @@ use crate::ops::types::Tag;
 ///
 /// The kinds are the ones this service tags — "Currently, the only CloudWatch resources that can
 /// be tagged are alarms, dashboards, metric streams and Contributor Insights rules."
-/// (`TagResource`) — each under the ARN form that resource is addressed by: an alarm's and a
-/// metric stream's own minted ARN, which carries the Region the resource was written in, and the
-/// derived ARN for the kinds no read of this service reports one for. A dashboard's ARN carries
-/// no Region at all, dashboards being global ("All dashboards in your account are global, not
-/// region-specific.", `PutDashboard`).
+/// (`TagResource`), plus the alarm mute rule (`PutAlarmMuteRuleInput$Tags`) and the metric data
+/// query definition (`PutMetricDataQueryDefinitionInput$Tags`) this model adds — each under the
+/// ARN form that resource is addressed by: an alarm's and a metric stream's own minted ARN, which
+/// carries the Region the resource was written in, and the derived ARN for the kinds no read of
+/// this service reports one for. A dashboard's ARN carries no Region at all, dashboards being
+/// global ("All dashboards in your account are global, not region-specific.", `PutDashboard`).
 ///
 /// A resource holding NO tag is left out rather than reported with an empty list: there is
 /// nothing to project for it, and a reader of tagged resources discards it anyway.
@@ -74,6 +76,18 @@ pub fn tagged_resources(state: &State, region: &str) -> Vec<(String, Vec<Tag>)> 
     }
     for (name, stored) in &state.insight_rules {
         record(insight_rule_arn(region, name), &stored.tags);
+    }
+    // A definition's ARN is the one its own writer and reader report, which carries the Region
+    // the definition is keyed under rather than the one this endpoint serves; a mute rule's ARN
+    // is read the same way.
+    for (key, stored) in &state.metric_data_query_definitions {
+        record(
+            metric_data_query_definition_arn(&key.region, &key.id),
+            &stored.tags,
+        );
+    }
+    for (key, stored) in &state.alarm_mute_rules {
+        record(alarm_mute_rule_arn(&key.region, &key.name), &stored.tags);
     }
     rows
 }

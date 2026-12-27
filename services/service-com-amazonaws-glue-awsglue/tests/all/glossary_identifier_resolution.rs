@@ -30,7 +30,7 @@
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, catalog_refusal_document, emulator, error_code, error_message, ok};
 
 /// The published maximum of `GlossaryId`/`GlossaryTermId`, which two rows below sit outside:
 /// `@length(min: 1, max: 36)` (`smithy_query(query="operation", operation="GetGlossary")`).
@@ -64,16 +64,16 @@ fn identifiers() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The sentence the surface words a miss of a GLOSSARY it holds nothing for with, which is
-/// the whole `Message` of that refusal, with the identifier from the request as its one
-/// variable part.
+/// The `Message` the surface words a miss of a GLOSSARY it holds nothing for with: the
+/// catalog's own refusal body around the sentence, with the identifier from the request as its
+/// one variable part.
 fn glossary_miss(identifier: &str) -> String {
-    format!("Business glossary {identifier} not found.")
+    catalog_refusal_document(&format!("Business glossary {identifier} not found."))
 }
 
 /// The same for a glossary TERM.
 fn term_miss(identifier: &str) -> String {
-    format!("Business glossary term {identifier} not found.")
+    catalog_refusal_document(&format!("Business glossary term {identifier} not found."))
 }
 
 /// Assert that `operation` answered the modelled miss for `identifier`, carrying `expected` as

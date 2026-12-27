@@ -200,6 +200,32 @@ pub(crate) fn edge_listener_address(
     authority
 }
 
+/// The `host:port` of the listener the connection group `id`'s tenants are SERVED on, as the
+/// store the create wrote it to reports it
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::connection_group_listener_authority`]).
+///
+/// It is NOT the group's `RoutingEndpoint`, which is the DNS name a tenant's own domain is
+/// pointed at: where that name is served is this plane's own addressing and no modelled member,
+/// so a suite that DIALS a group reads the address here — the sibling of
+/// [`edge_listener_authority`] for the other resource this service opens a listener for.
+///
+/// `pub(crate)` so every suite that dials a connection group dials the one address the service
+/// opened for it.
+pub(crate) fn connection_group_listener_authority(
+    engine: &engine::InMemoryEngine,
+    case: &str,
+    id: &str,
+) -> String {
+    let state = engine.state::<ComAmazonawsCloudfrontCloudfront20200531State>();
+    let authority = state
+        .lock()
+        .connection_group_listener_authority(id)
+        .map(str::to_string);
+    authority.unwrap_or_else(|| {
+        panic!("case {case}: the connection group {id} was given no listener to dial")
+    })
+}
+
 /// Long enough after a mutation that the clock owes the distribution its deployment.
 ///
 /// `pub(crate)` and defined ONCE here: every suite that waits for a propagation waits for

@@ -261,19 +261,31 @@ pub(crate) fn element_names(block: &str) -> Vec<&str> {
 /// ZONE rather than per container: the statuses a listing reports for a zone are
 /// the children of THAT zone's container, so pairing a zone with its own
 /// statuses means reading them inside the element the zone is projected as.
-/// `<HostedZone>` and the `<HostedZones>` wrapper around it are told apart by
-/// the closing angle bracket.
 ///
 /// `pub(crate)` so a sibling suite reading the zones a listing projects reads
 /// them through the SAME reader rather than growing a second copy.
 pub(crate) fn hosted_zone_blocks(body: &str) -> Vec<&str> {
+    element_blocks(body, "HostedZone")
+}
+
+/// The contents of every `<name>` element in a body, in document order.
+///
+/// The one raw-body reader every suite that pairs a LISTED resource with its own members
+/// goes through: `<HostedZone>` and the `<HostedZones>` wrapper around it — and any other
+/// element and its plural wrapper — are told apart by the closing angle bracket.
+///
+/// `pub(crate)` so a sibling suite reading the resources a listing projects reads them
+/// through the SAME reader rather than growing another copy of this scan.
+pub(crate) fn element_blocks<'a>(body: &'a str, name: &str) -> Vec<&'a str> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
     let mut blocks = Vec::new();
     let mut rest = body;
-    while let Some(at) = rest.find("<HostedZone>") {
-        let inner = &rest[at + "<HostedZone>".len()..];
+    while let Some(at) = rest.find(&open) {
+        let inner = &rest[at + open.len()..];
         let end = inner
-            .find("</HostedZone>")
-            .unwrap_or_else(|| panic!("a HostedZone element must be closed; body {body}"));
+            .find(&close)
+            .unwrap_or_else(|| panic!("a {name} element must be closed; body {body}"));
         blocks.push(&inner[..end]);
         rest = &inner[end..];
     }
@@ -442,14 +454,13 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a projection of this zone must report while nothing
-    /// has configured the feature on it: the OFF status on a PUBLIC zone, which has the
-    /// feature and has not turned it on, and NOTHING on a private zone, which the feature
-    /// cannot be configured on at all.
+    /// has configured the feature on it: NOTHING, on a public zone as on a private one,
+    /// because the member reports a setting the zone holds and such a zone holds none.
     ///
     /// Kept a row accessor, like [`ZoneRow::expected_fallback`] beside it, so a table row
     /// names what the projection of THAT row must carry in one place.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 
     /// The public-DNS fallback status the ACCOUNT-WIDE listing must report for
@@ -788,7 +799,7 @@ fn feature_states() -> [FeatureState; 5] {
             case: "no features configuration at all",
             updates: &[],
             settled: None,
-            expected: Some(ACCELERATED_RECOVERY_DISABLED),
+            expected: None,
         },
         FeatureState {
             case: "an accepted enable, still moving",
@@ -823,7 +834,7 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
     // configuration serialises its `Features` container on every projection, and the
     // accelerated-recovery status inside it is the status the zone IS IN — the moving
     // status while an accepted `UpdateHostedZoneFeatures` is still propagating, the settled
-    // one after that, and the off status for a zone nothing configured. The rows cross
+    // one after that, and no status at all for a zone nothing configured. The rows cross
     // every zone of the table (label count, public/private, commented or not) with every
     // state the configuration can be in: none at all, both settings while they are
     // still moving and both once they have settled. A private zone cannot have
@@ -866,7 +877,7 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
             // A private zone's update was refused, so it is still a zone with no features
             // configuration whatever the row asked for, and the feature is one no projection
             // of a private zone reports at all; a public zone reports the setting the
-            // updates of its row left, and the off status while they left none.
+            // updates of its row left, and no status at all while they left none.
             let expected = if row.private { None } else { state.expected };
             if let (false, Some(want)) = (row.private, state.settled) {
                 let (status, body) = poll_until_status(&router, &zone_id, want).await;
@@ -1220,15 +1231,13 @@ struct SelectedZone {
 impl SelectedZone {
     /// What this zone's own `Features` container must report wherever the
     /// listing projects it: the public-DNS fallback posture of a zone whose kind
-    /// has that feature — the PRIVATE ones — and the
-    /// accelerated-recovery status of a zone the feature applies to — the off
-    /// status, nothing having configured that feature on it, and no status at all
-    /// for a private zone.
+    /// has that feature — the PRIVATE ones — and NO accelerated-recovery status
+    /// at all, nothing having configured that feature on any of these zones.
     fn held(&self) -> Held {
         Held {
             name: canonical_name(self.name),
             fallback: self.private.then_some(PUBLIC_DNS_FALLBACK_DISABLED),
-            accelerated: (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
         }
     }
 }
@@ -1486,18 +1495,11 @@ impl PostureRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE read of this zone must report: the
-    /// settled ON status for a zone an accepted update configured, the OFF status for a
-    /// public zone nothing configured, and NOTHING for a private one, which the feature
-    /// cannot be configured on.
+    /// settled ON status for a zone an accepted update configured, and NOTHING for a zone
+    /// holding no setting of the feature — a public zone nothing configured and a private
+    /// one, which the feature cannot be configured on, alike.
     fn read_accelerated(&self) -> Option<&'static str> {
-        if self.private {
-            return None;
-        }
-        Some(if self.configure {
-            ACCELERATED_RECOVERY_ENABLED
-        } else {
-            ACCELERATED_RECOVERY_DISABLED
-        })
+        (!self.private && self.configure).then_some(ACCELERATED_RECOVERY_ENABLED)
     }
 }
 
@@ -1797,9 +1799,9 @@ async fn the_listing_pairs_every_drawn_zone_with_its_own_fallback_posture() {
                 } else {
                     PUBLIC_DNS_FALLBACK_DISABLED
                 }),
-                // Nothing configures accelerated recovery on a drawn zone, so each public
-                // one reports the off status for the feature and no private one reports it.
-                accelerated: (!private).then_some(ACCELERATED_RECOVERY_DISABLED),
+                // Nothing configures accelerated recovery on a drawn zone, so no zone of a
+                // drawn account holds a setting of the feature or reports a status for it.
+                accelerated: None,
             });
         }
 
@@ -1848,9 +1850,14 @@ async fn the_listing_pairs_every_drawn_zone_with_its_own_fallback_posture() {
 /// rather than by looking at the body's text.
 #[derive(Debug, Default)]
 struct ReadFeatures {
-    /// The `(member, value)` of every element the container opens, in document
-    /// order — the structure's members as the reader met them.
+    /// The `(member, value)` of every element the container opens that carries a VALUE of
+    /// its own, in document order — the flat members as the reader met them.
     members: Vec<(String, String)>,
+    /// How many elements the container opens directly, whatever shape they are: a member
+    /// carrying a value and a member that is itself a structure (the Change History feature,
+    /// the guardrail set) both count, so a container is told from the EMPTY element by what
+    /// the reader opened inside it rather than by which members carry text.
+    children: usize,
     /// The text the container carries OUTSIDE those elements, whitespace
     /// trimmed: empty for a structure, and the whole value for a container
     /// serialised as a text node.
@@ -1901,6 +1908,10 @@ fn read_listed_zones(case: &str, body: &str) -> Vec<(String, Option<ReadFeatures
                     if let Some((_, features)) = zone.as_mut() {
                         *features = Some(ReadFeatures::default());
                     }
+                } else if path.last().is_some_and(|open| open == "Features") {
+                    if let Some((_, Some(features))) = zone.as_mut() {
+                        features.children += 1;
+                    }
                 }
                 path.push(name);
                 continue;
@@ -1915,6 +1926,7 @@ fn read_listed_zones(case: &str, body: &str) -> Vec<(String, Option<ReadFeatures
                     }
                 } else if path.last().is_some_and(|open| open == "Features") {
                     if let Some((_, Some(features))) = zone.as_mut() {
+                        features.children += 1;
                         features.members.push((name, String::new()));
                     }
                 }
@@ -2006,7 +2018,7 @@ fn assert_read_structure(
         read.own_text
     );
     assert!(
-        !read.members.is_empty(),
+        read.children > 0,
         "case {case:?}: zone {name:?}: the container must carry the zone's statuses as child \
          elements, got the empty container"
     );

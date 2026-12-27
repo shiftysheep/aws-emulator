@@ -36,7 +36,7 @@ use service_com_amazonaws_eventbridge_awsevents::state::SERVICE_PRINCIPAL;
 
 use crate::ecs_target_launched_interface_addressing::given_routed_network;
 use crate::target_dispatch::{
-    described, ec2, emulator, events, fargate_parameters, given_cluster, given_revision, given_role,
+    described, ec2, ecs_task_target, emulator, events, given_cluster, given_revision, given_role,
     given_rule, invocations, publish, tasks_started_by, xml_text, Emulator, POLL_INTERVAL,
 };
 
@@ -53,10 +53,9 @@ const ROLE_NAME: &str = "events-ecs-publicip-in-force";
 const RULE: &str = "ecs-publicip-in-force";
 const TARGET_ID: &str = "task";
 
-/// The `EcsParameters` member the phases rewrite, and the two values it takes
+/// The two values the `EcsParameters` member the phases rewrite takes
 /// (`smithy_query(query="shape",shape="AwsVpcConfiguration")`: `assignPublicIp` is an
 /// `AssignPublicIp` enum of `ENABLED` and `DISABLED`).
-const ASSIGN_PUBLIC_IP: &str = "AssignPublicIp";
 const ENABLED: &str = "ENABLED";
 const DISABLED: &str = "DISABLED";
 
@@ -153,24 +152,7 @@ struct Launched {
 /// The one target, stating the `EcsParameters` the phases rewrite: `assign` is the value the
 /// `awsvpcConfiguration` states, or `None` for the member left out altogether.
 fn target(cluster: &str, revision: &str, role: &str, subnet: &str, assign: Option<&str>) -> Value {
-    let mut parameters = fargate_parameters(revision, subnet);
-    let configuration = parameters["NetworkConfiguration"]["awsvpcConfiguration"]
-        .as_object_mut()
-        .unwrap_or_else(|| panic!("the Fargate parameters carry an awsvpcConfiguration object"));
-    match assign {
-        Some(value) => {
-            configuration.insert(ASSIGN_PUBLIC_IP.to_string(), json!(value));
-        }
-        None => {
-            configuration.remove(ASSIGN_PUBLIC_IP);
-        }
-    }
-    json!({
-        "Id": TARGET_ID,
-        "Arn": cluster,
-        "RoleArn": role,
-        "EcsParameters": parameters,
-    })
+    ecs_task_target(TARGET_ID, cluster, revision, role, subnet, assign)
 }
 
 /// Rewrite the one stored target, naming the same `Id` so the call replaces it in place.

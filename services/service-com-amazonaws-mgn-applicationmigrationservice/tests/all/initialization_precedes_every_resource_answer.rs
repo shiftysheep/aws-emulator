@@ -13,9 +13,9 @@
 //! resource. Once the account is initialized, each of those requests is answered by the
 //! operation's own contract instead.
 //!
-//! An account this service holds no onboarding of refuses every gated request, and a store a
-//! client has made no `InitializeService` call to holds none — which is the precondition the
-//! rows below state by calling nothing on the emulator first.
+//! An account this service holds no onboarding of refuses every gated request — which is the
+//! precondition the rows below state by taking the served account's own initialization record
+//! back out (`Mgn::withdraw_initialization`).
 //!
 //! The rows differ along what the rule generalises over: WHICH answer the request would get on
 //! an initialized account (a created resource, a resource-not-found, a listing, a modelled
@@ -113,9 +113,10 @@ fn rows() -> Vec<Row> {
 #[tokio::test]
 async fn every_gated_request_is_the_gate_until_the_account_is_initialized() {
     for row in rows() {
-        // One emulator per row, with nothing called on it: the rule is about the answer a store
-        // that is initialized in no account gives.
+        // One emulator per row, with the account's initialization record taken out: the rule is
+        // about the answer a store that is initialized in no account gives.
         let mgn = Mgn::new();
+        mgn.withdraw_initialization();
         let (status, answer) = mgn.call(row.operation, &row.body).await;
         assert_eq!(
             (status, error_code(&answer)),
@@ -164,7 +165,8 @@ async fn every_gated_request_is_the_gate_until_the_account_is_initialized() {
 async fn a_malformed_member_is_refused_ahead_of_the_gate() {
     let mgn = Mgn::new();
     // The gate's refusal is reachable for an account nothing has initialized, which is the
-    // position a store nothing has called is in.
+    // position the served account is in once its record is taken back out.
+    mgn.withdraw_initialization();
     let malformed = json!({"name": "migration-connector", "ssmInstanceID": MALFORMED_INSTANCE});
     let (status, answer) = mgn.call("CreateConnector", &malformed).await;
     assert_eq!(

@@ -628,7 +628,7 @@ impl Broker {
         }
         self.state
             .lock()
-            .cluster_in(&self.region, &self.cluster_arn)
+            .cluster_in(&self.region, &self.cluster_arn, SystemTime::now())
             .is_some_and(|cluster| cluster.unauthenticated_access_enabled())
     }
 
@@ -1150,7 +1150,7 @@ impl Broker {
         let enabled = self
             .state
             .lock()
-            .cluster_in(&self.region, &self.cluster_arn)
+            .cluster_in(&self.region, &self.cluster_arn, SystemTime::now())
             .map(sasl::advertised)
             .unwrap_or_default();
         self.path
@@ -1257,7 +1257,7 @@ impl Broker {
     fn scram_secret_arns(&self) -> Vec<String> {
         self.state
             .lock()
-            .cluster_in(&self.region, &self.cluster_arn)
+            .cluster_in(&self.region, &self.cluster_arn, SystemTime::now())
             .map(|cluster| cluster.scram_secret_arns.iter().cloned().collect())
             .unwrap_or_default()
     }

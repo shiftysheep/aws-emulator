@@ -240,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Decided in the order the request named them, so the first name this registry
             // does not hold is the one reported.
             for name in names {
-                if !serves_requested_registry || !store.repositories.contains_key(name) {
+                if !serves_requested_registry || !store.holds_repository_name(name) {
                     return Err(
                         DescribeRepositoriesErrorModeled::RepositoryNotFoundException(
                             RepositoryNotFoundException {
@@ -270,7 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .enumerate()
                 .filter_map(|(position, name)| {
-                    let repository = store.repositories.get(name)?;
+                    let repository = store.repository_by_name(name)?;
                     Some((
                         // Keyed by the element's POSITION in the request: the key orders the
                         // projection and has to be unique, which a repeated name's own key

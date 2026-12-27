@@ -97,15 +97,24 @@ pub struct UnmountableFilesystem {
     pub message: String,
 }
 
-/// How this plane words a configuration naming an access point the service that owns access
-/// points holds none of: the access point the request named, and that it does not exist.
+/// How this plane words a configuration whose filesystem cannot be mounted because the
+/// resources it names are not there.
 ///
-/// Fixed text around the one variable part, which is the `accessPointArn` the REQUEST
-/// carried.
+/// RECORDED, and the whole sentence is FIXED text, quotation marks included: the refusal names
+/// NEITHER the file system NOR the access point — it states the class of failure (a mount that
+/// did not happen), what the caller is to verify (that both resources exist) and where the
+/// troubleshooting guidance for this runtime is. Nothing of the request is interpolated, so a
+/// caller keyed on the sentence reads the same one whichever resource of the pair is missing.
 #[must_use]
-pub fn access_point_not_found_message(access_point_arn: &str) -> String {
-    format!("Access point {access_point_arn} does not exist")
+pub fn mount_resource_not_found_message() -> String {
+    MOUNT_RESOURCE_NOT_FOUND_MESSAGE.to_string()
 }
+
+/// See [`mount_resource_not_found_message`]: the sentence itself, as AWS serializes it — the
+/// enclosing quotation marks are part of the message.
+pub const MOUNT_RESOURCE_NOT_FOUND_MESSAGE: &str = "\"EFS mount failed: resource not found. \
+     Verify the file system and access point exist. For troubleshooting, see \
+     https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-troubleshooting.html\"";
 
 /// The sentence a start is refused with when the component that owns access points could not
 /// be reached, which is this emulator's fault and not the request's.
@@ -170,7 +179,7 @@ pub fn filesystem_mounts_resolved<Eng: Send + Sync + 'static>(
             MountAvailability::Unknown => {
                 return Err(UnmountableFilesystem {
                     member: FILESYSTEM_CONFIGURATIONS_MEMBER.to_string(),
-                    message: access_point_not_found_message(&mount.access_point_arn),
+                    message: mount_resource_not_found_message(),
                 })
             }
             MountAvailability::StoreUnavailable => {
@@ -234,19 +243,39 @@ mod tests {
         );
     }
 
-    /// RULE: the refusal names the access point the request asked to mount, and nothing else
-    /// of the request.
+    /// RULE: the refusal of a mount whose resources are not there is one fixed sentence that
+    /// names neither of them, so nothing of the request reaches it.
     #[test]
-    fn the_refusal_names_the_access_point_the_request_asked_for() {
-        for arn in [
+    fn the_refusal_names_neither_resource_of_the_mount() {
+        let stated = mount_resource_not_found_message();
+        // (case, the text the sentence must carry)
+        let rows: [(&str, &str); 4] = [
+            ("the failure class", "EFS mount failed: resource not found."),
+            (
+                "what the caller is to verify",
+                "Verify the file system and access point exist.",
+            ),
+            (
+                "where the guidance is",
+                "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-troubleshooting.html",
+            ),
+            ("the quotation marks AWS serializes it with", "\"EFS"),
+        ];
+        for (case, carried) in rows {
+            assert!(
+                stated.contains(carried),
+                "case {case:?}: expected the sentence to carry {carried:?}, got {stated:?}"
+            );
+        }
+        for named in [
             "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-0123456789abcdef0",
-            "arn:aws:elasticfilesystem:eu-west-1:123456789012:access-point/fsap-f",
+            "fsap-0123456789abcdef0",
+            "fs-0123456789abcdef0",
         ] {
-            let stated = access_point_not_found_message(arn);
-            assert_eq!(
-                stated,
-                format!("Access point {arn} does not exist"),
-                "case {arn:?}: got {stated:?}"
+            assert!(
+                !stated.contains(named),
+                "case {named:?}: expected the sentence to name no resource of the request, got \
+                 {stated:?}"
             );
         }
     }

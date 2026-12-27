@@ -303,12 +303,27 @@ async fn receive_dead_letter(
     queue_arn: &str,
     wait: i64,
 ) -> Vec<Value> {
+    receive_dead_letter_in_flight_for(emulator, case, queue_arn, None, wait).await
+}
+
+/// One `ReceiveDeadLetterQueueRecords` call, naming the timeout the dead-letter records it serves
+/// are then in flight for where the case decides it: "The duration, in seconds, that the records
+/// returned by this request are in flight and not visible to any consumer instance"
+/// (`ReceiveDeadLetterQueueRecordsInput$VisibilityTimeoutSeconds`), and leaving the member off —
+/// where the queue's own timeout is used — when it does not.
+async fn receive_dead_letter_in_flight_for(
+    emulator: &Emulator,
+    case: &str,
+    queue_arn: &str,
+    visibility_timeout: Option<i64>,
+    wait: i64,
+) -> Vec<Value> {
+    let mut request = json!({ "QueueARN": queue_arn, "WaitTimeSeconds": wait });
+    if let Some(visibility_timeout) = visibility_timeout {
+        request["VisibilityTimeoutSeconds"] = json!(visibility_timeout);
+    }
     let received = emulator
-        .ok(
-            case,
-            "ReceiveDeadLetterQueueRecords",
-            &json!({ "QueueARN": queue_arn, "WaitTimeSeconds": wait }),
-        )
+        .ok(case, "ReceiveDeadLetterQueueRecords", &request)
         .await;
     records_of(case, &received)
 }
@@ -1764,6 +1779,13 @@ const UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE: &str = "The input receipt handle is 
 /// receive hands a handle out as, since it carries a character that encoding never does.
 const UNISSUED_HANDLE: &str = "unissued-receipt-handle";
 
+/// A timeout inside the range the member publishes and far enough inside the budget the limit
+/// bounds a record's whole time in flight by that an entry carrying it is served whatever the
+/// record's flight has already spent — so a case about the handle, or about a sibling entry,
+/// turns on nothing else. The limit itself is pinned, at each side, where that budget is the
+/// subject ([`a_visibility_update_past_the_records_total_time_in_flight_fails_that_entry`]).
+const INSIDE_THE_RECORDS_BUDGET: i64 = 3_600;
+
 /// How a batch entry states that the timeout it carried is outside the range its member admits:
 /// the parameter-value sentence AWS words this class in, carrying the value the entry asked for,
 /// the member as the API spells it, and the bounds the member publishes.
@@ -1817,8 +1839,8 @@ fn failed_entries(case: &str, response: &Value) -> Vec<FailedEntry> {
 ///
 /// The rows differ along what the rule generalises over: which record path the operation
 /// addresses, whether the entry's handle names a record the queue can act on, where the timeout
-/// it asked for sits relative to the published range (at each bound, one step past each bound,
-/// and well inside it), and how many entries the batch carries.
+/// it asked for sits relative to the published range (at its bottom bound, one step past each
+/// bound, and well inside it), and how many entries the batch carries.
 #[tokio::test]
 async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
     let emulator = Emulator::new();
@@ -1933,8 +1955,11 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
                 Vec::new(),
             ),
             (
-                format!("an issued handle at the top of the range on {path}"),
-                json!([{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": maximum }]),
+                format!("an issued handle well inside the range on {path}"),
+                json!([{
+                    "ReceiptHandle": handle,
+                    "VisibilityTimeoutSeconds": INSIDE_THE_RECORDS_BUDGET,
+                }]),
                 vec![handle.to_string()],
                 Vec::new(),
             ),
@@ -1983,7 +2008,10 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
             (
                 format!("a well-formed entry beside one past the range on {path}"),
                 json!([
-                    { "ReceiptHandle": handle, "VisibilityTimeoutSeconds": maximum },
+                    {
+                        "ReceiptHandle": handle,
+                        "VisibilityTimeoutSeconds": INSIDE_THE_RECORDS_BUDGET,
+                    },
                     { "ReceiptHandle": UNISSUED_HANDLE, "VisibilityTimeoutSeconds": maximum + 1 },
                 ]),
                 vec![handle.to_string()],
@@ -2050,7 +2078,10 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
             "UpdateQueueRecordsVisibility",
             &json!({
                 "QueueARN": &live_queue,
-                "Entries": [{ "ReceiptHandle": &live_handle, "VisibilityTimeoutSeconds": maximum }],
+                "Entries": [{
+                    "ReceiptHandle": &live_handle,
+                    "VisibilityTimeoutSeconds": INSIDE_THE_RECORDS_BUDGET,
+                }],
             }),
         )
         .await;
@@ -2290,85 +2321,209 @@ fn entries_handle(entries: &Value) -> String {
         .to_string()
 }
 
-/// RULE: a visibility update entry whose timeout is inside the range its member admits but would
-/// take the record's TOTAL time in flight past the same limit, counted from the delivery the
-/// record is in flight for, is reported in `Failed` under the invalid-argument code with the
-/// parameter-value sentence naming that limit — inside a 200, like every other entry fault, so a
-/// well-formed sibling entry of the same batch is still served.
+/// How a batch entry states that the timeout it carried, while inside the range its member
+/// admits, would take the record's whole time in flight past the limit that range publishes: the
+/// parameter-value sentence carrying the value the entry asked for and that limit, and nothing
+/// else of the request.
+fn total_beyond_the_limit_message(seconds: i64) -> String {
+    format!(
+        "Value {seconds} for parameter VisibilityTimeoutSeconds is invalid. Reason: \
+         Total VisibilityTimeoutSeconds for the record is beyond the limit [{} seconds].",
+        VISIBILITY_TIMEOUT_BOUNDS.1
+    )
+}
+
+/// RULE: the limit a batch entry's `VisibilityTimeoutSeconds` publishes bounds the WHOLE
+/// invisibility one flight of a record may be granted, not one request's extension — so a timeout
+/// inside the member's range still fails its entry once what the record's current flight has
+/// already been hidden for, added to it, is past that limit. The entry comes back in `Failed`
+/// under the invalid-argument code with the parameter-value sentence naming the limit, inside a
+/// 200 like every other entry fault, the record is left exactly as it was, and a sibling entry
+/// the budget admits is still served in the same batch.
+///
+/// The rows differ along what the rule generalises over: which record path the operation
+/// addresses and the span the receive that issued the handle granted, with the timeout asked for
+/// at the most that span leaves of the budget, one second past it, and the whole limit.
 #[tokio::test]
 async fn a_visibility_update_past_the_records_total_time_in_flight_fails_that_entry() {
     let emulator = Emulator::new();
-    let case = "the record's total time in flight";
     let stream_arn = stream(&emulator, "setup", "queue-in-flight-total", ON_DEMAND).await;
-    let queue_arn = queue(&emulator, case, "in-flight-total", &stream_arn, None, None).await;
-    put(&emulator, "setup", &stream_arn, "total", b"total").await;
-    let served = receive(&emulator, case, &queue_arn, None, WAIT_FOR_RECORDS).await;
-    assert_eq!(
-        served.len(),
-        1,
-        "case {case:?}: expected the record in flight, got {served:?}"
-    );
-    let handle = handle_of(case, &served[0]);
-    let (_, maximum) = VISIBILITY_TIMEOUT_BOUNDS;
+    let (minimum, limit) = VISIBILITY_TIMEOUT_BOUNDS;
+    // (case, the queue's name, the operation that addresses the path, whether that path is the
+    // dead-letter one, the span the receive that issues the handle grants)
+    let rows: [(&str, &str, &str, bool, i64); 2] = [
+        (
+            "a live record taken for half an hour",
+            "in-flight-total-live",
+            "UpdateQueueRecordsVisibility",
+            false,
+            1_800,
+        ),
+        (
+            "a dead-letter record taken for a quarter of an hour",
+            "in-flight-total-dead-letter",
+            "UpdateDeadLetterQueueRecordsVisibility",
+            true,
+            900,
+        ),
+    ];
 
-    // The record has been in flight since its delivery, so the whole limit is no longer
-    // available to it: look again until the entry asking for the whole of it is reported, which
-    // is a condition the clock owes rather than a duration this case measures.
-    let reported: std::sync::Mutex<Vec<FailedEntry>> = std::sync::Mutex::new(Vec::new());
-    poll_until(case, "the total-in-flight entry reported", || async {
+    for (case, name, operation, dead_letter, granted) in rows {
+        let attributes = dead_letter.then(|| {
+            json!({
+                "DeadLetterConfiguration": { "TargetType": BUILT_IN, "MaxReceiveCount": 1 },
+            })
+        });
+        let queue_arn = queue(&emulator, case, name, &stream_arn, attributes, None).await;
+        put(&emulator, case, &stream_arn, name, name.as_bytes()).await;
+
+        // The handle under test is the one the receive of the addressed path issued, for the span
+        // that row grants.
+        let served = if dead_letter {
+            // One delivery takes the record past the ceiling of 1, and its delivery is ended at
+            // once rather than waited out, so the dead-letter path serves it next.
+            let delivered = receive(&emulator, case, &queue_arn, None, WAIT_FOR_RECORDS).await;
+            assert_eq!(
+                delivered.len(),
+                1,
+                "case {case:?}: expected the one delivery before the ceiling, got {delivered:?}"
+            );
+            make_visible(
+                &emulator,
+                case,
+                &queue_arn,
+                &handle_of(case, &delivered[0]),
+            )
+            .await;
+            receive_dead_letter_in_flight_for(
+                &emulator,
+                case,
+                &queue_arn,
+                Some(granted),
+                WAIT_FOR_RECORDS,
+            )
+            .await
+        } else {
+            receive_in_flight_for(&emulator, case, &queue_arn, granted, WAIT_FOR_RECORDS).await
+        };
+        assert_eq!(
+            served.len(),
+            1,
+            "case {case:?}: expected the record in flight, got {served:?}"
+        );
+        let handle = handle_of(case, &served[0]);
+        let record_id = served[0]["RecordId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a served record carries its RecordId"))
+            .to_string();
+
+        // The whole limit, and one second past what the granted span leaves of the budget, each
+        // fail the entry; the most that span leaves is served. The rows are read in order: the
+        // accepted one is the LAST, because an accepted change is what moves the span the record's
+        // flight has spent.
+        let left = limit - granted;
+        // (the case, the timeout the entry asks for, the entries it must be reported in)
+        let entries: [(&str, i64, bool); 3] = [
+            ("the whole limit", limit, false),
+            ("one second past what is left of the budget", left + 1, false),
+            ("the most the budget leaves", left, true),
+        ];
+        for (asked_for, asked, served_entry) in entries {
+            let answered = emulator
+                .ok(
+                    case,
+                    operation,
+                    &json!({
+                        "QueueARN": &queue_arn,
+                        "Entries": [{
+                            "ReceiptHandle": &handle,
+                            "VisibilityTimeoutSeconds": asked,
+                        }],
+                    }),
+                )
+                .await;
+            let (expected_successful, expected_failed) = if served_entry {
+                (vec![handle.clone()], Vec::new())
+            } else {
+                (
+                    Vec::new(),
+                    vec![(
+                        handle.clone(),
+                        ENTRY_INVALID_ARGUMENT.to_string(),
+                        total_beyond_the_limit_message(asked),
+                    )],
+                )
+            };
+            assert_eq!(
+                successful_handles(case, &answered),
+                expected_successful,
+                "case {case:?}, asking for {asked_for:?} ({asked}s): expected Successful \
+                 {expected_successful:?}, got {answered}"
+            );
+            assert_eq!(
+                failed_entries(case, &answered),
+                expected_failed,
+                "case {case:?}, asking for {asked_for:?} ({asked}s): expected Failed \
+                 {expected_failed:?}, got {answered}"
+            );
+        }
+
+        // A sibling entry the budget admits is served beside the refused one, in the one batch.
         let answered = emulator
             .ok(
                 case,
-                "UpdateQueueRecordsVisibility",
+                operation,
                 &json!({
                     "QueueARN": &queue_arn,
-                    "Entries": [{ "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": maximum }],
+                    "Entries": [
+                        { "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": limit },
+                        { "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": minimum },
+                    ],
                 }),
             )
             .await;
-        let failed = failed_entries(case, &answered);
-        if failed.is_empty() {
-            return false;
-        }
-        reported.lock().expect("the reported entry").extend(failed);
-        true
-    })
-    .await;
-    let reported = reported.into_inner().expect("the reported entry");
-    assert_eq!(
-        reported,
-        vec![(
-            handle.clone(),
-            ENTRY_INVALID_ARGUMENT.to_string(),
-            format!(
-                "Value {maximum} for parameter VisibilityTimeoutSeconds is invalid. Reason: \
-                 Total VisibilityTimeoutSeconds for the record is beyond the limit \
-                 [{maximum} seconds]."
-            ),
-        )],
-        "case {case:?}: expected the total-in-flight sentence for the entry"
-    );
+        assert_eq!(
+            successful_handles(case, &answered),
+            vec![handle.clone()],
+            "case {case:?}: expected the entry inside the budget served beside the refused one, \
+             got {answered}"
+        );
+        assert_eq!(
+            failed_entries(case, &answered),
+            vec![(
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                total_beyond_the_limit_message(limit),
+            )],
+            "case {case:?}: expected the refused entry reported beside the served one, got \
+             {answered}"
+        );
 
-    // A sibling entry inside the limit is still served in the same batch.
-    let answered = emulator
-        .ok(
-            case,
-            "UpdateQueueRecordsVisibility",
-            &json!({
-                "QueueARN": &queue_arn,
-                "Entries": [
-                    { "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": maximum },
-                    { "ReceiptHandle": &handle, "VisibilityTimeoutSeconds": 0 },
-                ],
-            }),
-        )
-        .await;
-    assert_eq!(
-        successful_handles(case, &answered),
-        vec![handle.clone()],
-        "case {case:?}: expected the entry inside the limit served beside the refused one, got \
-         {answered}"
-    );
+        // That accepted entry asked for nothing, so the record is deliverable again at once — the
+        // same record, under a handle of its own, as every delivery issues.
+        let again = if dead_letter {
+            receive_dead_letter(&emulator, case, &queue_arn, WAIT_FOR_RECORDS).await
+        } else {
+            receive(&emulator, case, &queue_arn, None, WAIT_FOR_RECORDS).await
+        };
+        assert_eq!(
+            again.len(),
+            1,
+            "case {case:?}: expected the record deliverable again, got {again:?}"
+        );
+        assert_eq!(
+            again[0]["RecordId"].as_str(),
+            Some(record_id.as_str()),
+            "case {case:?}: expected the same RecordId, got {:?}",
+            again[0]
+        );
+        assert_ne!(
+            handle_of(case, &again[0]),
+            handle,
+            "case {case:?}: expected a new receipt handle for the new delivery, got {:?}",
+            again[0]
+        );
+    }
 }
 
 /// RULE: `CreateQueue` and `UpdateQueue` refuse built-in dead-letter handling that names no

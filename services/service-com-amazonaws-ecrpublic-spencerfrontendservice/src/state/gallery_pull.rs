@@ -206,7 +206,7 @@ pub fn serve_pull_in(
             message: store.repository_not_found_message(&foreign_repository_path(reference)),
         });
     }
-    let Some(repository) = store.repositories.get(&reference.repository_name) else {
+    let Some(repository) = store.repository_by_name(&reference.repository_name) else {
         return Err(GalleryPullRefusal::NotFound {
             message: store.repository_not_found_message(&reference.repository_name),
         });

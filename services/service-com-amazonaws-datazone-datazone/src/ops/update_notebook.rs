@@ -189,6 +189,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{caller_user_id, now_ms, stored_notebook_map, NotebookPatch, ResourceKind};
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the update is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateNotebookErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `status` and `type` target enum SHAPES, whose member sets the request walk does
         // not check, so the members the model declares are checked here rather than taken:
         // a status or type no notebook can be in is bad input, and this operation models
@@ -221,27 +244,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             parameters: stored_notebook_map(input.parameters),
             environment_configuration: input.environment_configuration,
         };
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            UpdateNotebookErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // update is denied before any resource lookup rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(UpdateNotebookErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
 
         // The prerequisites, read under one lock before anything is written: a domain
         // already on its way out holds no notebook to update, and a notebook this domain

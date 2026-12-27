@@ -99,8 +99,8 @@ const ROWS: &[Row] = &[
         exit_code: None,
     },
     Row {
-        case: "a compound command carrying a redirection, a form this container does not perform",
-        command: &["sh", "-c", "{ echo hello; } > /collected"],
+        case: "an arithmetic command, a form this container does not perform",
+        command: &["sh", "-c", "(( 1 + 1 ))"],
         exit_code: None,
     },
     Row {
@@ -393,8 +393,8 @@ const DETAIL_ROWS: &[DetailRow] = &[
         exit_code: None,
     },
     DetailRow {
-        case: "a compound command carrying a redirection, a form this container does not perform",
-        command: Some(&["sh", "-c", "{ echo hello; } > /collected"]),
+        case: "an arithmetic command, a form this container does not perform",
+        command: Some(&["sh", "-c", "(( 1 + 1 ))"]),
         names: None,
         exit_code: None,
     },

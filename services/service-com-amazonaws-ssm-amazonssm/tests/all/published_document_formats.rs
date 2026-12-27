@@ -208,14 +208,28 @@ async fn an_authored_format_is_the_same_in_every_region_and_in_a_second_emulator
 /// The format the recorded catalogue of a real account reports each of these published
 /// documents as being authored in.
 ///
-/// Source: the `ssm` catalogue of the wire corpus `simparity-wire-aws-v1`
-/// (`ListDocumentVersions` over the Amazon-owned documents). The format is a property of
-/// the document AWS published, so it is the same in every account and Region; the rows
-/// below are the ones that corpus pins, and the suites above hold the rule for every other
-/// entry of the catalogue.
+/// Source: the `ssm` catalogue of the wire corpus `simparity-wire-aws-v1` (the unfiltered
+/// `ListDocuments` of the Amazon-owned documents, and `ListDocumentVersions` over them). The
+/// format is a property of the document AWS published, so it is the same in every account and
+/// Region; the rows below are the ones that corpus pins, and the suites above hold the rule
+/// for every other entry of the catalogue.
+///
+/// Two entries of ONE family appear with different formats on purpose — the hybrid runbooks
+/// that install the agent on a Microsoft Azure node and on a Google Cloud node — because the
+/// format belongs to the document rather than to its family.
 const RECORDED_AUTHORED_FORMATS: &[(&str, &str)] = &[
+    ("AWS-AddOpsItemDedupStringToEventBridgeRule", "YAML"),
     ("AWS-ApplyAnsiblePlaybooks", "JSON"),
+    ("AWS-ArchiveEBSVolumeSnapshots", "YAML"),
     ("AWS-CreateImage", "JSON"),
+    ("AWS-InstallDistributorPackageOnAzure", "JSON"),
+    ("AWS-InstallDistributorPackageOnGcp", "YAML"),
+    ("AWS-InstallDistributorPackageOnGcp-VerifyInstallation", "YAML"),
+    ("AWS-InstallSSMAgentOnAzure", "JSON"),
+    ("AWS-InstallSSMAgentOnGCP", "YAML"),
+    ("AWS-InstallSSMAgentOnGCP-ApplyOSPolicy", "YAML"),
+    ("AWS-InstallSSMAgentOnGCP-SetupAndActivation", "YAML"),
+    ("AWS-InstallSSMAgentOnGCP-VerifyVMStatus", "YAML"),
     ("AWS-InstallWindowsUpdates", "YAML"),
     ("AWS-RestartEC2Instance", "JSON"),
     ("AWS-RunRemoteScript", "JSON"),
@@ -224,6 +238,9 @@ const RECORDED_AUTHORED_FORMATS: &[(&str, &str)] = &[
     ("AWS-StartSSHSession", "JSON"),
     ("AWS-StopEC2Instance", "JSON"),
     ("AWS-UpdateLinuxAmi", "JSON"),
+    ("AWSQuickStarts-AWS-VPC", "YAML"),
+    ("AWSQuickStarts-AmazonEKS", "YAML"),
+    ("AWSRefactorSpaces-CreateResources", "YAML"),
 ];
 
 /// Each document whose authored format is known is served in THAT format — by the version

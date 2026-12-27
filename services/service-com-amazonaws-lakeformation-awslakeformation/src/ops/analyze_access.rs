@@ -28,8 +28,10 @@
 //!
 //! A `Principal`, and each `Groups` entry, is read exactly as a write path reads a grantee
 //! ([`crate::state::malformed_principal`]); a resource is read exactly as a grant's is
-//! ([`crate::state::validate_resource`]), and one the Data Catalog does not hold answers the
-//! modelled `EntityNotFoundException`.
+//! ([`crate::state::validate_resource`]), and one the Data Catalog does not hold is refused
+//! with the modelled `InvalidInputException` naming the kind of entity that could not be
+//! resolved — the shape and the sentence a grant on the same resource is refused with
+//! ([`crate::state::missing_grant_entity`]).
 //!
 //! ## Shape of an operation
 //!
@@ -232,20 +234,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = crate::state::normalize_resource(&input.resource, &catalog_id);
 
         // Lake Formation holds permissions ON Data Catalog resources, so a resource the
-        // catalog does not hold is an entity that does not exist rather than a principal
-        // holding nothing on it. Read BEFORE this service's store is locked: the resolution
-        // takes Glue's lock, and holding both at once is what would deadlock against a
-        // handler that takes them in the other order.
+        // catalog does not hold names nothing to analyse access on — the same reading of the
+        // same `Resource` member the WRITE paths make, refused with the same modelled shape
+        // and the same sentence they refuse it with ([`crate::state::missing_grant_entity`]'s
+        // callers in `grant_permissions` and `revoke_permissions`). Read BEFORE this
+        // service's store is locked: the resolution takes Glue's lock, and holding both at
+        // once is what would deadlock against a handler that takes them in the other order.
         let region = crate::state::request_region(ctx.parts());
         if let Some(missing) =
             crate::state::missing_grant_entity(&*self.engine, &region, &resource, &catalog_id)
         {
-            return Err(
-                AnalyzeAccessErrorModeled::EntityNotFoundException(EntityNotFoundException {
-                    message: Some(missing),
-                })
-                .into(),
-            );
+            return Err(invalid(missing));
         }
 
         // What the addressed catalog's own settings say, read out of this store and the

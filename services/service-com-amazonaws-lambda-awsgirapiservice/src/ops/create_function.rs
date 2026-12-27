@@ -562,6 +562,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // "To create a function, you need a deployment package and an execution role."
+        // The published bound on that member is narrower than the one this model's snapshot
+        // carries, so a value past it is refused here, on the REQUEST and before the role is
+        // resolved at all (`crate::state::role_arn_length_refusal`).
+        if let Some(message) = crate::state::role_arn_length_refusal(&input.role) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
@@ -597,7 +605,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this process's IAM state is looked up, and the region only says which emulated
         // region is addressed. An emulator with no IAM mounted refuses nothing, so a
         // missing answer never becomes a refusal. It is awaited with no store guard held.
-        if crate::state::execution_role_is_unassumable(ctx, &region, &input.role).await {
+        // A value whose name or path is past IAM's own published bounds names a role NO
+        // account can hold, out of band or otherwise, so there is nothing to assume and the
+        // function cannot be created: that is the same refusal a role IAM holds and withholds
+        // this principal from gets ([`crate::state::names_no_holdable_role`]). It is settled
+        // from the value alone, so it is answered before IAM is asked at all.
+        if crate::state::names_no_holdable_role(&input.role)
+            || crate::state::execution_role_is_unassumable(ctx, &region, &input.role).await
+        {
             return Err(invalid_parameter(
                 crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
             ));
@@ -1190,6 +1205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             request_chains: ::std::collections::VecDeque::new(),
             // ... and no durable execution until an invocation starts one.
             durable_executions: ::std::collections::BTreeMap::new(),
+            // ... and no chained invocation of another execution waiting to start one of
+            // this function either.
+            chained_invoke_origins: ::std::collections::BTreeMap::new(),
             // ... and no durable execution job until `StopDurableExecutionsByFunction`
             // starts one over those executions.
             durable_execution_jobs: ::std::collections::BTreeMap::new(),

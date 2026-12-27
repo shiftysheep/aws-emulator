@@ -29,8 +29,10 @@
 //! WHAT IS WRITTEN. The Parquet file is written by the Apache implementation of the format
 //! ([`parquet`]) through its row-group writer, honouring the serializer's own parameters
 //! (`ParquetSerDe`: `Compression`, `WriterVersion`, `PageSizeBytes`,
-//! `EnableDictionaryCompression`), so what lands in the bucket is a Parquet file any
-//! Parquet reader reads — not bytes assembled here to look like one.
+//! `EnableDictionaryCompression`), and the ORC file by the implementation of THAT format
+//! ([`::orc_rust`]) through its row writer, honouring the compression `OrcSerDe` asks for
+//! ([`orc`]) — so what lands in the bucket is a file any reader of the format the destination
+//! named reads, not bytes assembled here to look like one.
 //!
 //! WHAT A COLUMN MAY BE. A Glue column's `Type` is a Hive data type, which nests: the tree an
 //! `array<…>`, a `struct<…>` or a `map<…,…>` declares is written as the groups the Parquet
@@ -45,14 +47,15 @@
 //! conversion error code per record and a consumer of the destination's `ErrorOutputPrefix`
 //! can tell a schema mismatch from a JSON parse failure.
 //!
-//! WHAT IS NOT. A serializer or a column type this module cannot write — `OrcSerDe`, for
-//! which no maintained Rust writer is available here, and the Hive types outside
-//! [`HiveType::of_declared`] — leaves the buffer UNDELIVERED and owed again rather than
-//! written in a format the destination did not ask for or reported as a record failure that
-//! the real service would have converted: a record this emulator cannot place is never
-//! dropped and never mislabelled ([`Converted::Unwritable`]).
+//! WHAT IS NOT. A column type a writer here cannot place — the Hive types outside
+//! [`HiveType::of_declared`], and a column that NESTS under an `OrcSerDe` serializer
+//! ([`orc`]) — leaves the buffer UNDELIVERED and owed again rather than written in a format
+//! the destination did not ask for or reported as a record failure that the real service would
+//! have converted: a record this emulator cannot place is never dropped and never mislabelled
+//! ([`Converted::Unwritable`]).
 
 mod nested;
+mod orc;
 
 use std::collections::BTreeMap;
 
@@ -60,7 +63,7 @@ use ::parquet::basic::{Compression, ConvertedType, GzipLevel, Type as PhysicalTy
 use ::parquet::file::properties::{WriterProperties, WriterVersion};
 use ::parquet::file::writer::SerializedFileWriter;
 
-use crate::ops::types::{DataFormatConversionConfiguration, Deserializer, ParquetSerDe};
+use crate::ops::types::{DataFormatConversionConfiguration, Deserializer, OrcSerDe, ParquetSerDe};
 use crate::state::StoredRecord;
 
 use self::nested::{HiveType, Value};
@@ -176,8 +179,19 @@ struct JsonDeserializer {
     /// column `ts` to the JSON key `timestamp`.
     column_to_json_key: BTreeMap<String, String>,
     /// `HiveJsonSerDe$TimestampFormats`, of which the special `millis` value is the one this
-    /// module reads; the default form is [`TIMESTAMP_VALUE_OF_FORMATS`].
+    /// flag stands for; the patterns that member names besides are
+    /// [`Self::timestamp_patterns`] and the default form is [`TIMESTAMP_VALUE_OF_FORMATS`].
     epoch_millis_timestamps: bool,
+    /// The datetime PATTERNS `HiveJsonSerDe$TimestampFormats` names, each translated into the
+    /// format the date library reads a text with.
+    ///
+    /// "The time stamp formats to use" is a LIST, in the DATETIME PATTERN notation of the
+    /// JVM's datetime formatter, and a text is read under the first of them it reads as — so a
+    /// column whose records are written in several forms converts whichever form a record
+    /// used. Translated through the ONE reading of that notation this workspace has
+    /// ([`::service_common::java_date_pattern`]), so a letter means here what it means wherever
+    /// else a caller-supplied datetime pattern is read.
+    timestamp_patterns: Vec<String>,
 }
 
 impl Default for JsonDeserializer {
@@ -187,6 +201,7 @@ impl Default for JsonDeserializer {
             dots_to_underscores: false,
             column_to_json_key: BTreeMap::new(),
             epoch_millis_timestamps: false,
+            timestamp_patterns: Vec::new(),
         }
     }
 }
@@ -196,8 +211,8 @@ impl Default for JsonDeserializer {
 enum OutputFormat {
     /// `ParquetSerDe`, with the writer parameters it carries.
     Parquet(ParquetSerDe),
-    /// `OrcSerDe` — a format this emulator has no writer for.
-    Orc,
+    /// `OrcSerDe`, with the writer parameters it carries ([`orc`]).
+    Orc(OrcSerDe),
 }
 
 /// Why one record of a buffer did not convert: the CLASS of the failure, which is the
@@ -266,7 +281,7 @@ impl FormatConversion {
             .and_then(|output| output.serializer.as_ref())?;
         let output = match (&serializer.parquet_ser_de, &serializer.orc_ser_de) {
             (Some(parquet), _) => OutputFormat::Parquet(parquet.clone()),
-            (None, Some(_)) => OutputFormat::Orc,
+            (None, Some(orc)) => OutputFormat::Orc(orc.clone()),
             (None, None) => return None,
         };
         let schema = config
@@ -350,15 +365,22 @@ impl JsonDeserializer {
             };
         }
         if let Some(hive) = deserializer.hive_json_ser_de.as_ref() {
+            let formats = || hive.timestamp_formats.iter().flatten();
             return Self {
                 // The native Hive deserializer declares neither the case fold nor the dot
                 // rewriting, so its keys are matched exactly as the record wrote them.
                 case_insensitive: false,
-                epoch_millis_timestamps: hive
-                    .timestamp_formats
-                    .iter()
-                    .flatten()
-                    .any(|format| format == EPOCH_MILLIS_FORMAT),
+                epoch_millis_timestamps: formats().any(|format| format == EPOCH_MILLIS_FORMAT),
+                // Every other value of the member is a datetime pattern; one the notation
+                // gives no meaning to names no form a text is read under, so it admits
+                // nothing rather than reading a text as some other datetime.
+                timestamp_patterns: formats()
+                    .filter(|format| *format != EPOCH_MILLIS_FORMAT)
+                    .filter_map(|format| {
+                        ::service_common::java_date_pattern::chrono_format(format)
+                    })
+                    .map(|translated| translated.format)
+                    .collect(),
                 ..Self::default()
             };
         }
@@ -390,13 +412,6 @@ pub async fn convert<'r, Eng: Send + Sync + 'static>(
     conversion: &FormatConversion,
     records: &[(&'r StoredRecord, Vec<u8>)],
 ) -> Converted<'r> {
-    let OutputFormat::Parquet(parquet) = &conversion.output else {
-        ::tracing::warn!(
-            "the destination asks for a data format this emulator cannot serialize, so this \
-             delivery was left for a later one"
-        );
-        return Converted::Unwritable;
-    };
     let Some(columns) = table_columns(engine, &conversion.schema) else {
         return Converted::NoSchema;
     };
@@ -436,12 +451,12 @@ pub async fn convert<'r, Eng: Send + Sync + 'static>(
         );
         return Converted::Unwritable;
     }
-    let mut writer = match parquet_writer(&conversion.schema.table_name, &typed, parquet) {
+    let mut writer = match row_writer(&conversion.output, &conversion.schema.table_name, &typed) {
         Ok(writer) => writer,
         // The writer refused the file: nothing of this buffer is written and the whole of
         // it is owed again, like any other delivery this emulator could not work out.
         Err(error) => {
-            ::tracing::warn!(%error, "the Parquet writer refused this delivery's object");
+            ::tracing::warn!(%error, "the columnar writer refused this delivery's object");
             return Converted::Unwritable;
         }
     };
@@ -490,18 +505,18 @@ pub async fn convert<'r, Eng: Send + Sync + 'static>(
             continue;
         }
         written += rows.len();
-        if let Err(error) = nested::write_row_group(&mut writer, &typed, &rows).await {
-            ::tracing::warn!(%error, "the Parquet writer refused this delivery's row group");
+        if let Err(error) = writer.write_rows(&typed, &rows).await {
+            ::tracing::warn!(%error, "the columnar writer refused this delivery's rows");
             return Converted::Unwritable;
         }
         ::tokio::task::yield_now().await;
     }
     // The footer the schema is read back from, which is what makes the bytes a complete
-    // Parquet file; a file no record converted into is not an object the delivery writes.
-    let body = match writer.into_inner() {
+    // columnar file; a file no record converted into is not an object the delivery writes.
+    let body = match writer.finish() {
         Ok(buffer) => buffer,
         Err(error) => {
-            ::tracing::warn!(%error, "the Parquet writer refused this delivery's object");
+            ::tracing::warn!(%error, "the columnar writer refused this delivery's object");
             return Converted::Unwritable;
         }
     };
@@ -831,8 +846,9 @@ fn date_of(value: &::serde_json::Value) -> Result<Cell, String> {
 ///
 /// A JSON NUMBER is epoch milliseconds — the reading `HiveJsonSerDe$TimestampFormats` names
 /// `millis` for — and a STRING is read as that same count where the deserializer asked for
-/// it, else as the default `java.sql.Timestamp::valueOf` form or the ISO-8601 instant a JSON
-/// producer writes.
+/// it, else under the first of the PATTERNS that member names that the text reads as, else as
+/// the default `java.sql.Timestamp::valueOf` form or the ISO-8601 instant a JSON producer
+/// writes.
 fn timestamp_of(
     value: &::serde_json::Value,
     deserializer: &JsonDeserializer,
@@ -844,6 +860,11 @@ fn timestamp_of(
             if deserializer.epoch_millis_timestamps {
                 if let Ok(millis) = text.parse::<i64>() {
                     return Ok(Cell::Int64(millis));
+                }
+            }
+            for pattern in &deserializer.timestamp_patterns {
+                if let Some(stamp) = instant_under(text, pattern) {
+                    return Ok(Cell::Int64(stamp.and_utc().timestamp_millis()));
                 }
             }
             for format in TIMESTAMP_VALUE_OF_FORMATS {
@@ -859,6 +880,22 @@ fn timestamp_of(
     }
 }
 
+/// The instant `text` names when read under the translated `format`, or `None` for a text that
+/// does not read as that format at all.
+///
+/// A format naming no time of day names the start of the day it names, and the OFFSET a format
+/// may read is read with the instant taken at the calendar fields the text states — the same
+/// line every other reading of a caller-supplied datetime pattern in this emulator draws.
+fn instant_under(text: &str, format: &str) -> Option<::chrono::NaiveDateTime> {
+    use ::chrono::format::{parse, Parsed, StrftimeItems};
+
+    let mut parsed = Parsed::new();
+    parse(&mut parsed, text, StrftimeItems::new(format)).ok()?;
+    let day = parsed.to_naive_date().ok()?;
+    let time = parsed.to_naive_time().unwrap_or(::chrono::NaiveTime::MIN);
+    Some(day.and_time(time))
+}
+
 /// What KIND of JSON value this is, for the part of a fault that is about the value's TYPE
 /// rather than its content: a value of a kind no reading of the column could accept is
 /// reported by its kind, because the kind is the whole reason it was refused.
@@ -870,6 +907,61 @@ fn kind_of(value: &::serde_json::Value) -> &'static str {
         ::serde_json::Value::String(_) => "a string",
         ::serde_json::Value::Array(_) => "an array",
         ::serde_json::Value::Object(_) => "an object",
+    }
+}
+
+/// The writer of the columnar file the conversion fills, which is the serializer's.
+enum RowWriter {
+    /// `ParquetSerDe`: the Apache Parquet writer, over the message type the bound table's
+    /// columns are written as.
+    Parquet(SerializedFileWriter<Vec<u8>>),
+    /// `OrcSerDe`: the Apache ORC writer, over the same columns ([`orc`]).
+    Orc(orc::OrcRows),
+}
+
+impl RowWriter {
+    /// Write `rows` — one value per column of `columns`, in column order — into the file.
+    ///
+    /// ASYNC for the same reason the Parquet row group below is: writing a chunk is CPU-bound,
+    /// so the loop hands the runtime back while it works.
+    async fn write_rows(
+        &mut self,
+        columns: &[(String, HiveType)],
+        rows: &[Vec<Value>],
+    ) -> Result<(), String> {
+        match self {
+            Self::Parquet(writer) => nested::write_row_group(writer, columns, rows).await,
+            Self::Orc(writer) => {
+                ::tokio::task::yield_now().await;
+                writer.write(columns, rows)
+            }
+        }
+    }
+
+    /// Close the file — which writes the footer its schema is read back from — and answer the
+    /// object's bytes.
+    fn finish(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Parquet(writer) => writer.into_inner().map_err(|error| error.to_string()),
+            Self::Orc(writer) => writer.finish(),
+        }
+    }
+}
+
+/// The writer the destination's own serializer asks for, over the bound table's `columns` and
+/// writing into a buffer in memory.
+fn row_writer(
+    output: &OutputFormat,
+    table: &str,
+    columns: &[(String, HiveType)],
+) -> Result<RowWriter, String> {
+    match output {
+        OutputFormat::Parquet(serializer) => {
+            parquet_writer(table, columns, serializer).map(RowWriter::Parquet)
+        }
+        OutputFormat::Orc(serializer) => {
+            orc::OrcRows::of_columns(columns, serializer).map(RowWriter::Orc)
+        }
     }
 }
 

@@ -34,7 +34,10 @@ pub struct ListCodeInterpretersOutput {
 /// put that trait on a member schema — see `types/date_time_wire.rs`.
 ///
 /// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// names, same order, same shape types. `createdAt`, which the model marks `@required`, is
+/// carried as an OPTION because the row of a sandbox nothing created carries no lifecycle
+/// instant at all: a catalog entry has no creation to report, and the served inventory is
+/// what states that.
 #[derive(Debug, Clone)]
 pub struct CodeInterpreterSummary {
     pub code_interpreter_id: String,
@@ -42,7 +45,7 @@ pub struct CodeInterpreterSummary {
     pub name: Option<String>,
     pub description: Option<String>,
     pub status: String,
-    pub created_at: ::aws_smithy_types::DateTime,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
     pub last_updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
@@ -57,7 +60,7 @@ agentcore_schema_and_codec!(
     (M_NAME, name, "name", 2, opt, string),
     (M_DESCRIPTION, description, "description", 3, opt, string),
     (M_STATUS, status, "status", 4, req, string),
-    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
+    (M_CREATED_AT, created_at, "createdAt", 5, opt, date_time),
     (M_LAST_UPDATED_AT, last_updated_at, "lastUpdatedAt", 6, opt, date_time),
 );
 

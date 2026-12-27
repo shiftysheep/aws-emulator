@@ -17,8 +17,9 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_channel_active, poll_until_operation_complete, sleep_past_activation,
-    sleep_past_channel_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_channel_active, poll_until_deleted, poll_until_operation_complete,
+    sleep_past_activation, sleep_past_channel_activation, ClusterRequest, Emulator, Reply, ACCOUNT,
+    REGION,
 };
 
 /// The role a channel assumes to write to its destination; any role ARN does.
@@ -783,6 +784,9 @@ async fn an_update_resolves_its_cluster_before_its_channel() {
     emulator
         .call("DELETE", &format!("/v1/clusters/{}", pct(&deleted)), None)
         .await;
+    // The delete is asynchronous, so the cluster is waited out of `DELETING` and
+    // out of the registry before the rows ask what an absent cluster answers.
+    poll_until_deleted(&emulator, &deleted, "gone").await;
 
     let ghost_cluster = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/never/11111111-2222-4333-8444-555555555555-9"

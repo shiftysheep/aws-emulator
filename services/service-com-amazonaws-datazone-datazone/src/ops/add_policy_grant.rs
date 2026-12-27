@@ -176,6 +176,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DOMAIN_STATUS_AVAILABLE, MAX_POLICY_GRANTS_PER_DOMAIN,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AddPolicyGrantErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a miss or as bad input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(AddPolicyGrantErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `policyType` says which policy to grant and `detail` carries that policy's
         // own parameters; the model gives `PolicyGrantDetail` exactly one member per
         // `ManagedPolicyType` value, so a request pairing them differently asks to
@@ -188,28 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.policy_type
                 ),
             })
-            .into());
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            AddPolicyGrantErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss or
-        // as bad input.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(AddPolicyGrantErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
             .into());
         }
 

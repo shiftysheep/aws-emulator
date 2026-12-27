@@ -215,9 +215,9 @@ fn engine_not_found_message(policy_engine_id: &str) -> String {
     format!("Policy engine with ID {policy_engine_id} not found")
 }
 
-/// The sentence a generation read is refused with when no generation of this account
-/// carries the id the path named: a generation is addressed by its own id, so the refusal
-/// names that id — the engine id alongside it only routes the lookup.
+/// The sentence a generation read is refused with when the engine the path names holds no
+/// generation under the id beside it: the engine resolved, so the refusal names the
+/// generation the read could not find in it.
 fn generation_not_found_message(policy_generation_id: &str) -> String {
     format!("Policy generation with ID {policy_generation_id} not found")
 }
@@ -551,16 +551,14 @@ async fn a_generation_is_addressed_through_its_own_engine() {
             "case {policy_engine_id:?}: a refused start answers no success envelope, got {}",
             refused.body
         );
-        // Nothing was recorded by the refused call.
+        // Nothing was recorded by the refused call: a read through that path resolves no
+        // engine either, so it reports the engine the path carried.
         let read = get_generation(&router, policy_engine_id, "AnyGeneration-0123456789").await;
         assert_eq!(
             (read.status, text(&read.body, "message")),
-            (
-                404,
-                generation_not_found_message("AnyGeneration-0123456789")
-            ),
-            "case {policy_engine_id:?}: the refused start left no generation behind, got {} \
-             ({})",
+            (404, engine_not_found_message(policy_engine_id)),
+            "case {policy_engine_id:?}: the refused start left no generation behind and the \
+             read names the engine the path carried, got {} ({})",
             read.status,
             read.body
         );

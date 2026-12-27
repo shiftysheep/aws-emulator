@@ -44,7 +44,14 @@ pub fn epoch_millis(t: SystemTime) -> i64 {
 }
 
 /// Milliseconds since the Unix epoch for a wire timestamp, at the NEAREST
-/// millisecond.
+/// millisecond, or `None` for an instant this integer space cannot hold.
+///
+/// THE one reading of a wire timestamp into this unit, for every caller that
+/// reads one — this service's selectors and bounds, and the live media plane of
+/// the same archive, which resolves a start selector's instant through it — so
+/// one timestamp on the wire names one millisecond wherever it is read, and a
+/// caller that has to REFUSE an instant outside the space can see that it is
+/// outside rather than reading a pinned one.
 ///
 /// The archive stamps a fragment at millisecond resolution, and so does a
 /// timestamp a caller sends: these protocols carry a timestamp as epoch SECONDS
@@ -60,13 +67,34 @@ pub fn epoch_millis(t: SystemTime) -> i64 {
 /// A sub-second part that rounds up to a full second carries into the seconds,
 /// because `secs * 1000 + 1000` is the next second in this same integer space.
 #[must_use]
-pub fn date_time_millis(value: &::aws_smithy_types::DateTime) -> i64 {
+pub fn checked_date_time_millis(value: &::aws_smithy_types::DateTime) -> Option<i64> {
+    /// Half a millisecond, in nanoseconds: what this reading adds before it
+    /// divides, which is what makes that division round to the nearest
+    /// millisecond.
     const HALF_MILLI_NANOS: i64 = 500_000;
     let nanos = i64::from(value.subsec_nanos());
     value
         .secs()
-        .saturating_mul(1000)
-        .saturating_add((nanos + HALF_MILLI_NANOS) / 1_000_000)
+        .checked_mul(1000)?
+        .checked_add((nanos + HALF_MILLI_NANOS) / 1_000_000)
+}
+
+/// Milliseconds since the Unix epoch for a wire timestamp, at the NEAREST
+/// millisecond ([`checked_date_time_millis`] states that reading), pinned to the
+/// end of the space it names for an instant that space cannot hold.
+///
+/// TOTAL, which is what this service's own reads want: a selector or a bound
+/// outside the millisecond space names an instant no fragment can be stamped at,
+/// and pinning it to that end keeps it on the side of the space it came from — a
+/// bound above every stamp stays above, one below stays below — so a range reads
+/// as the range that was asked for instead of refusing the whole call.
+#[must_use]
+pub fn date_time_millis(value: &::aws_smithy_types::DateTime) -> i64 {
+    checked_date_time_millis(value).unwrap_or(if value.secs() < 0 {
+        i64::MIN
+    } else {
+        i64::MAX
+    })
 }
 
 /// The instant `millis` milliseconds from the Unix epoch names, and the epoch

@@ -42,8 +42,10 @@ pub(crate) const REGION: &str = "us-west-2";
 /// The one account id a generated emulator presents (`engine::EMULATOR_ACCOUNT_ID`).
 pub(crate) const ACCOUNT: &str = "000000000000";
 
-/// Longer than the job's settle span, so a read after this sleep observes the
-/// completion the clock has already made due.
+/// Longer than the half-second spans this service settles a vault's creation and a copy job
+/// after, so a read after this sleep observes the transition the clock has already made due.
+/// A BACKUP job's own span is wider than this, so a case that waits for one looks again until
+/// it is reported instead ([`completed_recovery_point`], [`settled_backup_job`]).
 ///
 /// A blocking sleep rather than `tokio::time::sleep`: the workspace's `tokio`
 /// dependency enables only `macros`, `rt` and `rt-multi-thread`, and the root
@@ -60,13 +62,125 @@ pub(crate) const NAME_ALPHABET: &[u8] =
 /// as modules of one test crate), so there is ONE request harness for this
 /// service rather than one per file.
 pub(crate) fn router() -> MultiServiceRouter {
+    router_with_engine().0
+}
+
+/// The same router BESIDE the engine its stores live in, for a suite that has to observe a
+/// backup whose work is still OUTSTANDING for as long as the case needs
+/// ([`hold_backup_in_flight`]): a started backup settles a span after the start that accepted
+/// it, so a suite that must keep one in flight across several calls holds it open here rather
+/// than racing that span.
+pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_backup_cryocontrollerusermanager::EmulatedService::new(engine),
+        service_com_amazonaws_backup_cryocontrollerusermanager::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
     );
-    router
+    (router, engine)
+}
+
+/// How far ahead the due instant of a backup held in flight is put: far past every span this
+/// suite's own waits allow, so nothing but [`release_held_backup`] ever makes it due and no
+/// loaded host can decide the outcome.
+const HELD_IN_FLIGHT: Duration = Duration::from_secs(3_600);
+
+/// Put the backup `job_id` performed back into the state a backup still being PERFORMED is in
+/// — the job in `CREATED` having transferred nothing, the recovery point it is writing in
+/// `CREATING` — with its completion due [`HELD_IN_FLIGHT`] from now.
+///
+/// What this exists for: a started backup settles the span the emulator chose after the start,
+/// so a case that has to make SEVERAL calls while the backup is still being performed would be
+/// racing that span. It holds one open instead, so the state is observed deterministically
+/// however loaded the host is.
+pub(crate) fn hold_backup_in_flight(engine: &engine::InMemoryEngine, job_id: &str) -> SystemTime {
+    use service_com_amazonaws_backup_cryocontrollerusermanager::state as backup;
+
+    let state = backup::service_state(engine).expect("the backup store of this engine");
+    let mut store = state.lock();
+    let due = whole_milliseconds(SystemTime::now())
+        .checked_add(HELD_IN_FLIGHT)
+        .expect("a representable due instant");
+    let job = store
+        .backup_jobs
+        .get_mut(job_id)
+        .unwrap_or_else(|| panic!("the started job {job_id:?} is stored"));
+    job.state = backup::BACKUP_JOB_STATE_CREATED.to_string();
+    job.percent_done = backup::PERCENT_DONE_NONE.to_string();
+    job.bytes_transferred = 0;
+    job.completion_date = None;
+    job.message_category = None;
+    job.settles_at = due;
+    let point_arn = job.recovery_point_arn.clone();
+    if let Some(point) = store.recovery_points.get_mut(&point_arn) {
+        point.status = backup::RECOVERY_POINT_STATUS_CREATING.to_string();
+        point.completion_date = None;
+        point.settles_at = due;
+    }
+    due
+}
+
+/// `at` truncated to whole milliseconds, which is the finest this protocol's timestamps carry
+/// ("accurate to milliseconds", [`epoch_seconds`]): an instant a case compares a reported one
+/// against is aligned to that grid, so the comparison is of instants rather than of rounding.
+fn whole_milliseconds(at: SystemTime) -> SystemTime {
+    let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(since_epoch.as_millis()).unwrap_or_default())
+}
+
+/// Make the backup held by [`hold_backup_in_flight`] due again, so the next read materialises
+/// the completion the clock then owes it — the other side of the same span. Answers the instant
+/// it made that completion due, which is what the completed job reports having completed at.
+pub(crate) fn release_held_backup(engine: &engine::InMemoryEngine, job_id: &str) -> SystemTime {
+    use service_com_amazonaws_backup_cryocontrollerusermanager::state as backup;
+
+    let state = backup::service_state(engine).expect("the backup store of this engine");
+    let mut store = state.lock();
+    let due = whole_milliseconds(SystemTime::now());
+    let point_arn = match store.backup_jobs.get_mut(job_id) {
+        Some(job) => {
+            job.settles_at = due;
+            job.recovery_point_arn.clone()
+        }
+        None => return due,
+    };
+    if let Some(point) = store.recovery_points.get_mut(&point_arn) {
+        point.settles_at = due;
+    }
+    due
+}
+
+/// [`hold_backup_in_flight`] for the backup that WROTE the recovery point `point_arn`, for a
+/// case that holds the point rather than the job the start answered with: the point records
+/// which job wrote it, so one lookup names that job.
+pub(crate) fn hold_point_backup_in_flight(
+    engine: &engine::InMemoryEngine,
+    point_arn: &str,
+) -> SystemTime {
+    hold_backup_in_flight(engine, &job_that_wrote(engine, point_arn))
+}
+
+/// [`release_held_backup`] for the same point.
+pub(crate) fn release_held_point_backup(
+    engine: &engine::InMemoryEngine,
+    point_arn: &str,
+) -> SystemTime {
+    release_held_backup(engine, &job_that_wrote(engine, point_arn))
+}
+
+/// The `BackupJobId` of the backup that wrote the stored recovery point `point_arn`.
+fn job_that_wrote(engine: &engine::InMemoryEngine, point_arn: &str) -> String {
+    use service_com_amazonaws_backup_cryocontrollerusermanager::state as backup;
+
+    let state = backup::service_state(engine).expect("the backup store of this engine");
+    let store = state.lock();
+    store
+        .recovery_points
+        .get(point_arn)
+        .map(|point| point.created_by_job_id.clone())
+        .unwrap_or_else(|| panic!("the stored recovery point {point_arn:?}"))
 }
 
 /// Send one request and return its status and parsed JSON body (`Value::Null`
@@ -298,6 +412,49 @@ pub(crate) async fn settled_backup_job(
             std::time::Instant::now() < deadline,
             "case {case:?}: expected the job to settle within {POLL_DEADLINE:?}, \
              got {described:?}"
+        );
+        std::thread::sleep(POLL_WAIT);
+    }
+}
+
+/// `RecoveryPointStatus` of a point whose backup has finished (model enum
+/// `RecoveryPointStatus`: `COMPLETED | PARTIAL | DELETING | EXPIRED | AVAILABLE | STOPPED |
+/// CREATING`).
+pub(crate) const RECOVERY_POINT_COMPLETED: &str = "COMPLETED";
+
+/// The recovery point `point_arn` of `vault` once the backup that writes it has finished, as
+/// `DescribeRecoveryPoint` reports it, looked for again until it does or until
+/// [`POLL_DEADLINE`] passes.
+///
+/// `StartBackupJob` answers a job whose backup is still being taken, so the point it wrote is
+/// `CREATING` until the completion the clock owes it falls due; a point whose backup is still
+/// running is not addressable yet, so an unsettled point is simply looked at again. The wait is
+/// on the CONDITION rather than on a span, for the reason given on [`POLL_DEADLINE`].
+///
+/// Shared with the sibling suites whose subject is what a client does with a FINISHED recovery
+/// point rather than with the backup that wrote it.
+pub(crate) async fn completed_recovery_point(
+    router: &MultiServiceRouter,
+    case: &str,
+    vault: &str,
+    point_arn: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, read) = call(
+            router,
+            "GET",
+            &format!("/backup-vaults/{vault}/recovery-points/{point_arn}"),
+            None,
+        )
+        .await;
+        if status == 200 && string_at(&read, "Status") == RECOVERY_POINT_COMPLETED {
+            return read;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the recovery point {point_arn} to complete within \
+             {POLL_DEADLINE:?}, got {status} {read:?}"
         );
         std::thread::sleep(POLL_WAIT);
     }
@@ -657,9 +814,13 @@ async fn resource_type_is_derived_from_the_protected_resource_arn() {
 /// A started job and its recovery point are both stored, read back through
 /// `DescribeBackupJob`, and the `CREATED` -> `COMPLETED` transition the clock
 /// owes is materialised from the stored due instant.
+///
+/// The backup is held in flight ([`hold_backup_in_flight`]) and then released, so BOTH sides
+/// of the transition are observed deterministically rather than inside the window the span
+/// leaves.
 #[tokio::test]
 async fn a_started_job_is_stored_and_settles_from_created_to_completed() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     let (status, _) = create_vault(&router, "job-vault", "{}").await;
     assert_eq!(status, 200, "setup: CreateBackupVault should succeed");
 
@@ -693,7 +854,8 @@ async fn a_started_job_is_stored_and_settles_from_created_to_completed() {
         "a job started on one resource is not a parent, got {started:?}"
     );
 
-    // Straight after the call the job is still in its transient state.
+    // A job whose backup is still being performed is in its transient state.
+    let due = hold_backup_in_flight(&engine, &job_id);
     let (status, described) = call(&router, "GET", &format!("/backup-jobs/{job_id}"), None).await;
     assert_eq!(
         status, 200,
@@ -703,6 +865,12 @@ async fn a_started_job_is_stored_and_settles_from_created_to_completed() {
         described.get("State").and_then(Value::as_str),
         Some("CREATED"),
         "case \"before the settle span\": expected State CREATED, got {described:?}"
+    );
+    assert_eq!(
+        described.get("ExpectedCompletionDate").and_then(Value::as_f64),
+        Some(epoch_seconds(due)),
+        "case \"before the settle span\": the job is expected to complete when its own due \
+         instant says, got {described:?}"
     );
     assert!(
         described.get("CompletionDate").is_none(),
@@ -747,6 +915,7 @@ async fn a_started_job_is_stored_and_settles_from_created_to_completed() {
 
     // The settle falls due on the clock, so the job is looked at again until it reports the
     // state the clock owes it.
+    let completed_at = release_held_backup(&engine, &job_id);
     let settled = settled_backup_job(&router, "after the settle span", &job_id).await;
     assert_eq!(
         settled.get("State").and_then(Value::as_str),
@@ -766,8 +935,8 @@ async fn a_started_job_is_stored_and_settles_from_created_to_completed() {
     // it is the instant the job reported as its expected completion while it was
     // still running, which a settled job no longer reports.
     assert_eq!(
-        settled.get("CompletionDate"),
-        described.get("ExpectedCompletionDate"),
+        settled.get("CompletionDate").and_then(Value::as_f64),
+        Some(epoch_seconds(completed_at)),
         "the completion recorded must be the instant it came due, got {settled:?}"
     );
     assert!(

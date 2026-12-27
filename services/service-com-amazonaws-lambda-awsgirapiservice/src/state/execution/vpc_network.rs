@@ -83,6 +83,18 @@
 //! those zones the owning service holds nothing under — a resource index the set does not have —
 //! is `NXDOMAIN`, because the zone is the VPC's own and that is what its authority establishes.
 //!
+//! Beside those zones it answers the NAMES a service of this emulator PUBLISHED for its own
+//! resources — a load balancer's own DNS name, and the per-Availability-Zone name beside it. Such
+//! a name is one a control plane handed a client to resolve and then send traffic to, so inside
+//! this VPC it stands for the addresses that service's own records hold for it: its resource's
+//! node interfaces, in the zones carrying that resource's traffic. The fact is the OWNING
+//! service's, read out of the register it records itself in
+//! ([`::service_common::published_resource_names`], reached through the same handle a recursion
+//! is) at the instant the query is carried, so a resource that has gained a node, had a zone
+//! taken out of rotation by a zonal shift or been deleted is answered out of what that service
+//! holds now; and a name under a zone of its own it publishes NOTHING under is the name that does
+//! not exist its publisher says it is.
+//!
 //! Beside those zones it answers for the ENDPOINTS this emulator itself published: a service that
 //! opened a listener for one of its resources reports the `host:port` a client dials, or a name it
 //! announced that address under, and a caller then points a record of its OWN at that value — an
@@ -669,6 +681,16 @@ impl VpcAttachment {
         if let Some(answered) = self.resource_name_answer(question) {
             return answered;
         }
+        // The NAMES a service of this emulator PUBLISHED for its own resources answer next — a
+        // load balancer's own DNS name and the per-Availability-Zone name beside it — read out of
+        // the register that service records itself in
+        // ([`::service_common::published_resource_names`], reached through the same handle a
+        // recursion is): the service that published the name holds the authority for it, so a
+        // client inside this VPC that resolves what a control plane handed it is answered that
+        // resource's own node addresses rather than whatever the readings below make of the name.
+        if let Some(answered) = self.published_resource_answer(question) {
+            return answered;
+        }
         // An ENDPOINT this emulator itself published for a resource's data plane answers next: a
         // caller's own record points at the value the owning service published
         // ([`Self::published_endpoint`]), and inside this VPC that value stands for the addresses
@@ -770,6 +792,51 @@ impl VpcAttachment {
             &self.region,
             &asked,
         )?;
+        let records: Vec<ResourceRecord<'static>> = addresses
+            .into_iter()
+            .filter_map(|address| address_record(&question.qname, question.qtype, address))
+            .collect();
+        Some(Answered::of(records, RESPONSE_NO_ERROR, false))
+    }
+
+    /// The answer for a question naming a RESOURCE a service of this emulator published a name
+    /// for — a load balancer's own DNS name, the per-Availability-Zone name beside it — out of
+    /// the register that service records itself in
+    /// ([`::service_common::published_resource_names`], read through the same handle a recursion
+    /// is): the addresses that service's own records hold for the name at the instant it is
+    /// asked, which for a load balancer are its node interfaces' addresses in the zones carrying
+    /// its traffic.
+    ///
+    /// `None` for a name no service of this emulator published anything under, which leaves the
+    /// question to the readings below. A name that service's own zone covers and publishes
+    /// NOTHING under — the zonal name of a zone the resource has no node in — is the name that
+    /// does not exist its publisher says it is, so it is answered as one rather than being left
+    /// to a reading that would give it an address. A question about the OTHER address family is
+    /// answered with no record and no error: the name exists, it just holds no address of that
+    /// family.
+    ///
+    /// Not authoritative: the authority for the name is the publishing service's zone, not this
+    /// VPC's resolver, and what it answers for one is what that service's records hold.
+    ///
+    /// Asked for a question about ADDRESSES alone, exactly as the Route 53 Resolver data plane's
+    /// own reading of the same register is (`…route53resolver::state::vpc_dns`): a published name
+    /// is a name a client RESOLVES to send traffic to, and a question about any other type is left
+    /// to the readings below, so the two in-VPC resolvers cannot answer one differently.
+    fn published_resource_answer(&self, question: &Question<'_>) -> Option<Answered> {
+        if !matches!(
+            question.qtype,
+            QTYPE::TYPE(TYPE::A) | QTYPE::TYPE(TYPE::AAAA)
+        ) {
+            return None;
+        }
+        let served = self.served.as_ref()?;
+        let name = normalized_name(&question.qname.to_string());
+        let addresses = served.published_resource_addresses(&name);
+        if addresses.is_empty() {
+            return served
+                .published_name_authority(&name)
+                .map(|_authority| Answered::of(Vec::new(), RESPONSE_NAME_ERROR, false));
+        }
         let records: Vec<ResourceRecord<'static>> = addresses
             .into_iter()
             .filter_map(|address| address_record(&question.qname, question.qtype, address))

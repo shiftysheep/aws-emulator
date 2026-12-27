@@ -22,8 +22,10 @@
 //!
 //! A `ResultIds` element outside the `@pattern` its member declares is a MALFORMED request
 //! rather than a miss, so ONE such element refuses the whole batch with the modelled
-//! `InvalidInputException` — what is malformed is the request's `ResultIds`, not one answer
-//! within it — exactly as the batch read of published results beside this one refuses one.
+//! `InvalidInputException` carrying the error CLASS alone — what is malformed is the request's
+//! `ResultIds`, not one answer within it, and this read states no sentence for a `ResultIds` it
+//! will not serve ([`rejected_result_ids`]) — exactly as the batch read of published results
+//! beside this one refuses one.
 //!
 //! ## Shape of an operation
 //!
@@ -85,14 +87,6 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-
-/// The member path a constraint clause names ONE element of `ResultIds` by: the list member as
-/// the wire spells it, lower-camel-cased, then the element's index and the list's own member
-/// step — the spelling the request walk gives a list element's leaf, so a clause this operation
-/// states itself reads exactly like one the boundary states for a pattern it CAN compile.
-fn result_ids_member_path(index: usize) -> String {
-    format!("resultIds.{index}.member")
-}
 
 /// The fewest result ids one batch may address, from the member's own constraint
 /// (`BatchGetDataQualityResultRequest$ResultIds`, `DataQualityResultIds` `length 1..100`).
@@ -190,38 +184,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request was well-formed and that the result simply does not exist. Each is this
         // operation's OWN modelled refusal rather than the boundary walk's
         // `ValidationException` (see `skip_validation` on its input shape), and each carries
-        // the error class alone, exactly as the V2 batch read of results beside this one
+        // the error class alone — the pattern included, because what the caller is told is that
+        // this `ResultIds` is not one this read serves, whichever of its requirements the
+        // element missed — exactly as the V2 batch read of results beside this one
         // refuses a `ResultIds` it rejects
         // (`crate::ops::batch_get_data_quality_result_v2`). The BATCH is where the bounds and
         // the grammar are stated at all: the read that addresses ONE result models the miss
         // (`EntityNotFoundException`) and answers that for such an id, where this batch models
         // no miss of a single id.
         if !(MIN_RESULT_IDS..=MAX_RESULT_IDS).contains(&input.result_ids.len())
-            || !input
-                .result_ids
-                .iter()
-                .all(|result_id| addresses_a_result(result_id))
+            || !input.result_ids.iter().all(|result_id| {
+                addresses_a_result(result_id)
+                    && crate::service::is_modelled_hash_string(result_id)
+                    && crate::state::is_data_quality_result_id(result_id)
+            })
         {
             return Err(rejected_result_ids());
-        }
-        for (index, result_id) in input.result_ids.iter().enumerate() {
-            if let Some(message) = crate::service::hash_string_pattern_refusal(
-                &result_ids_member_path(index),
-                result_id,
-            ) {
-                return Err(
-                    BatchGetDataQualityResultErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(message),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
-            }
-            if !crate::state::is_data_quality_result_id(result_id) {
-                return Err(rejected_result_ids());
-            }
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

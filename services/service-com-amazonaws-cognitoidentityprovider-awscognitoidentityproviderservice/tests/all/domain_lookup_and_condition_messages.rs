@@ -321,15 +321,15 @@ async fn a_read_of_a_domain_no_pool_holds_reports_an_empty_description() {
 }
 
 /// RULE: an operation addressed by the `UserPoolId` + `Domain` pair resolves
-/// the domain THROUGH the pool it names, and each operation words that lookup
-/// its own way: the one that removes a domain reports the configuration the pool
-/// does not have (400), for every name a domain can have that the pool holds no
-/// domain under — a pool that is not stored at all included — while a value no
-/// domain name could ever be resolves to nothing and earns its other sentence;
-/// the one that reconfigures an existing domain reports the pool itself when the
-/// pool is not stored and the resource it cannot find (400) when the pool is, and
-/// a name ANOTHER stored pool holds as the parameter mismatch it is. Over a table
-/// spanning both operations and every way the pair can fail.
+/// the domain, and each operation words that lookup its own way — but both of them
+/// answer a `Domain` that RESOLVES to a live domain of ANOTHER pool as the parameter
+/// mismatch it is, with the one sentence that reports a pool not configured with that
+/// domain. The one that REMOVES a domain answers its own sentence for every way the
+/// name resolves to no live domain (a name nothing created, a name a delete took away,
+/// a value no domain name could ever be); the one that RECONFIGURES an existing domain
+/// reports the pool itself when the pool is not stored and the resource it cannot find
+/// (400) when the pool is. Over a table spanning both operations and every way the pair
+/// can fail.
 #[tokio::test]
 async fn an_unresolved_pool_and_domain_pair_is_refused_the_same_way_however_it_fails() {
     let router = router();

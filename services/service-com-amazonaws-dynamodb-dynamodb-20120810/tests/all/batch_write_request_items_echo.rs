@@ -4,17 +4,18 @@
 //! of that member and over the datatypes its write requests can carry.
 //!
 //! ONE RULE, driven over tables of inputs rather than one recorded request: every clause this
-//! service states about that member's own VALUE quotes the map the request submitted in the
-//! OBJECT
+//! service states about that member's own value QUOTING the map quotes the map the request
+//! submitted in the OBJECT
 //! rendering of its write requests — `{<key>=[WriteRequest(putRequest=PutRequest(item={<attribute>=
 //! AttributeValue(<frame>)}, workloadProfileName=null), deleteRequest=null), …]}`, the entries in
 //! name order and each entry's requests in the order the request listed them — at the lowerCamel
 //! member path the request validator builds for it, `requestItems`. The rendering is a fact of
 //! the MEMBER rather than of the constraint, so the form its KEYS must take (`Map keys must
-//! satisfy constraint: [ … ]`) and EITHER END of the bound declared on its VALUES (`Map value
-//! must satisfy constraint: [ … ]`) quote one and the same rendering of one submitted map — a
-//! list past the CEILING those values declare and a list below their FLOOR alike, which is what
-//! the ceiling rows read back. The batched
+//! satisfy constraint: [ … ]`) and the FLOOR declared on its VALUES (`Map value
+//! must satisfy constraint: [ … ]`) quote one and the same rendering of one submitted map. A
+//! list past the CEILING those values declare is the one clause of the member that quotes
+//! NOTHING: it is reported against that ENTRY's own list, at the path down to it, which the
+//! ceiling rows read back. The batched
 //! READ's
 //! map of the same name carries a different value shape and is echoed as the JSON the request
 //! carried, which is the contrast the last test reads back side by side.
@@ -65,7 +66,7 @@ enum Broken {
     /// The FLOOR declared on the map's VALUES, which a list carrying no write at all breaks.
     ValueFloor,
     /// The CEILING declared on them, which a list past the most it may carry breaks — reported
-    /// by quoting the map, exactly as the floor is.
+    /// against that entry's own list, echoing nothing.
     ValueCeiling,
 }
 
@@ -76,7 +77,7 @@ impl Broken {
         match self {
             Self::KeyForm => map_key_refusal(rendered),
             Self::ValueFloor => map_value_refusal(rendered),
-            Self::ValueCeiling => map_value_refusal(rendered),
+            Self::ValueCeiling => past_maximum_refusal(TABLE),
         }
     }
 }
@@ -100,6 +101,16 @@ fn map_value_refusal(rendered: &str) -> String {
          constraint: Map value must satisfy constraint: [Member must have length less than or \
          equal to {MOST_REQUESTS}, Member must have length greater than or equal to \
          {LEAST_REQUESTS}]"
+    )
+}
+
+/// The whole message a value PAST the declared maximum earns: the clause at the path down to
+/// the list the entry `table` was given, stating that list's own `@length` maximum and echoing
+/// nothing.
+fn past_maximum_refusal(table: &str) -> String {
+    format!(
+        "1 validation error detected: Value at 'RequestItems.{table}.member' failed to satisfy \
+         constraint: Member must have length less than or equal to {MOST_REQUESTS}"
     )
 }
 
@@ -430,7 +441,7 @@ async fn the_batched_read_echoes_json_where_the_write_echoes_its_requests_and_ne
     // value bound addresses the real table, so its writes would have landed had it been served.
     let past_the_bound = json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)});
     let stated = refused(&router, "a batch past the value bound", &past_the_bound).await;
-    let bound_expected = map_value_refusal(&rendered_request_items(&past_the_bound));
+    let bound_expected = past_maximum_refusal(TABLE);
     assert_eq!(
         stated, bound_expected,
         "case a batch past the value bound: expected {bound_expected:?}, got {stated:?}"

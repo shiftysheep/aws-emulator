@@ -158,6 +158,9 @@ fn role_arn() -> String {
 }
 
 /// Create a configuration named `name` that runs on `expression`.
+///
+/// Every row monitors a Bedrock model, so the configuration needs no endpoint of this account
+/// standing behind it, and carries the one evaluation configuration a create is admitted with.
 async fn create_config(emulator: &Emulator, name: &str, expression: &str) {
     emulator
         .ok(
@@ -165,6 +168,15 @@ async fn create_config(emulator: &Emulator, name: &str, expression: &str) {
             &json!({
                 "ModelMonitorConfigName": name,
                 "MonitoringSource": { "BedrockModel": { "ModelId": "amazon.titan-text-v1" } },
+                "EvaluationConfig": {
+                    "EvalCriteria": {
+                        "EvalCriteriaArn": format!(
+                            "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/SageMakerPublicHub\
+                             /EvalCriteria/toxicity"
+                        ),
+                        "Sampling": { "SamplingPercentage": 12.5 },
+                    },
+                },
                 "ScheduleConfig": { "ScheduleExpression": expression },
                 "RoleArn": role_arn(),
             }),

@@ -115,6 +115,30 @@ parquet = { version = "60.2", default-features = false, features = [
 arrow-array = { version = "60.2", default-features = false }
 arrow-schema = { version = "60.2", default-features = false }
 arrow-ipc = { version = "60.2", default-features = false }
+# `orc-rust`: the objects under a table whose storage descriptor names the columnar ORC format
+# ARE ORC files, so the records a read decodes out of them are read by the implementation of
+# that format — the same one this workspace writes such objects with, in the Firehose crate's
+# record format conversion. The async reader is not used (a stored object is already in
+# memory), so no async feature is enabled.
+#
+# CAPABILITY: a LIBRARY that computes over data in this process. It opens no socket, spawns
+# nothing and reads no file: the bytes it is given are one stored object's, and what it answers
+# are that object's records. What one read may decode is bounded before the reader is built —
+# the stored body against what the query may still decode, then every row charged against the
+# query's own row and byte budgets as it is handed over
+# (`state::catalog_sql::data::orc_objects`) — so a stored object cannot make a read hold more
+# than the query's budget.
+#
+# NATIVE COMPONENT: the codecs an ORC file may carry are not optional dependencies of it, and
+# one of them (`zstd`, through `zstd-sys`) compiles the reference C library at build time. It
+# is reached only where a stored object's own stripes declare that compression, and only over
+# the bytes bounded above. Pinned at the release reviewed and built here.
+orc-rust = { version = "0.9", default-features = false }
+# `orc-arrow`: the in-memory columnar form that reader hands its rows over in, which is the
+# arrow-rs release family THAT crate is built on — a different one from the `arrow-array` /
+# `arrow-schema` / `arrow-ipc` above, which the result stream is written with, so it is taken
+# under a name of its own rather than unified with them.
+orc-arrow = { package = "arrow", version = "59", default-features = false }
 # `apache-avro`: a table of the ICEBERG open table format is read through its metadata, and
 # the manifest list and the manifests a snapshot names its data files in are Avro containers,
 # so they are read by the Apache implementation of that format — the same one this workspace
@@ -124,7 +148,9 @@ apache-avro = { version = "0.17", default-features = false }
 # The codecs an object of a TEXT table can be compressed with, chosen by the extension of
 # the object's own key before the text SerDe reads it
 # (`state::catalog_sql::data::text_codecs`). Each one is read by the maintained decoder for
-# that compression, and each is pure Rust — the emulator links no native compression library:
+# that compression, and each is pure Rust — no compression a TEXT object carries is served by a
+# native library (the one native codec in this crate's tree is the ORC format's own `zstd`,
+# which the comment on `orc-rust` above accounts for):
 # `flate2` reads the gzip and zlib streams `.gz` and `.deflate` name, `bzip2` (over the Rust
 # port of libbz2) the `.bz2` stream, `ruzstd` the `.zst` stream, and `snap` and `lz4_flex` the
 # raw chunks the block-framed `.snappy` and `.lz4` objects carry.

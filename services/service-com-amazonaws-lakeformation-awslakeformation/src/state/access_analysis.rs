@@ -27,14 +27,20 @@ use super::*;
 use crate::ops::types::{AccessContribution, AccessDecision, CellFilter, SelectActionDetails};
 
 /// `AccessContribution$IssuingSource` for a permission a grant record hands the principal:
-/// "How the permission applies to the principal, for example `Explicitly Granted` or `Data
-/// Lake Administrator`" (`smithy_query(query="shape",shape="AccessContribution")`) — the
-/// first of the two sources the model names.
-pub const EXPLICITLY_GRANTED: &str = "Explicitly Granted";
+/// the first of the two sources the member's documentation names ("How the permission applies
+/// to the principal, for example `Explicitly Granted` or `Data Lake Administrator`",
+/// `smithy_query(query="shape",shape="AccessContribution")`).
+///
+/// The member carries an enumerated TOKEN, one word per source in upper snake case; the
+/// documentation words those two sources as prose, which names them for a reader rather than
+/// spelling the value the wire carries. The prose form is still what a contribution's reason
+/// is worded with ([`crate::service::served_access_decision_members`]).
+pub const EXPLICITLY_GRANTED: &str = "EXPLICITLY_GRANTED";
 
 /// `AccessContribution$IssuingSource` for the access a Data Catalog's administrators hold
-/// without any grant: the second source the model names.
-pub const DATA_LAKE_ADMINISTRATOR: &str = "Data Lake Administrator";
+/// without any grant: the second source the member's documentation names, as the same token
+/// form.
+pub const DATA_LAKE_ADMINISTRATOR: &str = "DATA_LAKE_ADMINISTRATOR";
 
 /// The permission whose access this analysis reports the column and row narrowing of: a
 /// value of the `Permission` enum (`crate::ops::types::PERMISSION_VALUES`), and the one
@@ -179,10 +185,12 @@ pub fn analyzed_access(
         principal: Some(named_principal(&request.principal)),
         authorized_actions: Some(reported_permissions(&authorized)),
         select_action_details: select_action_details(store, request, &contributing, administered),
-        // A list rather than an absent member, for the same reason a listing that matches
-        // nothing answers an empty list: neither list carries a length constraint, so "no
-        // contribution" is a list of none a client can iterate.
-        contributing_grants: Some(contributions),
+        // "The permissions that contributed to the principal's access": reported only where
+        // something DID contribute. The member is neither required nor defaulted
+        // (`smithy_query(query="shape",shape="AccessDecision")`), so a decision no record
+        // contributed to omits it rather than answering a list of none — a client that tests
+        // for the member before reading it takes the branch it takes against the service.
+        contributing_grants: (!contributions.is_empty()).then_some(contributions),
         // Nothing in this emulator attaches a row-level security policy to a principal
         // (`AttachRLSPolicy` is unimplemented), so no policy filters these rows: the empty
         // list is what the store says, not a claim about a policy nothing holds.

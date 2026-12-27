@@ -131,6 +131,7 @@ pub(super) fn onward_request(
     hop: u8,
     call: &MethodRequest,
     api_id: &str,
+    stated: &mut mapping_template::StatedOverrides,
 ) -> Option<PassedThrough> {
     let carried = http_endpoint(integration)?;
     let path_parameters = &call.inputs.path;
@@ -163,17 +164,26 @@ pub(super) fn onward_request(
     let MappedBody {
         payload,
         overrides,
+        response_overrides,
         carried_in,
     } = match carried {
         HttpEndpoint::Proxy => MappedBody {
             payload: request_payload(req),
             overrides: mapping_template::Overrides::default(),
+            response_overrides: mapping_template::Overrides::default(),
             carried_in: integration.content_handling.as_deref(),
         },
         HttpEndpoint::Mapped => match mapped_payload(integration, call) {
             Ok(rendered) => rendered,
             Err(unserved) => return Some(PassedThrough::Unserved(unserved)),
         },
+    };
+    // What the request template stated about the CALL travels with it: the parameters of the
+    // integration request are applied below, and what it stated about the method response is
+    // handed to the caller, which is what maps the backend's answer onto that response.
+    *stated = mapping_template::StatedOverrides {
+        request: overrides.clone(),
+        response: response_overrides,
     };
     // The FORM the body is sent in, which is the integration's own `contentHandling` over the
     // form the method request's own media type names ([`content_handling`]): a payload it
@@ -506,6 +516,9 @@ struct MappedBody<'i> {
     payload: Vec<u8>,
     /// What the request template stated about the integration request's parameters.
     overrides: mapping_template::Overrides,
+    /// What that same template stated about the METHOD RESPONSE the call is answered with,
+    /// which the integration response then carries ([`integration_response::mapped`]).
+    response_overrides: mapping_template::Overrides,
     /// The conversion still to be applied to [`Self::payload`], as `Integration$contentHandling`
     /// spells it.
     carried_in: Option<&'i str>,
@@ -544,6 +557,7 @@ fn mapped_payload<'i>(
                 .map(|rendering| MappedBody {
                     payload: rendering.text.into_bytes(),
                     overrides: rendering.request,
+                    response_overrides: rendering.response,
                     carried_in: content_handling::after_a_request_template(stated),
                 })
                 .map_err(|reason| {
@@ -564,6 +578,7 @@ fn mapped_payload<'i>(
         RequestMapping::PassedThrough => Ok(MappedBody {
             payload: call.inputs.payload.clone().unwrap_or_default(),
             overrides: mapping_template::Overrides::default(),
+            response_overrides: mapping_template::Overrides::default(),
             carried_in: stated,
         }),
         RequestMapping::Unsupported => Err(UnservedIntegration {

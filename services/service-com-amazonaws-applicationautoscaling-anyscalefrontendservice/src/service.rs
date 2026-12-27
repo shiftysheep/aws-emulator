@@ -26,7 +26,7 @@
 //!   list-valued member, which the framework's walk can only summarise as `<n> items` — and
 //!   is held to every `@pattern` this service's model declares, including the expressions the
 //!   framework's own walk declares and cannot apply, each quoted as the expression this
-//!   service publishes.
+//!   service publishes, and each clause stated as the layer that words it does.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -184,29 +184,25 @@ fn as_published(declared: &str) -> String {
     service_common::validation::unanchored(declared)
 }
 
-/// `violation` stating the rejected value only where the layer that worded the clause states
-/// it: a value carrying a character the request validator will not put in a sentence is
-/// reported by its MEMBER alone.
+/// `violation` as the request validator in FRONT of this service states it: a value carrying a
+/// character that validator will not put in a sentence is reported by its MEMBER alone.
 ///
 /// A constraint clause normally echoes the value it refused — `Value '<value>' at '<member>'
-/// failed to satisfy constraint: <requirement>`. The validator in FRONT of this service states
-/// `Value at '<member>' …` instead for a value carrying an unprintable character, naming the
-/// member and the requirement and nothing of the value; the characters it will still state are
-/// the printable ones plus the three whitespace characters these models' own expressions name
-/// (tab, carriage return, line feed), each of which has a text form a sentence can carry. A
-/// clause this SERVICE words itself states the value as submitted whatever it carries
-/// ([`SERVICE_WORDED_MEMBER`]).
+/// failed to satisfy constraint: <requirement>`. That validator states `Value at '<member>' …`
+/// instead for a value carrying an unprintable character, naming the member and the requirement
+/// and nothing of the value; the characters it will still state are the printable ones plus the
+/// three whitespace characters these models' own expressions name (tab, carriage return, line
+/// feed), each of which has a text form a sentence can carry.
 ///
 /// Nothing but the ECHO changes: the member path, the requirement and the envelope stay the
 /// framework's own, and the clause is still rendered by
 /// [`constraints::Violation::message`] — which states no value for a violation flagged as one
 /// whose value may not be shown, which is exactly this case.
 fn quoting_only_a_statable_value(violation: &constraints::Violation) -> constraints::Violation {
-    let statable = names_a_service_worded_member(&violation.path)
-        || violation
-            .value
-            .as_deref()
-            .is_none_or(|value| value.chars().all(can_be_stated));
+    let statable = violation
+        .value
+        .as_deref()
+        .is_none_or(|value| value.chars().all(can_be_stated));
     if statable {
         return violation.clone();
     }
@@ -216,6 +212,18 @@ fn quoting_only_a_statable_value(violation: &constraints::Violation) -> constrai
         value: None,
         sensitive: true,
     }
+}
+
+/// `violation` as THIS SERVICE states it: the value exactly as submitted for a member the
+/// service itself words a clause about ([`SERVICE_WORDED_MEMBER`]), and the request validator's
+/// own wording for every other member ([`quoting_only_a_statable_value`]).
+fn quoting_the_value_this_service_states(
+    violation: &constraints::Violation,
+) -> constraints::Violation {
+    if names_a_service_worded_member(&violation.path) {
+        return violation.clone();
+    }
+    quoting_only_a_statable_value(violation)
 }
 
 /// The member whose constraint clause this SERVICE words rather than the request validator in
@@ -302,8 +310,11 @@ const MODELLED_REFUSAL_SHAPES: &[&str] = &[VALIDATION_EXCEPTION];
 /// error shape, whose detail member is the Smithy default spelling (`message`), while every
 /// error shape THIS service's model declares carries its text in [`MESSAGE_MEMBER`] — so a
 /// client reading the member the model documents finds nothing in a pre-handler refusal, and
-/// one reading the protocol's finds nothing in a modelled one. Both members carry the one
-/// sentence here, which is what this service answers a refused request with.
+/// one reading the protocol's finds nothing in a modelled one. Both members carry the refusal
+/// here, each worded by the layer that owns it: the synthetic member carries the clause the
+/// request validator in front of this service states, and this one the clause the SERVICE
+/// states, which differ only in the value half of a clause about a member the service words
+/// itself ([`quoting_the_value_this_service_states`]).
 ///
 /// The rewrite itself is the shared one ([`service_common::error_detail_member`], the home for
 /// writing a member the rendering layer had no value for): it is non-destructive, so a member a
@@ -340,7 +351,7 @@ where
             // The protocol is read, used and dropped inside this one block:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
             // await below would make this future non-`Send`.
-            let (refused, submitted_lists) = {
+            let (refused, service_worded, submitted_lists) = {
                 let protocol = svc.definition().protocol();
                 let (walked, submitted_lists) =
                     service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
@@ -399,26 +410,30 @@ where
                     stated,
                     narrowed,
                 );
-                // Each clause states the value the layer that worded it states
-                // ([`quoting_only_a_statable_value`]).
+                // The same clauses as each of the two layers that can word them states them:
+                // the request validator in front of this service, which withholds a value it
+                // has no sentence form for ([`quoting_only_a_statable_value`]), and this
+                // service itself, which states the value as submitted for the member it words
+                // a clause about ([`quoting_the_value_this_service_states`]).
                 let refused: Vec<constraints::Violation> = stated
                     .iter()
                     .map(quoting_only_a_statable_value)
                     .collect();
-                (refused, submitted_lists)
+                let service_worded: Vec<constraints::Violation> = stated
+                    .iter()
+                    .map(quoting_the_value_this_service_states)
+                    .collect();
+                (refused, service_worded, submitted_lists)
             };
-            if let Some(message) =
-                refusal_message(req, &refused, O::INPUT_SCHEMA, &submitted_lists)
-            {
-                let rendered = svc.definition().refusal_response(
-                    ProtocolError::Invalid(refused),
-                    Some(Refused {
-                        code: VALIDATION_EXCEPTION.to_string(),
-                        message: message.clone(),
-                    }),
-                    req,
-                );
-                return stating_the_modelled_message(rendered, &message);
+            if let Some(rendered) = refusal_answer(
+                svc,
+                req,
+                refused,
+                &service_worded,
+                O::INPUT_SCHEMA,
+                &submitted_lists,
+            ) {
+                return rendered;
             }
             // The authorization gate, ahead of the handler: whether the caller may perform
             // the action at all is a fact of the CREDENTIAL the request presented and the IAM
@@ -438,6 +453,41 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// This service's answer to a request the clauses in `refused` refuse, or `None` for a request
+/// it accepts.
+///
+/// The body states the refusal TWICE, once per layer that can word a clause about it: the
+/// protocol's pre-dispatch envelope writes the request validator's wording under its own
+/// synthetic detail member, and [`stating_the_modelled_message`] writes this service's wording
+/// under the member its error shapes declare. `service_worded` is the same clause set as
+/// `refused`, worded by the service rather than by the validator in front of it, so the two
+/// differ only in the value half of a clause about a member the service words itself.
+///
+/// Takes the operation's `input_schema` as a value rather than being generic over the
+/// operation, so the one copy of this answer serves every operation of this service instead of
+/// one copy per operation inside [`ErasedOperation::run`].
+fn refusal_answer(
+    svc: &dyn Service,
+    req: &RtRequest,
+    refused: Vec<constraints::Violation>,
+    service_worded: &[constraints::Violation],
+    input_schema: &'static Schema,
+    submitted_lists: &HashMap<String, String>,
+) -> Option<RtResponse> {
+    let message = refusal_message(req, &refused, input_schema, submitted_lists)?;
+    let modelled = refusal_message(req, service_worded, input_schema, submitted_lists)
+        .unwrap_or_else(|| message.clone());
+    let rendered = svc.definition().refusal_response(
+        ProtocolError::Invalid(refused),
+        Some(Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message,
+        }),
+        req,
+    );
+    Some(stating_the_modelled_message(rendered, &modelled))
 }
 
 /// The member every operation that takes a `TagMap` names it by, as the API spells it on the

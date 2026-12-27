@@ -175,11 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
-        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
@@ -187,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation and every read of the task agree about what each status means.
         // `agentContextId` addresses the agent context in either of the two forms the
         // member accepts, and a task is held under it.
-        match store.cancelled_task(&input.agent_context_id, &input.task_id, &region, now) {
+        match store.cancelled_task(&input.agent_context_id, &input.task_id, now) {
             Ok(reported) => Ok(crate::task_output!(CancelTaskOutput, &reported)),
             Err(crate::state::TaskCancelRejection::NotFound(error)) => {
                 Err(CancelTaskErrorModeled::ResourceNotFoundException(error).into())

@@ -59,6 +59,7 @@
         "AllowedValues": { "target": "com.amazonaws.glue#AllowedValues" },
         "DataOperationScopes": { "target": "com.amazonaws.glue#DataOperations" },
         "KeyOverride": { "target": "smithy.api#String" },
+        "Format": { "target": "smithy.api#String" },
         "PropertyLocation": { "target": "com.amazonaws.glue#PropertyLocation" },
         "PropertyType": { "target": "smithy.api#String" },
         "DisplayName": { "target": "com.amazonaws.glue#DisplayName" },

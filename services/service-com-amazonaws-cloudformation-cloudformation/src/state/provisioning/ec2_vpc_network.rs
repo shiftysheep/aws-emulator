@@ -2057,9 +2057,14 @@ async fn create_network_interface(
     )
     .await?;
     // The attribute the uniform convention reads off the physical id: "Id — the ID of the
-    // network interface", which IS the id EC2 assigned.
+    // network interface", which IS the id EC2 assigned — beside the private addresses that
+    // service gave the interface, which are the other two attributes the type publishes
+    // ([`super::ec2_published_attributes`]).
     let mut attributes = BTreeMap::new();
     attributes.insert("Id".to_string(), network_interface_id.clone());
+    attributes.extend(
+        super::ec2_published_attributes::network_interface_address_attributes(&answered),
+    );
     Ok(Created {
         physical_resource_id: Some(network_interface_id),
         attributes,

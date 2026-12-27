@@ -51,7 +51,10 @@
 //! pipe", so the very records the group receives are DELIVERED into the bucket
 //! `S3LogDestination` names as gzipped newline-delimited JSON, under
 //! `<Prefix>/AWSLogs/<account-id>/PipesLogs/<region>/<pipe-name>/` with keys ending
-//! `.log.gz`.
+//! `.log.gz`. Its rows that name BOTH destinations on one pipe assert that governance
+//! directly: for one execution the group and the bucket hold the SAME records, verbatim and
+//! under one `executionId`, a level that admits only the failures leaves both as they were,
+//! and a step finer than the configured `Level` is written to neither.
 //!
 //! The fourth table ([`the_marker_reads_back_for`]) is about READING those records back the
 //! way CloudWatch Logs is read: `FilterLogEvents` through a pattern for a term the SOURCE
@@ -1462,6 +1465,10 @@ struct Delivered {
     /// The message types the delivered records have to carry; empty for a row that delivers
     /// nothing at all.
     expect: &'static [&'static str],
+    /// The message types NO destination of the pipe may carry — a step the configured `Level`
+    /// does not admit is written to neither the bucket nor the group, because one level
+    /// governs every destination the configuration names.
+    forbid: &'static [&'static str],
 }
 
 /// RULE: a RUNNING pipe whose `LogConfiguration` names an `S3LogDestination` DELIVERS the
@@ -1573,6 +1580,16 @@ async fn the_bucket_holds_for(row: Delivered) {
     );
     if row.expect.is_empty() {
         bucket_stays_empty(&router, row.case, &bucket, &prefix).await;
+        if row.group_too {
+            // The level governs every destination alike, so a pipe writing no record writes
+            // none to the group it also names.
+            let held = records_in(&router, &group, None).await;
+            assert!(
+                held.is_empty(),
+                "case {:?}: expected no execution log record in {group} either, got {held:?}",
+                row.case
+            );
+        }
         return;
     }
 
@@ -1599,6 +1616,13 @@ async fn the_bucket_holds_for(row: Delivered) {
         assert!(
             kinds.contains(wanted),
             "case {:?}: expected a {wanted} record in {bucket}, got {kinds:?} from {records:?}",
+            row.case
+        );
+    }
+    for unwanted in row.forbid {
+        assert!(
+            !kinds.contains(unwanted),
+            "case {:?}: expected no {unwanted} record in {bucket}, got {kinds:?}",
             row.case
         );
     }
@@ -1693,6 +1717,23 @@ async fn the_bucket_holds_for(row: Delivered) {
              {in_group:?} and {kinds:?}",
             row.case
         );
+        for unwanted in row.forbid {
+            assert!(
+                !in_group.contains(unwanted),
+                "case {:?}: expected no {unwanted} record in {group}, got {in_group:?}",
+                row.case
+            );
+        }
+        // The very same records, not merely the same kinds of record: the execution they
+        // belong to is one execution, so both destinations carry its records verbatim.
+        let delivered: BTreeSet<String> = records.iter().map(Value::to_string).collect();
+        let written: BTreeSet<String> = held.iter().map(Value::to_string).collect();
+        assert_eq!(
+            written, delivered,
+            "case {:?}: expected both destinations to hold the records of one execution \
+             verbatim, got {written:?} and {delivered:?}",
+            row.case
+        );
     }
 }
 
@@ -1711,6 +1752,7 @@ async fn an_info_pipe_delivers_its_execution_records_into_the_configured_bucket(
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
+        forbid: &[TARGET_INVOCATION_STARTED, TARGET_INVOCATION_SUCCEEDED],
     })
     .await;
 }
@@ -1729,6 +1771,7 @@ async fn a_destination_naming_no_prefix_delivers_at_the_buckets_root() {
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
+        forbid: &[TARGET_INVOCATION_STARTED, TARGET_INVOCATION_SUCCEEDED],
     })
     .await;
 }
@@ -1750,12 +1793,14 @@ async fn a_trace_pipe_delivers_under_a_nested_prefix() {
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
+        forbid: &[EXECUTION_FAILED, TARGET_STAGE_FAILED],
     })
     .await;
 }
 
 /// Both destinations on one pipe: the level governs them alike, so the group and the bucket
-/// carry the same records of the same execution.
+/// carry the same records of the same execution — and an `INFO` pipe carries the steps it
+/// reached in both without the CALL records only the finest level admits.
 #[tokio::test]
 async fn a_pipe_naming_both_destinations_delivers_the_same_records_to_each() {
     the_bucket_holds_for(Delivered {
@@ -1769,6 +1814,46 @@ async fn a_pipe_naming_both_destinations_delivers_the_same_records_to_each() {
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
+        forbid: &[TARGET_INVOCATION_STARTED, TARGET_INVOCATION_SUCCEEDED],
+    })
+    .await;
+}
+
+/// The SAME two destinations at the FINEST level: the records the stage's own call adds over
+/// `INFO` are added to BOTH, because one `Level` governs every destination the configuration
+/// names.
+#[tokio::test]
+async fn a_trace_pipe_naming_both_destinations_adds_the_call_records_to_each() {
+    the_bucket_holds_for(Delivered {
+        case: "a-trace-s3-destination-beside-a-group",
+        level: "TRACE",
+        prefix: Some("pipe-logs"),
+        group_too: true,
+        expect: &[
+            EXECUTION_STARTED,
+            TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
+            TARGET_STAGE_SUCCEEDED,
+            EXECUTION_SUCCEEDED,
+        ],
+        forbid: &[EXECUTION_FAILED, TARGET_STAGE_FAILED],
+    })
+    .await;
+}
+
+/// The same two destinations at a level that admits only the FAILURES, over an execution that
+/// succeeds: neither destination receives anything, so the level governs them alike where it
+/// admits nothing just as where it admits every step.
+#[tokio::test]
+async fn an_error_pipe_whose_execution_succeeds_writes_to_neither_destination() {
+    the_bucket_holds_for(Delivered {
+        case: "an-error-s3-destination-beside-a-group",
+        level: "ERROR",
+        prefix: Some("pipe-logs"),
+        group_too: true,
+        expect: &[],
+        forbid: &[],
     })
     .await;
 }
@@ -1783,6 +1868,7 @@ async fn a_pipe_whose_logging_is_off_delivers_no_object() {
         prefix: Some("pipe-logs"),
         group_too: false,
         expect: &[],
+        forbid: &[],
     })
     .await;
 }

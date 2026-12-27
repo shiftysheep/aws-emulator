@@ -615,11 +615,22 @@ impl Caller {
     }
 }
 
-/// The principal this request speaks for, with the identity-based policies in force on it.
-pub(crate) fn caller<Eng: Send + Sync + 'static>(
+/// WHO the credential this request presented speaks for, as `sts:GetCallerIdentity` reports
+/// it: the session STS minted the access key id for, else the IAM user that owns the
+/// long-term key, else the account's own published credential (point 1 of the module docs).
+///
+/// `None` for a session credential whose validity window has run out — a credential that
+/// speaks for nobody.
+///
+/// The ONE reading of that question in this crate, so a request's principal is the same
+/// whichever surface asked: the gate that decides an invocation ([`caller`]), and the
+/// `AWS_IAM` authorizer of a function URL, which REPORTS the principal to the handler
+/// (`crate::service::function_url`). A credential minted for a role session therefore reaches
+/// a function URL as that session and not as whoever published the key.
+pub(crate) fn presented_identity<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> Caller {
+) -> Option<sts_store::Identity> {
     let access_key_id = ::emulator_server::extract_akid(&ctx.parts().headers);
     let identity = match sts_store::service_state(engine) {
         Some(sts) => sts_store::resolve_caller(
@@ -632,15 +643,47 @@ pub(crate) fn caller<Eng: Send + Sync + 'static>(
         // account's own published credential.
         None => Ok(sts_store::ambient_identity()),
     };
-    let identity = match identity {
-        Ok(identity) => identity,
-        // The session credential has expired, so it speaks for nobody: no documents, no
-        // principal spelling, and every action it asks for falls to the default deny. The key
-        // id it presented is NOT quoted back — this module echoes no value of the request —
-        // and in the assembled emulator the layer that authenticates a request refuses an
-        // expired credential before any handler runs.
-        Err(expired) => {
-            let _ = expired;
+    // The session credential has expired, so it speaks for nobody. The key id it presented is
+    // NOT quoted back — this module echoes no value of the request — and in the assembled
+    // emulator the layer that authenticates a request refuses an expired credential before any
+    // handler runs.
+    let identity = identity.ok()?;
+    // A LONG-TERM access key: STS's store holds SESSIONS, so its answer for a key it never
+    // minted is the account's ambient identity — but IAM's store maps an access key id to the
+    // user that owns it (`access_keys`, the map IAM's own `GetUser` resolves a caller
+    // through), so a request signed with one speaks for THAT user. A key the IAM store does
+    // not hold either really is the account's own published credential.
+    if identity.arn != sts_store::ambient_identity().arn {
+        return Some(identity);
+    }
+    let Some(iam) = iam_store::service_state(engine) else {
+        return Some(identity);
+    };
+    let store = iam.lock();
+    let owner = store
+        .access_keys
+        .get(&access_key_id)
+        .and_then(|record| store.users.get(&record.user_key));
+    Some(match owner {
+        Some(user) => sts_store::Identity {
+            user_id: user.user_id.clone(),
+            account: identity.account,
+            arn: user.arn.clone(),
+        },
+        None => identity,
+    })
+}
+
+/// The principal this request speaks for, with the identity-based policies in force on it.
+pub(crate) fn caller<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Caller {
+    let identity = match presented_identity(engine, ctx) {
+        Some(identity) => identity,
+        // A credential that speaks for nobody: no documents, no principal spelling, and every
+        // action it asks for falls to the default deny.
+        None => {
             return Caller {
                 arn: EXPIRED_CREDENTIAL_PRINCIPAL.to_string(),
                 principals: Vec::new(),
@@ -664,23 +707,6 @@ pub(crate) fn caller<Eng: Send + Sync + 'static>(
         return caller;
     };
     let store = iam.lock();
-    // A LONG-TERM access key: STS's store holds SESSIONS, so its answer for a key it never
-    // minted is the account's ambient identity — but IAM's store maps an access key id to the
-    // user that owns it (`access_keys`, the map IAM's own `GetUser` resolves a caller
-    // through), so a request signed with one speaks for THAT user and is judged on the user's
-    // policies rather than served as the account. A key the IAM store does not hold either
-    // really is the account's own published credential.
-    if caller.account_credential {
-        if let Some(user) = store
-            .access_keys
-            .get(&access_key_id)
-            .and_then(|record| store.users.get(&record.user_key))
-        {
-            caller.account_credential = false;
-            caller.arn = user.arn.clone();
-            caller.principals = vec![user.arn.clone()];
-        }
-    }
     // Which IAM identity the principal's policies are held under is read through the tree's
     // shared readings of a principal ARN.
     if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&caller.arn)

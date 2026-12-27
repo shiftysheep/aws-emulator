@@ -2519,19 +2519,21 @@ fn one_class_of_refused_token_takes_one_shape_whichever_read_answers_it() {
 }
 
 /// Both paginated reads frame the position inside their `nextToken` by ONE rule — a version
-/// tag, then the fields of the position — and each read un-frames its own position by the
-/// number of fields it writes, so a payload framed over any other count names no position of
-/// it. That is what tells one read's position from its sibling's, and it is decided by the
-/// framing the two share rather than by a layout either module declares for itself.
+/// tag, the READ the position belongs to, then the fields of that read's position — so a
+/// payload framed for the other read, or over another field count, names no position of it.
+/// That is what tells one read's position from its sibling's, and it is decided by the
+/// framing the two share rather than by a layout either module declares for itself: the two
+/// frame the same number of fields, so the read a position names is what separates them.
 ///
 /// Every row below is a position framed through that shared rule under the store's OWN key,
 /// so the authenticator accepts all of them and what each read answers is decided by the
-/// framing alone. The rows span what the rule generalises over: the field count framed (what
-/// the list read writes, what the search read writes, fewer, and more). Each count is sent to
-/// BOTH reads, so the one it belongs to serves it and the other answers the single
-/// `CannotParse` verdict the framing gives.
+/// framing alone. The rows span what the rule generalises over: the read a position is framed
+/// for (each read's own position framed for itself and for its sibling) and the field count
+/// framed (what each read writes, fewer, and more). Every row is sent to BOTH reads, so at
+/// most the read it belongs to serves it and the other answers the single `CannotParse`
+/// verdict the framing gives.
 #[tokio::test]
-async fn a_position_framed_over_another_field_count_names_no_page_of_either_read() {
+async fn a_position_framed_for_another_read_or_field_count_names_no_page_of_either_read() {
     let (router, engine) = seeded_router_with_engine();
     let key = store_token_key(&engine);
 
@@ -2545,26 +2547,95 @@ async fn a_position_framed_over_another_field_count_names_no_page_of_either_read
     let mut search_request = search_body(BULK_REGISTRY, BULK_QUERY, Some(KEYWORD));
     search_request["maxResults"] = json!(BULK_PAGE);
 
-    // The fields each read frames a position of its own over: the registry a walk belongs to
-    // and the record its page stopped on, and a search's expiry, served count and digest.
-    let list_position: [&str; 2] = [REGISTRY, DISCOVERABLE[0]];
+    // The fields the LIST read frames a position of its own over, read out of a token it
+    // just issued for the unfiltered walk over [`REGISTRY`] — so the rows carry the position
+    // that read really mints, the digest of the filters the page was cut with included,
+    // rather than a layout this test spells for it.
+    let issued = list_token(&router, REGISTRY).await;
+    let minted = page_tokens::payload(&key, &issued)
+        .unwrap_or_else(|| panic!("an issued token's position reads back under the store's key"));
+    let spelled: Vec<&str> = minted.split(':').collect();
+    assert_eq!(
+        spelled.first().map(|tag| format!("{tag}:")).as_deref(),
+        Some(TOKEN_PREFIX),
+        "a minted position must open with this service's version tag, got {minted:?}"
+    );
+    assert_eq!(
+        spelled.get(1).copied(),
+        Some(page_tokens::LIST_POSITION),
+        "a minted list position must name the read it belongs to, got {minted:?}"
+    );
+    let list_position: Vec<&str> = spelled[2..].to_vec();
+    assert_eq!(
+        list_position.last().copied(),
+        Some(DISCOVERABLE[0]),
+        "the position must name the record the page stopped on, got {minted:?}"
+    );
+
     let search_position: [&str; 3] = [
         expires_at.as_str(),
         served.as_str(),
         fingerprint.as_str(),
     ];
-    let fewer: [&str; 1] = [REGISTRY];
-    let more: [&str; 4] = [REGISTRY, DISCOVERABLE[0], expires_at.as_str(), "0"];
+    let mut fewer: Vec<&str> = list_position.clone();
+    fewer.truncate(1);
+    let mut more: Vec<&str> = list_position.clone();
+    more.push("0");
 
-    let framings: [(&str, &[&str]); 4] = [
-        ("a position of two fields", &list_position),
-        ("a position of three fields", &search_position),
-        ("a position of one field", &fewer),
-        ("a position of four fields", &more),
+    // (case, the read the position is framed for, its fields, the read that must serve it)
+    let framings: [(&str, &str, &[&str], Option<&str>); 8] = [
+        (
+            "the list read's own position, framed for it",
+            page_tokens::LIST_POSITION,
+            &list_position,
+            Some(page_tokens::LIST_POSITION),
+        ),
+        (
+            "the list read's own position, framed for the search read",
+            page_tokens::SEARCH_POSITION,
+            &list_position,
+            None,
+        ),
+        (
+            "the search read's own position, framed for it",
+            page_tokens::SEARCH_POSITION,
+            &search_position,
+            Some(page_tokens::SEARCH_POSITION),
+        ),
+        (
+            "the search read's own position, framed for the list read",
+            page_tokens::LIST_POSITION,
+            &search_position,
+            None,
+        ),
+        (
+            "a position of one field, framed for the list read",
+            page_tokens::LIST_POSITION,
+            &fewer,
+            None,
+        ),
+        (
+            "a position of one field, framed for the search read",
+            page_tokens::SEARCH_POSITION,
+            &fewer,
+            None,
+        ),
+        (
+            "a position of one field more than either read frames, for the list read",
+            page_tokens::LIST_POSITION,
+            &more,
+            None,
+        ),
+        (
+            "a position of one field more than either read frames, for the search read",
+            page_tokens::SEARCH_POSITION,
+            &more,
+            None,
+        ),
     ];
 
-    for (case, fields) in framings {
-        let token = page_tokens::framed(&key, fields);
+    for (case, framed_for, fields, served_by) in framings {
+        let token = page_tokens::framed(&key, framed_for, fields);
 
         let (status, body) = post(
             &router,
@@ -2572,12 +2643,11 @@ async fn a_position_framed_over_another_field_count_names_no_page_of_either_read
             &json!({ "nextToken": token, "maxResults": 1 }),
         )
         .await;
-        if fields.len() == list_position.len() {
+        if served_by == Some(page_tokens::LIST_POSITION) {
             assert_eq!(
                 status, 200,
-                "case {case:?}: the list read frames its position over {} fields, so it must \
-                 resume this one, got {status}: {body}",
-                list_position.len()
+                "case {case:?}: the list read must resume the position it frames, got \
+                 {status}: {body}"
             );
             assert_eq!(
                 record_ids(case, &body),
@@ -2597,12 +2667,11 @@ async fn a_position_framed_over_another_field_count_names_no_page_of_either_read
         let mut request = search_request.clone();
         request["nextToken"] = json!(token);
         let (status, response) = post(&router, SEARCH_PATH, &request).await;
-        if fields.len() == search_position.len() {
+        if served_by == Some(page_tokens::SEARCH_POSITION) {
             assert_eq!(
                 status, 200,
-                "case {case:?}: the search read frames its position over {} fields, so it must \
-                 resume this one, got {status}: {response}",
-                search_position.len()
+                "case {case:?}: the search read must resume the position it frames, got \
+                 {status}: {response}"
             );
             assert!(
                 !record_ids(case, &response).is_empty(),
@@ -2618,4 +2687,241 @@ async fn a_position_framed_over_another_field_count_names_no_page_of_either_read
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// RULE 10: what a paginated read's `nextToken` NAMES.
+//
+// A resumption token names a position in ONE result set, so every input member that SELECTS
+// that set is part of the position and a request changing any of them may not resume with
+// it: the position would index into a record set the request did not ask for, and every
+// record of that set sorting below it would be served by no page of the walk. The members
+// that merely SIZE the page are no part of the position, so `maxResults` may differ from
+// page to page as any paginated read allows.
+//
+// For the list read the selecting members are the registry whose records are walked and the
+// `filters` those records are admitted by; for the sibling search read they are the four its
+// `nextToken` doc names, pinned above.
+// ---------------------------------------------------------------------------
+
+/// The rule a request replaying a LIST token under other filters broke: the filters a page
+/// was cut with select the record set its position indexes into, so a walk is resumed only by
+/// a request repeating them.
+const TOKEN_OTHER_FILTERS: &str = "the request must repeat the filters of the request this \
+                                   pagination token was returned for.";
+
+/// The dimension one filter may narrow to a SET of values, and the one it narrows to exactly
+/// one — read off the model's own set of filter names, so the rows below name no dimension by
+/// hand.
+fn dimension_admitting(a_set: bool) -> &'static str {
+    REGISTRY_RECORD_FILTER_NAME_VALUES
+        .iter()
+        .copied()
+        .find(|name| admits_a_set_of_values(name) == a_set)
+        .unwrap_or_else(|| {
+            panic!("RegistryRecordFilterName must declare a dimension admitting a_set={a_set}")
+        })
+}
+
+/// The page the list read of [`FILTER_TABLE_REGISTRY`] answers `body` with.
+async fn list_page(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+    post(router, &list_path(FILTER_TABLE_REGISTRY), body).await
+}
+
+/// THE RULE: a list `nextToken` names the WALK it was issued for — the registry and the
+/// filters the page it names was cut with — so a request that changes the filters mid-walk is
+/// refused instead of being served a page cut from another record set at a position
+/// established in this one, while a request that asks for the same records resumes however it
+/// spelled its filters and at whatever page size.
+///
+/// The rows span what the rule generalises over: a replay repeating the selection (the same
+/// filters, at another page size, with the filters in the other order, with one filter's
+/// values in the other order, and with a filter repeated — all of which admit exactly the same
+/// records) and a replay selecting other records (the filters dropped altogether, one of the
+/// two dropped, one narrowed to another value, and one widened and narrowed by a value).
+#[tokio::test]
+async fn a_list_token_resumes_only_the_filters_the_walk_was_cut_with() {
+    let rows = dimension_rows();
+    let router = dimension_router(&rows);
+    let set_dimension = dimension_admitting(true);
+    let single_dimension = dimension_admitting(false);
+
+    // A walk over the records of ONE value of the single-valued dimension, narrowed to the
+    // values the set-valued dimension reads off them: a record set of more than one record,
+    // so its first page carries a token at all.
+    let narrowed_to = admissible_value(single_dimension);
+    let admitted: Vec<&str> = rows
+        .iter()
+        .filter(|row| row_carries(row, single_dimension, narrowed_to))
+        .flat_map(|row| row.descriptor_keys.clone())
+        .collect();
+    let walk: Vec<String> = rows
+        .iter()
+        .filter(|row| {
+            row_carries(row, single_dimension, narrowed_to)
+                && admitted
+                    .iter()
+                    .any(|value| row_carries(row, set_dimension, value))
+        })
+        .map(|row| row.record_id.clone())
+        .collect();
+    assert!(
+        walk.len() > 1,
+        "the walk must span more than one page of one record, got {walk:?}"
+    );
+
+    let selection = json!([
+        filter(single_dimension, &[narrowed_to]),
+        filter(set_dimension, &admitted),
+    ]);
+    let first = json!({ "maxResults": 1, "filters": selection });
+    let (status, body) = list_page(&router, &first).await;
+    assert_eq!(
+        status, 200,
+        "the first page of the filtered walk must be 200, got {status}: {body}"
+    );
+    assert_eq!(
+        record_ids("the first page of the filtered walk", &body),
+        vec![walk[0].clone()],
+        "the first page must carry the first record the filters admit, got {body}"
+    );
+    let token = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the first page must carry a token: {body}"))
+        .to_string();
+
+    // A value of the set-valued dimension the walk's records do NOT carry, so adding or
+    // removing it selects another record set.
+    let outside = dimension_values(set_dimension)
+        .into_iter()
+        .find(|value| !admitted.contains(value))
+        .unwrap_or_else(|| panic!("{set_dimension} must have a value the walk does not admit"));
+    let mut widened: Vec<&str> = admitted.clone();
+    widened.push(outside);
+    let other_value = dimension_values(single_dimension)
+        .into_iter()
+        .find(|value| *value != narrowed_to)
+        .unwrap_or_else(|| panic!("{single_dimension} must have more than one value"));
+
+    // (case, the body the token is replayed with, whether the walk is resumed)
+    let replays: [(&str, Value, bool); 9] = [
+        ("the same filters", first.clone(), true),
+        (
+            "the same filters at another page size, which the token does not name",
+            json!({ "maxResults": walk.len(), "filters": selection }),
+            true,
+        ),
+        (
+            "the same filters in the other order, which admits the same records",
+            json!({ "maxResults": 1, "filters": [
+                filter(set_dimension, &admitted),
+                filter(single_dimension, &[narrowed_to]),
+            ] }),
+            true,
+        ),
+        (
+            "one filter's values in the other order, which admits the same records",
+            json!({ "maxResults": 1, "filters": [
+                filter(single_dimension, &[narrowed_to]),
+                filter(set_dimension, &admitted.iter().rev().copied().collect::<Vec<_>>()),
+            ] }),
+            true,
+        ),
+        (
+            "a filter repeated, which narrows the same dimension to the same values",
+            json!({ "maxResults": 1, "filters": [
+                filter(single_dimension, &[narrowed_to]),
+                filter(set_dimension, &admitted),
+                filter(set_dimension, &admitted),
+            ] }),
+            true,
+        ),
+        (
+            "no filters at all, which admits every discoverable record",
+            json!({ "maxResults": 1 }),
+            false,
+        ),
+        (
+            "one of the two filters dropped",
+            json!({ "maxResults": 1, "filters": [filter(single_dimension, &[narrowed_to])] }),
+            false,
+        ),
+        (
+            "one filter narrowed to another value",
+            json!({ "maxResults": 1, "filters": [
+                filter(single_dimension, &[other_value]),
+                filter(set_dimension, &admitted),
+            ] }),
+            false,
+        ),
+        (
+            "one filter widened by a value the walk does not admit",
+            json!({ "maxResults": 1, "filters": [
+                filter(single_dimension, &[narrowed_to]),
+                filter(set_dimension, &widened),
+            ] }),
+            false,
+        ),
+    ];
+
+    for (case, mut body, is_resumed) in replays {
+        body["nextToken"] = json!(token);
+        let (status, response) = list_page(&router, &body).await;
+        if is_resumed {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a replay asking for the same records must resume the walk, got \
+                 {status}: {response}"
+            );
+            let served = record_ids(case, &response);
+            assert_eq!(
+                served.first(),
+                Some(&walk[1]),
+                "case {case:?}: the walk must resume strictly after the record its first page \
+                 stopped on, got {served:?}"
+            );
+            continue;
+        }
+        assert_token_refused(case, TokenClass::NotResumable(TOKEN_OTHER_FILTERS), status, &response);
+    }
+
+    // The mirror: a token issued for an UNFILTERED walk names that walk too, so it is resumed
+    // by a request carrying no filters and refused for one that narrows the records.
+    let (status, body) = list_page(&router, &json!({ "maxResults": 1 })).await;
+    assert_eq!(
+        status, 200,
+        "the first page of the unfiltered walk must be 200, got {status}: {body}"
+    );
+    let unfiltered_first = record_ids("the first page of the unfiltered walk", &body);
+    let unfiltered_token = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the first page must carry a token: {body}"))
+        .to_string();
+    let (status, response) = list_page(
+        &router,
+        &json!({ "maxResults": 1, "nextToken": unfiltered_token, "filters": selection }),
+    )
+    .await;
+    assert_token_refused(
+        "a token issued for an unfiltered walk, replayed under filters",
+        TokenClass::NotResumable(TOKEN_OTHER_FILTERS),
+        status,
+        &response,
+    );
+    let (status, response) = list_page(
+        &router,
+        &json!({ "maxResults": 1, "nextToken": unfiltered_token }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a token issued for an unfiltered walk must resume it, got {status}: {response}"
+    );
+    let resumed = record_ids("the unfiltered walk resumed", &response);
+    assert!(
+        resumed.first().is_some_and(|record| unfiltered_first
+            .first()
+            .is_some_and(|stopped_on| record > stopped_on)),
+        "the unfiltered walk must resume strictly after {unfiltered_first:?}, got {resumed:?}"
+    );
 }

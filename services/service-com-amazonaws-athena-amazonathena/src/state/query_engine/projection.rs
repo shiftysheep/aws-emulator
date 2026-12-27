@@ -77,6 +77,13 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     // epoch addresses.
     ("date_parse", ColumnType::Timestamp),
     ("from_unixtime", ColumnType::Timestamp),
+    // The same pair under the JVM datetime formatter's own pattern notation:
+    // `format_datetime(timestamp, format) → varchar` renders an instant by one and
+    // `parse_datetime(string, format) → timestamp with time zone` reads one under it — the
+    // zoned type for the same reason `from_iso8601_timestamp`'s is zoned, the reading
+    // carrying the offset its text may state.
+    ("format_datetime", ColumnType::VarChar),
+    ("parse_datetime", ColumnType::ZonedTimestamp),
     // The COLLECTION readings of the same reference whose own signature fixes a type whatever
     // collection they are given (see [`super::trino_collections`]): `cardinality(x) → bigint`
     // and `array_position(x, element) → bigint` answer a count and a position,

@@ -6,7 +6,7 @@
 //! address a CLIENT is handed: a client takes that value and sends its traffic to it.
 //!
 //! RULE: `LoadBalancer$DNSName` carries the one value a client of THAT load balancer can reach
-//! it by, and for a load balancer this emulator serves clients OUTSIDE this process that is the
+//! it by, and for every load balancer this emulator opens a socket for that is the
 //! `host:port` of a socket of
 //! its own, opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns the
 //! socket, the bind interface and the port range) and reported as
@@ -26,19 +26,19 @@
 //! The SCHEME decides who those clients are — "the nodes of an Internet-facing load balancer
 //! have public IP addresses", while "the nodes of an internal load balancer have only private
 //! IP addresses", so "internal load balancers can route requests only from clients with access
-//! to the VPC for the load balancer" — and that is what decides WHICH of the two values is
-//! published ([`super::mint_load_balancer`], the one writer of the member): every client of an
-//! INTERNAL load balancer is one inside the emulated network, which this emulator both serves
-//! and resolves names for, so such a load balancer publishes the NAME Elastic Load Balancing's
-//! own form gives it, as the member is documented — a host with no port. A client of any other
-//! load balancer sits outside this process and resolves no name this emulator minted, so that
-//! load balancer publishes the socket. The NAME is kept BESIDE the address in either case
+//! to the VPC for the load balancer" — and so WHICH ADDRESSES this load balancer's nodes answer
+//! at ([`super::published_names`]). It decides nothing about the published member: EVERY load
+//! balancer publishes the socket ([`super::mint_load_balancer`], the one writer of the member),
+//! because the member is the one address a client is HANDED and a client dials the value as it
+//! stands. A client of an INTERNAL load balancer is one inside the emulated network, and this
+//! emulator serves that client at the very same socket
+//! ([`::service_common::dialable_data_planes`]), so it too reaches the load balancer by the value
+//! the control plane published. The NAME is kept BESIDE the address in either case
 //! ([`super::LoadBalancerRecord::published_host`]): the name is what every resolver of this
 //! emulator answers with this load balancer's nodes ([`super::published_names`]) and what a
 //! request carrying it as its host is answered by ([`crate::service::data_plane`]). What a
 //! client of this emulator DIALS is the socket's own `host:port`, which is the address recorded
-//! as one this emulator serves ([`super::LoadBalancerRecord::served_authority`]) whichever value
-//! the control plane published.
+//! as one this emulator serves ([`super::LoadBalancerRecord::served_authority`]).
 //!
 //! A load balancer of an engine that vends no listener at all has no socket to publish, and then
 //! the name this service minted is published ([`super::load_balancer_dns_name`], over the zone

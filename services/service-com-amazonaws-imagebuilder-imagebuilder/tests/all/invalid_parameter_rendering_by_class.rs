@@ -15,18 +15,18 @@
 //! `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
 //! `@httpError` 400) naming the parameter as the API addresses it and the requirement its value
-//! had to satisfy, with the value itself withheld — in ONE rendering, the sentence `The value
-//! supplied for parameter '<member>' is not valid. <requirement>`, whichever CLASS established the
-//! refusal: a requirement of the REQUEST (a modelled constraint, a
-//! document the request carried, an opaque page token, the Amazon SNS topic a configuration names)
-//! and a requirement about the ACCOUNT — the instance profile it has to already
-//! hold — are stated alike.
+//! had to satisfy, with the value itself withheld — in the rendering the CLASS that established
+//! the refusal is recorded in: a requirement of the REQUEST (a modelled constraint, a
+//! document the request carried, an opaque page token, the Amazon SNS topic a configuration names,
+//! whose own service's answer this service relays) in the sentence `The value
+//! supplied for parameter '<member>' is not valid. <requirement>`, and the requirement about the
+//! ACCOUNT — the IAM instance profile it has to already
+//! hold — in the colon rendering `Invalid parameter value for <member>: <requirement>`.
 //!
-//! What the class contributes is therefore the REQUIREMENT, the one part of the sentence that is
-//! neither fixed text nor the member: the SAME
-//! member, `instanceProfileName`, reports the lookup's requirement when the lookup places it, and
-//! its own expression when its modelled `@pattern` does,
-//! so neither follows the member or the operation.
+//! What the class contributes is therefore both the REQUIREMENT and the rendering it is stated
+//! in, and neither follows the member or the operation: the SAME
+//! member, `instanceProfileName`, reports the lookup's requirement in the colon rendering when the
+//! lookup places it, and its own expression in the sentence when its modelled `@pattern` does.
 //!
 //! The rows span what the rule generalises over: which class established the refusal (an IAM
 //! lookup, an Amazon SNS lookup, a modelled `@pattern`, an opaque page token), which operation
@@ -97,10 +97,11 @@ fn sentence_rendering(member: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{member}' is not valid. {requirement}")
 }
 
-/// The rendering every refused parameter value of this service is stated in, whichever class
-/// established it. Spelled out here for the same reason.
+/// The rendering every refused parameter value whose requirement is about the ACCOUNT — that it
+/// already hold the IAM instance profile the value names — is stated in: the member bare, then
+/// the requirement after a colon. Spelled out here for the same reason.
 fn member_rendering(member: &str, requirement: &str) -> String {
-    sentence_rendering(member, requirement)
+    format!("Invalid parameter value for {member}: {requirement}")
 }
 
 /// One emulator: imagebuilder, IAM and Amazon SNS on a single shared engine behind the
@@ -524,8 +525,8 @@ async fn each_invalid_parameter_class_states_the_requirement_it_is_recorded_with
 }
 
 /// RULE, read the way a CLIENT reads it: whichever class established a refusal, the parameter
-/// it names is recoverable from the sentence it carries, so automation recovers WHICH
-/// input was rejected without having seen the refusal before.
+/// it names is recoverable from the rendering that class is recorded in, so automation recovers
+/// WHICH input was rejected without having seen the refusal before.
 #[tokio::test]
 async fn a_client_recovers_the_refused_member_from_the_refusal_sentence() {
     let router = emulator();
@@ -538,8 +539,8 @@ async fn a_client_recovers_the_refused_member_from_the_refusal_sentence() {
             "the instance profile the account has to already hold",
             create_body("reading-row-0", ABSENT_PROFILE, None, "rdtok-0"),
             PROFILE_MEMBER,
-            "The value supplied for parameter '",
-            "' is not valid. ",
+            "Invalid parameter value for ",
+            ": ",
         ),
         (
             "a value the member's own pattern does not admit",

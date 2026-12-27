@@ -36,8 +36,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{
-    call, call_in_region, create_vault, create_vault_in, error_code, router, start_job, string_at,
-    ACCOUNT, PAST_SETTLE, REGION,
+    call, call_in_region, completed_recovery_point, create_vault, create_vault_in, error_code,
+    router, router_with_engine, start_job, string_at, ACCOUNT, PAST_SETTLE, REGION,
 };
 
 /// The source vault every case backs a resource up into.
@@ -144,7 +144,9 @@ async fn settled_source_point(router: &MultiServiceRouter, resource_arn: &str) -
         "setup {resource_arn:?}: StartBackupJob should succeed, got {status} {started:?}"
     );
     let arn = string_at(&started, "RecoveryPointArn");
-    std::thread::sleep(PAST_SETTLE);
+    // The backup settles a span after the start that accepted it, so the point it wrote is
+    // looked at again until it reports the completion the clock owes it.
+    completed_recovery_point(router, resource_arn, SOURCE_VAULT, &arn).await;
     arn
 }
 
@@ -333,7 +335,7 @@ async fn a_started_copy_job_is_stored_and_read_back_from_the_destination_vault()
 /// condition: 400 `ResourceNotFoundException` — and nothing is copied.
 #[tokio::test]
 async fn a_copy_that_names_no_stored_resource_is_refused_as_not_found() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     create_both_vaults(&router, REGION).await;
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
     let stored = settled_source_point(&router, &resource).await;
@@ -351,6 +353,10 @@ async fn a_copy_that_names_no_stored_resource_is_refused_as_not_found() {
     .await;
     assert_eq!(status, 200, "setup: the second StartBackupJob should succeed");
     let unfinished = string_at(&running, "RecoveryPointArn");
+    // The backup this emulator performs is in flight for the span it settles after; the row
+    // about a point whose backup has NOT finished holds that backup open, so it stays
+    // unfinished for as long as the case needs.
+    crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &unfinished);
 
     let fabricated = format!("arn:aws:backup:{REGION}:{ACCOUNT}:recovery-point:does-not-exist");
     let destination = vault_arn(REGION, DESTINATION_VAULT);

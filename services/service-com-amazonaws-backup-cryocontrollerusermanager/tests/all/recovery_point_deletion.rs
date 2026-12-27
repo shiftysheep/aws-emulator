@@ -29,7 +29,6 @@
 //! past the retention its lifecycle sets (a retention is counted in days, so no
 //! test can wait one out).
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -37,28 +36,16 @@ use service_com_amazonaws_backup_cryocontrollerusermanager::ComAmazonawsBackupCr
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{
-    call, create_vault, error_code, start_job, string_at, ACCOUNT, PAST_SETTLE, REGION,
+    call, completed_recovery_point, create_vault, error_code, start_job, string_at, ACCOUNT, REGION,
 };
+/// Re-exported so the sibling suites that reached the router-and-engine seam through this
+/// module keep doing so: it lives beside the rest of the shared harness now
+/// (`crate::vault_and_backup_job::router_with_engine`), rather than in a second copy here.
+pub(crate) use crate::vault_and_backup_job::router_with_engine;
 
 /// Seconds in a day, for aging a stored recovery point by whole days — the unit
 /// `Lifecycle`'s day counts are expressed in.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
-
-/// The router plus the engine it was built on, so a case can age the state the
-/// handlers read. The shared `router()` keeps no handle on its engine.
-///
-/// `pub(crate)` so the sibling suite covering the recovery-point READ
-/// (`recovery_point_read.rs`) ages a stored point through the same seam rather
-/// than growing a second copy of it.
-pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_backup_cryocontrollerusermanager::EmulatedService::new(engine.clone()),
-    );
-    (router, engine)
-}
 
 /// `DELETE /backup-vaults/{BackupVaultName}/recovery-points/{RecoveryPointArn}`,
 /// as the model binds this operation.
@@ -132,7 +119,9 @@ pub(crate) async fn start_point(
 /// after the backup started, and a read materialises it — with room well past that span, so
 /// a case never turns on how fast the host runs. A read of a point whose backup is still
 /// running is refused exactly as a read of one that does not exist is, so an unsettled
-/// point is simply looked at again.
+/// point is simply looked at again
+/// ([`crate::vault_and_backup_job::completed_recovery_point`], this crate's one
+/// look-again-until-it-holds wait for a finished backup).
 ///
 /// `pub(crate)` for the sibling suites whose subject is what a client does with a FINISHED
 /// recovery point rather than the backup that wrote it.
@@ -141,32 +130,20 @@ pub(crate) async fn completed_point(
     vault: &str,
     resource_arn: &str,
 ) -> String {
-    let arn = start_point(router, vault, resource_arn, None).await;
-    for _ in 0..POINT_POLLS {
-        let (status, read) = call(
-            router,
-            "GET",
-            &format!("/backup-vaults/{vault}/recovery-points/{arn}"),
-            None,
-        )
-        .await;
-        if status == 200 && string_at(&read, "Status") == POINT_STATUS_COMPLETED {
-            return arn;
-        }
-        ::tokio::time::sleep(POINT_POLL_WAIT).await;
-    }
-    panic!(
-        "setup {resource_arn:?}: the recovery point {arn} never became readable and completed"
-    );
+    completed_point_with(router, vault, resource_arn, None).await
 }
 
-/// `RecoveryPointStatus` of a point whose backup has finished (model enum
-/// `RecoveryPointStatus`).
-const POINT_STATUS_COMPLETED: &str = "COMPLETED";
-
-/// How long [`completed_point`] waits in all, and how long each look waits before the next.
-const POINT_POLLS: usize = 150;
-const POINT_POLL_WAIT: Duration = Duration::from_millis(100);
+/// The same, for a backup stored under the `Lifecycle` literal `lifecycle`.
+pub(crate) async fn completed_point_with(
+    router: &MultiServiceRouter,
+    vault: &str,
+    resource_arn: &str,
+    lifecycle: Option<&str>,
+) -> String {
+    let arn = start_point(router, vault, resource_arn, lifecycle).await;
+    completed_recovery_point(router, resource_arn, vault, &arn).await;
+    arn
+}
 
 /// Move a stored recovery point's creation instant `days` into the past, so the
 /// retention its lifecycle sets has already elapsed.
@@ -243,8 +220,7 @@ async fn a_stored_recovery_point_is_deleted_and_every_later_read_reports_it_abse
             status, 200,
             "case {case:?}: setup CreateBackupVault should succeed, got {status} {created:?}"
         );
-        let arn = start_point(&router, "delete-rp", &resource_arn, lifecycle).await;
-        std::thread::sleep(PAST_SETTLE);
+        let arn = completed_point_with(&router, "delete-rp", &resource_arn, lifecycle).await;
 
         let points = listed_points(&router, "delete-rp").await;
         assert_eq!(
@@ -316,11 +292,16 @@ async fn a_pair_that_names_no_stored_recovery_point_is_one_refusal() {
         );
     }
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-    let stored = start_point(&router, "holder", &resource, Some(r#"{"DeleteAfterDays":7}"#)).await;
+    let stored = completed_point_with(
+        &router,
+        "holder",
+        &resource,
+        Some(r#"{"DeleteAfterDays":7}"#),
+    )
+    .await;
     // A point of "other" that is then deleted, so a later case can address an ARN
     // this account held and no longer does.
-    let gone = start_point(&router, "other", &resource, None).await;
-    std::thread::sleep(PAST_SETTLE);
+    let gone = completed_point(&router, "other", &resource).await;
     let (status, _) = delete_point(&router, "other", &gone).await;
     assert_eq!(status, 200, "setup: the second point should be deletable");
 
@@ -384,15 +365,18 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
     ];
 
     for resource in resources {
-        let (router, _engine) = router_with_engine();
+        let (router, engine) = router_with_engine();
         let (status, created) = create_vault(&router, "unsettled", "{}").await;
         assert_eq!(
             status, 200,
             "case {resource:?}: setup CreateBackupVault should succeed, got {status} {created:?}"
         );
         let arn = start_point(&router, "unsettled", &resource, None).await;
+        // A started backup is in flight only for the span it settles after, so the case about
+        // one still being performed holds that backup open for as long as it needs.
+        crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &arn);
 
-        // Straight after the start the backup is still running.
+        // While the backup is still running.
         let (status, refused) = delete_point(&router, "unsettled", &arn).await;
         assert_eq!(
             (
@@ -414,7 +398,7 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
             "case {resource:?}: the reserved point is still stored, got {points:?}"
         );
 
-        std::thread::sleep(PAST_SETTLE);
+        crate::vault_and_backup_job::release_held_point_backup(&engine, &arn);
         let (status, deleted) = delete_point(&router, "unsettled", &arn).await;
         assert_eq!(
             (status, error_code(&deleted).as_str()),
@@ -462,8 +446,7 @@ async fn a_recovery_point_arn_that_is_not_an_arn_is_a_bad_parameter_value() {
         "setup: CreateBackupVault should succeed, got {status} {created:?}"
     );
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-    let stored = start_point(&router, "bad-arn", &resource, None).await;
-    std::thread::sleep(PAST_SETTLE);
+    let stored = completed_point(&router, "bad-arn", &resource).await;
 
     for (case, value) in cases {
         let (status, refused) = delete_point(&router, "bad-arn", &value).await;
@@ -599,8 +582,7 @@ async fn a_vault_lock_retains_a_recovery_point_until_its_retention_elapses() {
                 "case {case:?}: setup PutBackupVaultLockConfiguration should succeed, got {status} {applied:?}"
             );
         }
-        let arn = start_point(&router, "locked-vault", &resource, lifecycle).await;
-        std::thread::sleep(PAST_SETTLE);
+        let arn = completed_point_with(&router, "locked-vault", &resource, lifecycle).await;
         age_point(&engine, &arn, aged_days);
 
         let (status, answered) = delete_point(&router, "locked-vault", &arn).await;

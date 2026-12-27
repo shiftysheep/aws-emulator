@@ -30,8 +30,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::CLUSTER_ARN_MEMBER;
 
 use crate::kafka_harness::{
-    hold_until, pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Owed,
-    Reply, HELD_WINDOW,
+    hold_until, pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest,
+    Emulator, Owed, Reply, HELD_WINDOW,
 };
 
 /// `CreateClusterV2`'s URI, per the model's `http` binding on that operation.
@@ -138,7 +138,10 @@ async fn assert_delete_refused(
 }
 
 /// Assert the delete `arn` now accepts: 200, the cluster's own ARN, `DELETING`,
-/// and every later reader answering as if the cluster never existed.
+/// the cluster still resolvable IN that state — the deletion is asynchronous, so
+/// a client polling it has to be able to read the cluster it is waiting on — and
+/// every later reader answering the absence once the removal the clock owed has
+/// fallen due.
 async fn assert_delete_accepted(emulator: &Emulator, case: &str, arn: &str) {
     let reply = delete(emulator, arn, None).await;
     assert_eq!(
@@ -155,11 +158,24 @@ async fn assert_delete_accepted(emulator: &Emulator, case: &str, arn: &str) {
         "case {case}: expected the deleted cluster reported DELETING, got {}",
         reply.body
     );
+    // The state the delete answered with is one a read corroborates: the cluster is
+    // still this endpoint's, reported in the state it is leaving through.
+    let reading = describe_v2(emulator, arn).await;
+    assert_eq!(
+        (reading.status, reading.at("/clusterInfo/state").as_str()),
+        (200, Some("DELETING")),
+        "case {case}: expected the read after the delete to report DELETING, got {} {}",
+        reading.status,
+        reading.body
+    );
+    // And once the removal is due the reader answers the absence. Polled for the
+    // condition rather than waited out.
+    poll_until_deleted(emulator, arn, case).await;
     let described = describe_v2(emulator, arn).await;
     assert_eq!(
         (described.status, described.error_code()),
         (404, "NotFoundException"),
-        "case {case}: expected a 404 after the accepted delete, got {} {}",
+        "case {case}: expected a 404 once the deletion completed, got {} {}",
         described.status,
         described.body
     );

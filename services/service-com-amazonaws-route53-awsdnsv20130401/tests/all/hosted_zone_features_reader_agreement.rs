@@ -5,18 +5,18 @@
 //! so the create, the single read and the comment update all report the same container for
 //! the same zone — and what it carries is the status of each feature the zone has, which
 //! for accelerated recovery is the setting an accepted `UpdateHostedZoneFeatures` left and
-//! the OFF status until one does.
+//! NO member at all until one does.
 //!
 //! Two halves follow from that:
 //!
-//! 1. The three readers agree about `AcceleratedRecoveryStatus` — the off status while
-//!    nothing has configured the feature, the moving status while an accepted
+//! 1. The three readers agree about `AcceleratedRecoveryStatus` — absent while nothing has
+//!    configured the feature, the moving status while an accepted
 //!    `UpdateHostedZoneFeatures` is propagating and the settled one afterwards — so a
 //!    client reads the same feature state off any of them.
 //! 2. The optional container is serialised for EVERY zone, because "the features
 //!    configuration for the hosted zone" is something every zone has: a public zone's
 //!    carries the Change History status its tier decides, the guardrail set and the
-//!    accelerated-recovery status it is in, while a PRIVATE
+//!    accelerated-recovery status of any setting it holds, while a PRIVATE
 //!    zone's carries the public-DNS fallback status — the feature "supported only for private
 //!    hosted zones" — beside the same Change History status and the guardrails that apply to
 //!    it.
@@ -75,9 +75,9 @@ impl ZoneRow {
     }
 
     /// The status every single-zone projection of this row's zone must report once it is in
-    /// `state`: the status of the SETTING an accepted update left, the OFF status while
-    /// nothing has configured the feature, and NOTHING at all for a private zone, the
-    /// feature not being configurable on it.
+    /// `state`: the status of the SETTING an accepted update left, and NOTHING at all for a
+    /// zone that holds no setting — a zone nothing configured and a private one, the feature
+    /// not being configurable on it, alike.
     fn expected_status(&self, state: &FeatureState) -> Option<&'static str> {
         if self.private {
             return None;
@@ -148,7 +148,7 @@ fn feature_states() -> [FeatureState; 5] {
             case: "nothing ever configured the feature",
             updates: &[],
             settles_at: None,
-            reported: Some(ACCELERATED_RECOVERY_DISABLED),
+            reported: None,
         },
         FeatureState {
             case: "an accepted enable that just started",
@@ -317,7 +317,9 @@ async fn the_container_is_serialised_for_every_projected_zone() {
     // configuration for the hosted zone" is something every zone has — so every projection
     // of every zone carries the container, a private hosted zone included, filled with the
     // statuses of the features a zone of ITS KIND has: a private zone's
-    // fallback posture, and the accelerated-recovery status of a public one. The rows span
+    // fallback posture, and for either kind the guardrail set and the Change History status
+    // — while the accelerated-recovery member, which reports a setting an update left, is
+    // carried by none of these zones. The rows span
     // the zones; the
     // readers span every single-zone projection of a `HostedZone`.
     let router = router();
@@ -352,15 +354,14 @@ async fn the_container_is_serialised_for_every_projected_zone() {
                 row.case,
                 reply.body
             );
-            // What is inside it is the zone's own: accelerated recovery is a public zone's
-            // feature, so a public zone reports the status it is in for it and a private
-            // one reports no such member.
+            // What is inside it is the zone's own: the accelerated-recovery member reports
+            // a setting the zone holds, and no zone here holds one, so no projection
+            // carries it.
             let inside = features_container(reply).unwrap_or_default();
-            assert_eq!(
-                inside.contains("<AcceleratedRecoveryStatus>"),
-                !row.private,
-                "case {:?} read by {reader}: the accelerated-recovery status is reported for \
-                 a public zone and for no private one, got {inside:?}",
+            assert!(
+                !inside.contains("<AcceleratedRecoveryStatus>"),
+                "case {:?} read by {reader}: the accelerated-recovery status is reported only \
+                 for a zone an accepted update configured, got {inside:?}",
                 row.case
             );
             // The guardrails check what a change does to the zone's own name tree, which

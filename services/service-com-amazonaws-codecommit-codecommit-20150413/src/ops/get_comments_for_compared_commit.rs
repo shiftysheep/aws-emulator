@@ -290,9 +290,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A comparison that names only its after side: admissible only where that
+        // commit is where the repository's history starts, since a comparison's
+        // before side is the version it starts from. The rule and its wording are
+        // `crate::state`'s ([`crate::state::omitted_before_commit_refusal`]), shared
+        // with the write that posts a comment onto the same comparison; this only
+        // raises the error THIS operation models for it.
+        if let Some(message) = crate::state::omitted_before_commit_refusal(
+            repository,
+            before_commit_id,
+            &input.after_commit_id,
+        ) {
+            return Err(
+                GetCommentsForComparedCommitErrorModeled::InvalidCommitIdException(
+                    InvalidCommitIdException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The comment entries of this comparison: the after side always has to
         // match, and a named before side narrows the comparison further, while an
-        // absent one reports every comment posted on that after commit. A comment
+        // absent one — which by the check above names an initial commit — reports
+        // every comment posted on that commit as its own comparison. A comment
         // posted on a PULL REQUEST is filed under that pull request rather than on
         // the comparison alone, so it is not one of these. One entry is one PLACE
         // in the comparison, carrying every comment posted there — the grouping is

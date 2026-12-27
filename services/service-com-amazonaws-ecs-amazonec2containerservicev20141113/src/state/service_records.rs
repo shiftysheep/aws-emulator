@@ -118,11 +118,19 @@ pub struct ServiceRecord {
     /// The member's doc: "For create service requests, when no value is specified for
     /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
     /// service requests, when no value is specified ... Amazon ECS defaults to the existing
-    /// service's AvailabilityZoneRebalancing value."
+    /// service's AvailabilityZoneRebalancing value. If the service never had an
+    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
     ///
     /// The create resolves the value every report of the service renders, and an update that
-    /// names none leaves it standing ([`az_rebalancing_after_update`]).
+    /// names none resolves it again from [`Self::availability_zone_rebalancing_set`].
     pub availability_zone_rebalancing: String,
+    /// Whether a REQUEST set [`Self::availability_zone_rebalancing`] — a create or an update
+    /// that named a value — as opposed to the create's own default standing in for one.
+    ///
+    /// It is what tells the member's never-set case from its defaulted one: the value a create
+    /// that named none is reported with is a default and not a value anybody set, so an update
+    /// that names none "treats this as DISABLED" ([`az_rebalancing_after_update`]).
+    pub availability_zone_rebalancing_set: bool,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].
@@ -834,9 +842,12 @@ pub(super) fn finish_deployment(
 /// the rollout twice. BOTH target types stop it: a `PAUSE` hook holds the rollout until
 /// `ContinueServiceDeployment` acts on it, and an `AWS_LAMBDA` hook "invokes a Lambda
 /// function at the specified lifecycle stage" and holds it while that function reports it
-/// has not finished ([`super::lifecycle_hook_runs`]). One stage may carry a hook of each
-/// kind, and the rollout then stands there until both have been resolved; a stage named
-/// twice by the SAME hook target stops it once.
+/// has not finished ([`super::lifecycle_hook_runs`]). One stage may carry ANY NUMBER of hooks
+/// — one of each kind, or several of one kind — and the rollout stands there until every one
+/// of them has been resolved: each configured hook is a hook of its own, so two `PAUSE` hooks
+/// at one stage are two pauses with an id each, each taking its own
+/// `ContinueServiceDeployment`. Only a stage ONE hook names twice stops the rollout once,
+/// since that is one hook however often its own `lifecycleStages` repeats the stage.
 pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> Vec<LifecycleHookStop> {
     let mut stops: Vec<LifecycleHookStop> = configuration
         .lifecycle_hooks
@@ -853,9 +864,14 @@ pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> V
             let target_type = hook_target_type(hook).to_string();
             let target_arn = hook.hook_target_arn.clone();
             let details = hook.hook_details.as_ref().map(hook_details_json);
-            hook.lifecycle_stages
-                .clone()
-                .unwrap_or_default()
+            // The stages THIS hook names, each of them once: a hook runs at every stage its
+            // own `lifecycleStages` names, and a list that names one stage twice names one
+            // stage. Sorted only to bring a repeat next to what it repeats; the order the
+            // rollout reaches the stages in is the documented one, applied below.
+            let mut stages = hook.lifecycle_stages.clone().unwrap_or_default();
+            stages.sort();
+            stages.dedup();
+            stages
                 .into_iter()
                 .map(move |stage| LifecycleHookStop {
                     stage,
@@ -868,13 +884,10 @@ pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> V
         })
         .collect();
     // The rollout reaches the stages in the documented order
-    // ([`LIFECYCLE_HOOK_STAGE_ORDER`]), whatever order the configuration lists them in.
+    // ([`LIFECYCLE_HOOK_STAGE_ORDER`]), whatever order the configuration lists them in. A
+    // STABLE sort, so the hooks configured at ONE stage stay in the order the configuration
+    // listed them and each of them keeps a stop of its own.
     stops.sort_by_key(|stop| lifecycle_stage_index(&stop.stage).unwrap_or(usize::MAX));
-    stops.dedup_by(|left, right| {
-        left.stage == right.stage
-            && left.target_type == right.target_type
-            && left.target_arn == right.target_arn
-    });
     stops
 }
 

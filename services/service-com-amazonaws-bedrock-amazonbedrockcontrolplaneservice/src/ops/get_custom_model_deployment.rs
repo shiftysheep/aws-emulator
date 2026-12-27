@@ -194,6 +194,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // WHO the ARN was issued to, asked before the deployment is looked up: this service
+        // MINTS a deployment's ARN for the account that created the deployment, so an
+        // in-region deployment ARN this account's endpoint never issued names a deployment of
+        // SOMEBODY ELSE — an authorization answer in the sentence this service states for that
+        // class (`crate::state::issued_resource_ids`), not a report about what this account
+        // holds. The deployment NAME the member also admits is resolved within this account
+        // instead, so one that names nothing keeps its own refusal below.
+        if store.arn_was_issued_to_another_account(
+            &input.custom_model_deployment_identifier,
+            crate::state::CUSTOM_MODEL_DEPLOYMENT_RESOURCE_TYPE,
+            &region,
+        ) {
+            return Err(
+                GetCustomModelDeploymentErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::CROSS_ACCOUNT_RESOURCE_ARN.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(record) =
             store.custom_model_deployment(&input.custom_model_deployment_identifier, &region, now)
         else {

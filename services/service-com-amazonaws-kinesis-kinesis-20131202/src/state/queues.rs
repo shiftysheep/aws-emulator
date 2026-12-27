@@ -263,9 +263,11 @@ pub enum VisibilityChange {
     /// outside the range its member admits
     /// ([`visibility_timeout_outside_its_range_message`]).
     TimeoutOutsideItsRange,
-    /// The handle named a record the queue can act on, and the timeout the entry asked for
-    /// would take the record's total time in flight past the limit
-    /// ([`visibility_timeout_total_beyond_the_limit_message`]).
+    /// The handle named a record the queue can act on, and the timeout the entry asked for, added
+    /// to what the record's current flight has already spent of the one budget that limit bounds,
+    /// would take its total time in flight past it
+    /// ([`QueueDelivery::in_flight_total_beyond_the_limit`],
+    /// [`visibility_timeout_total_beyond_the_limit_message`]).
     TotalBeyondTheLimit,
 }
 

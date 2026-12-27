@@ -573,6 +573,11 @@ impl Caller {
 /// A request another service made as its own SERVICE PRINCIPAL is that principal and nothing
 /// else ([`service_principal_call`], and the module docs for why): its credential is one the
 /// emulator minted for that one call, so no session and no IAM identity stands behind it.
+///
+/// A request another service is making ON THE CALLER'S BEHALF is the opposite case: it speaks for
+/// the caller whose own request needed it, resolved from the credential THAT request presented
+/// ([`::service_common::forward_access_sessions`]), so a write a service makes for a caller is
+/// authorized against exactly the documents that caller's own write would be.
 pub fn request_caller<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -599,7 +604,20 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
             ..Caller::of_service_principal(call)
         };
     }
-    let access_key_id = ::service_common::request_access_key_id(ctx.parts());
+    // WHICH credential this request is decided for: the one it PRESENTS, except for a call
+    // another emulated service is making ON THIS CALLER'S BEHALF while serving a call of its own
+    // — a Data Catalog write that has to put the first metadata file of an Iceberg table among
+    // them. Such a call arrives in a FORWARD ACCESS SESSION, recorded by the calling service
+    // under the credential it signs the call with
+    // ([`::service_common::forward_access_sessions`]), which is the one thing about a request a
+    // client cannot choose for itself: the record says HOW the request arrived and nothing about
+    // WHO it speaks for, so the principal is resolved from the credential the ORIGINATING request
+    // presented and the same documents bind a caller's own call and the one a service makes for
+    // it. A request this holds no live record of is a direct call, which is the narrower answer.
+    let presented = ::service_common::request_access_key_id(ctx.parts());
+    let access_key_id =
+        ::service_common::forward_access_sessions::session_of(engine, &presented, SystemTime::now())
+            .map_or(presented, |session| session.caller_access_key_id);
     let iam_state = sts_store::iam_state(engine);
     // A long-term access key speaks for the IAM user that holds it, which is the identity
     // STS itself reports for it; a key no store holds is the account's own credential.

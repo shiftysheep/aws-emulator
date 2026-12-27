@@ -2337,8 +2337,8 @@ impl CodeInterpreterSessionRecord {
     /// `StartCodeInterpreterSession` is `@idempotent` with an `@idempotencyToken`, and a
     /// token identifies ONE request: a replay of it answers with the session it already
     /// started, while the same token carrying a DIFFERENT request is not a replay at all —
-    /// which is the `IdempotentParameterMismatchException` this service's
-    /// `ValidationExceptionReason` names. What a start asks for is the session it would
+    /// it CONFLICTS with the session that token already created
+    /// ([`client_token_conflict_message`]). What a start asks for is the session it would
     /// create, so every member of the request that the session is created FROM is compared:
     /// the interpreter it runs on, the name it carries, the time-to-live it was asked for,
     /// the certificates it installs (by the secret each references,
@@ -2835,29 +2835,22 @@ pub fn resource_not_found_message(resource: NotFoundResource, identifier: &str) 
     resource.message(identifier)
 }
 
-/// `ValidationExceptionReason`'s value for a request that replayed an idempotency token
-/// already used for a request with OTHER parameters (source: smithy_query query="shape"
-/// shape="ValidationExceptionReason", values CannotParse | FieldValidationFailed |
-/// IdempotentParameterMismatchException | EventInOtherSession | ResourceConflict).
-///
-/// The model naming this reason is what says such a replay is reported as this service's
-/// `ValidationException` rather than as a conflict: a token identifies one request, so a
-/// token carrying a different one is input the operation's rules do not admit.
-pub const IDEMPOTENT_PARAMETER_MISMATCH: &str = "IdempotentParameterMismatchException";
-
 /// The wire name of the member an idempotency token arrives in, as a `fieldList` entry names
 /// one.
 pub const CLIENT_TOKEN_MEMBER: &str = "clientToken";
 
-/// How this service words the refusal of a request whose idempotency token was already used
-/// for a request with other parameters: the member that carried the token and the rule it
-/// broke.
+/// How this service words the refusal of a request whose idempotency token was already spent
+/// on a request with OTHER parameters: the token names a resource that already exists, and
+/// the second request asks for a different one, so the refusal names the resource the token
+/// holds.
 ///
-/// Fixed text around the member's own name — the token itself is not echoed, and nothing of
-/// the request the token first carried is disclosed.
+/// Fixed text around the one variable part, which is the id of the resource the token first
+/// created, taken from this service's own state rather than from the request — a client that
+/// catches the conflict reads which resource to resolve it against. The token itself is not
+/// echoed, and nothing else of the earlier request is disclosed.
 #[must_use]
-pub fn idempotent_parameter_mismatch_message(member: &str) -> String {
-    format!("{member} has already been used for a request with different parameters")
+pub fn client_token_conflict_message(resource_id: &str) -> String {
+    format!("Same client token used with different request parameters for resource id: {resource_id}")
 }
 
 /// The key a `memoryId` is stored under.

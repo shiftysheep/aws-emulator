@@ -194,7 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // service answers with, the member absent rather than present and empty.
                 GetAlarmMuteRuleErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        resource_type: Some(ALARM_MUTE_RULE_RESOURCE_TYPE.to_string()),
+                        resource_type: Some(
+                            crate::state::TaggableKind::AlarmMuteRule
+                                .resource_type()
+                                .to_string(),
+                        ),
                         resource_id: Some(input.alarm_mute_rule_name.clone()),
                         message: None,
                     },
@@ -203,7 +207,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(stored.read(now))
     }
 }
-
-/// The `ResourceType` a not-found about an alarm mute rule reports, the kind of resource the
-/// request named (`ResourceNotFoundException$ResourceType`).
-const ALARM_MUTE_RULE_RESOURCE_TYPE: &str = "AlarmMuteRule";

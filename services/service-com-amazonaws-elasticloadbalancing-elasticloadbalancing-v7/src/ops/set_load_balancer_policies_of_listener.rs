@@ -247,15 +247,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The configurations this port cannot be given, each one a rule of the policy's own
         // kind: a session is something an HTTP request carries a cookie for, and one
         // session cannot follow two policies at once.
-        if let Err(why) = enabling_rejection(record, &enabled, &protocol, input.load_balancer_port)
-        {
+        if let Err(refusal) = enabling_rejection(
+            record,
+            &enabled,
+            &protocol,
+            &input.load_balancer_name,
+            input.load_balancer_port,
+        ) {
             return Err(
                 SetLoadBalancerPoliciesOfListenerErrorModeled::InvalidConfigurationRequestException(
                     InvalidConfigurationRequestException {
-                        message: Some(invalid_configuration_message(
-                            &input.load_balancer_name,
-                            &why,
-                        )),
+                        message: Some(refusal),
                     },
                 )
                 .into(),
@@ -281,8 +283,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Why this set of policies cannot be enabled on a listener carrying `protocol`, or
-/// `Ok(())` when it can be.
+/// The SENTENCE refusing this set of policies on a listener carrying `protocol`, or
+/// `Ok(())` when the set can be enabled.
 ///
 /// Both rules are the POLICY KIND's, not the listener's: duration-based and
 /// application-controlled session stickiness follow a cookie the client carries, which
@@ -291,10 +293,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the feature this operation enables), and one session cannot follow two stickiness
 /// policies at once. A policy of any other kind is enabled as given: it configures the
 /// listener's transport rather than its sessions.
+///
+/// Each answer is the WHOLE message the refusal carries, because the two rules are worded
+/// differently: the protocol rule is one Elastic Load Balancing itself words
+/// ([`session_stickiness_protocol_message`]) and the other is this service's own statement
+/// of a configuration change it cannot apply ([`invalid_configuration_message`]).
 fn enabling_rejection(
     record: &crate::state::LoadBalancer,
     enabled: &[String],
     protocol: &str,
+    load_balancer_name: &str,
     load_balancer_port: i32,
 ) -> Result<(), String> {
     let stickiness: Vec<&String> = enabled
@@ -310,21 +318,37 @@ fn enabling_rejection(
         })
         .collect();
     if stickiness.len() > 1 {
-        return Err(format!(
-            "LoadBalancerPort {load_balancer_port} cannot have more than one session \
-             stickiness policy enabled at a time"
+        return Err(invalid_configuration_message(
+            load_balancer_name,
+            &format!(
+                "LoadBalancerPort {load_balancer_port} cannot have more than one session \
+                 stickiness policy enabled at a time"
+            ),
         ));
     }
     if let Some(policy_name) = stickiness.first() {
         if !SESSION_STICKINESS_PROTOCOLS.contains(&protocol) {
-            return Err(format!(
-                "a session stickiness policy such as {policy_name} can only be enabled for \
-                 an HTTP or HTTPS listener, and LoadBalancerPort {load_balancer_port} \
-                 carries the {protocol} protocol"
-            ));
+            return Err(session_stickiness_protocol_message(policy_name));
         }
     }
     Ok(())
+}
+
+/// How Elastic Load Balancing words the refusal of a session stickiness policy on a
+/// listener whose frontend protocol cannot carry one.
+///
+/// The sentence is about the POLICY and the protocols a listener must speak for it: the
+/// fixed text is " can be associated only with a listener with one of " and " as frontend
+/// protocol", and the variable parts are the policy the request named and the frontend
+/// protocols such a policy may be associated with ([`SESSION_STICKINESS_PROTOCOLS`], the
+/// two that carry the request a session's cookie travels on). It names neither the load
+/// balancer nor the port, so it carries no [`invalid_configuration_message`] frame.
+fn session_stickiness_protocol_message(policy_name: &str) -> String {
+    format!(
+        "{policy_name} can be associated only with a listener with one of {} as frontend \
+         protocol",
+        SESSION_STICKINESS_PROTOCOLS.join(", ")
+    )
 }
 
 /// The listener protocols a session stickiness policy may be enabled for: the two that

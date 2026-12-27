@@ -5,13 +5,14 @@
 //! socket, by a client that holds nothing but that value.
 //!
 //! RULE under test: the value `FunctionUrlConfig$FunctionUrl` announces ("The HTTP URL
-//! endpoint for your function") is an address THIS EMULATOR ANSWERS AT — a host in a zone a
-//! resolver here answers with the interface the core binds on
-//! (`service_common::data_plane_addressing::names_the_loopback_interface`) and a port it
-//! bound — with the URL's identity in the labels of that host. So a client that takes the
-//! announced value and requests it, appending a path of its own unchanged, reaches the
-//! function the URL is attached to. An announced name nothing on this machine resolves, or a
-//! port nothing bound, is no endpoint at all however AWS-shaped it reads.
+//! endpoint for your function") is an address THIS EMULATOR ANSWERS AT — a socket this process
+//! is bound on, read by the workspace's one reading of a published address
+//! (`service_common::data_plane_addressing::authority_names_a_bound_socket`: a host the core
+//! admits as its own interface and a port it bound) — with the URL's identity carried where
+//! such an address can carry it. So a client that takes the announced value and requests it,
+//! appending a path of its own unchanged, reaches the function the URL is attached to. An
+//! announced name nothing on this machine resolves, or a port nothing bound, is no endpoint at
+//! all however AWS-shaped it reads.
 //!
 //! Every row asserts the announced authority is one of this emulator's own and then DIALS it:
 //! the connection is opened to the loopback interface the core binds on, at the PORT the
@@ -284,9 +285,15 @@ pub(crate) fn assert_an_own_address(case: &str, announced: &str) -> (String, Str
              {announced:?}"
         );
     }
+    // The workspace's one reading of a PUBLISHED address
+    // (`service_common::data_plane_addressing::authority_names_a_bound_socket`): a port this
+    // process bound, and a host the core itself admits as its own interface. A name MINTED
+    // under the zone the loopback interface reserves does NOT pass it, and must not: a
+    // resolver answers the single label that zone reserves and not labels prepended to it, so
+    // such a name is an address no client can dial however AWS-shaped it reads.
     assert!(
-        ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-        "case {case:?}: the announced host must be one this emulator answers at, got \
+        ::service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
+        "case {case:?}: the announced authority must name a socket this emulator bound, got \
          {announced:?}"
     );
     assert!(

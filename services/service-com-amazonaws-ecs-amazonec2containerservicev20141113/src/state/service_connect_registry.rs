@@ -180,6 +180,177 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 }
 
+/// The fixed text Amazon ECS refuses a Service Connect configuration whose discovery name the
+/// namespace already holds a Cloud Map service under with, followed by that namespace's ARN
+/// ([`taken_discovery_name_refusal`]).
+pub const DISCOVERY_NAME_TAKEN_MESSAGE_PREFIX: &str = "SC service is already used by ";
+
+/// The discovery names ONE Service Connect configuration asks Amazon ECS to publish, in the
+/// order its entries state them and with a repeat counted once.
+///
+/// Each is the name of the Cloud Map service that entry asks for — the entry's own
+/// `discoveryName`, and otherwise its `portName`
+/// ([`super::service_connect_discovery_name`]) — and an entry that names neither asks for
+/// nothing. A configuration with Service Connect turned OFF publishes nothing at all, so it
+/// asks for no name either.
+///
+/// Bounded by this store, as every read of a configuration's `services[]` is
+/// ([`MAX_SERVICE_CONNECT_SERVICES`]).
+#[must_use]
+pub fn requested_discovery_names(
+    configuration: Option<&ServiceConnectConfiguration>,
+) -> Vec<String> {
+    let Some(configuration) = configuration.filter(|configuration| configuration.enabled) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in configuration
+        .services
+        .iter()
+        .flatten()
+        .take(MAX_SERVICE_CONNECT_SERVICES)
+    {
+        let name = service_connect_discovery_name(entry);
+        if name.is_empty() || names.iter().any(|held| held == name) {
+            continue;
+        }
+        names.push(name.to_string());
+    }
+    names
+}
+
+/// What ONE service of this store asks Service Connect to publish in ONE namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceConnectNameClaim {
+    /// The (cluster name, service name) key this store holds that service under.
+    pub service_key: (String, String),
+    /// Whether that service is `ACTIVE`: a deleted one holds nothing in the namespace, since
+    /// the Cloud Map service it asked for was Amazon ECS's to create and Amazon ECS's to take
+    /// away with it.
+    pub active: bool,
+    /// The namespace its configuration names, in the spelling that configuration states it in
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::service_namespace`]).
+    pub namespace_reference: String,
+    /// The names it asks for there ([`requested_discovery_names`]).
+    pub discovery_names: Vec<String>,
+}
+
+impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// What every service of this store asks Service Connect to publish, whatever its status.
+    ///
+    /// A service that asks for nothing is left out. The claims of the services that are NOT
+    /// `ACTIVE` are carried too, marked as such: they are what says a Cloud Map service of
+    /// that name in that namespace is one Amazon ECS created for an ECS service rather than
+    /// one a client created of its own ([`taken_discovery_name_refusal`]).
+    #[must_use]
+    pub fn service_connect_name_claims(&self) -> Vec<ServiceConnectNameClaim> {
+        self.services
+            .iter()
+            .filter_map(|(key, service)| {
+                let namespace_reference = self.service_namespace(service)?;
+                let discovery_names =
+                    requested_discovery_names(service.service_connect_configuration.as_ref());
+                (!discovery_names.is_empty()).then(|| ServiceConnectNameClaim {
+                    service_key: key.clone(),
+                    active: service.status == SERVICE_ACTIVE,
+                    namespace_reference,
+                    discovery_names,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The refusal a service whose Service Connect configuration asks to publish a discovery name
+/// its namespace already holds a Cloud Map service under earns, or `None` when every name it
+/// asks for is the service's to take.
+///
+/// `ServiceConnectService$discoveryName` is "the name of the new Cloud Map service that Amazon
+/// ECS creates for this Amazon ECS service. This must be unique within the Cloud Map
+/// namespace" — so the name has to be FREE in that namespace for Amazon ECS to create the
+/// service, and a configuration naming one that is taken is refused before anything is written
+/// for it, with the namespace it is taken in named.
+///
+/// What counts as taken is the Cloud Map namespace's own membership, read from the store that
+/// owns it: a name it holds a service under is taken, EXCEPT where that service is one Amazon
+/// ECS created for this very ECS service (which is what lets a repeated create and an update
+/// that restates the same configuration publish the same Cloud Map service again) or for an
+/// ECS service that is no longer `ACTIVE` (whose Cloud Map service went with it, so the name
+/// is free for the next service to take). A name no ECS service of this store accounts for is
+/// a Cloud Map service a client created directly, and Amazon ECS cannot create a second
+/// service of that name either.
+///
+/// `region`, `cluster_name` and `service_name` identify the service the configuration is being
+/// written to, and `requested` is the configuration the request carries — a request carrying
+/// none, or one with Service Connect turned off, asks for no name and is never refused here.
+/// The namespace is the configuration's own, and otherwise the cluster's Service Connect
+/// default ([`super::stored_service_connect_configuration`]), exactly as the stored
+/// configuration resolves it.
+///
+/// LOCK ORDER as this module's header states it: this store's lock, RELEASED, then Cloud Map's
+/// — never both at once. `None` where either store is unreachable, or where the namespace the
+/// configuration names is held by nothing: there is then no membership to be taken in.
+pub fn taken_discovery_name_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    cluster_name: &str,
+    service_name: &str,
+    requested: Option<&ServiceConnectConfiguration>,
+) -> Option<String> {
+    let asked = requested_discovery_names(requested);
+    if asked.is_empty() {
+        return None;
+    }
+    let service_key = (cluster_name.to_string(), service_name.to_string());
+    // Under THIS store's lock alone: the namespace the configuration joins, and what the
+    // account's services already ask for in it. Only owned values leave it.
+    let (namespace_reference, claims) = {
+        let state = service_state(engine)?;
+        let store = state.lock();
+        let namespace_reference = requested
+            .and_then(|configuration| configuration.namespace.as_deref())
+            .filter(|namespace| !namespace.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                store
+                    .cluster(region, cluster_name)
+                    .and_then(|cluster| cluster.service_connect_defaults.as_ref())
+                    .and_then(|defaults| defaults.namespace.clone())
+            })?;
+        (namespace_reference, store.service_connect_name_claims())
+    };
+    // And under Cloud Map's lock alone, with ours released: which namespace each reference
+    // names, and what that namespace holds a service under.
+    let state = cloud_map::service_state(engine)?;
+    let store = state.lock();
+    let namespace = resolved_namespace(&store, &namespace_reference)?;
+    let mut claimed_by_others = HashSet::new();
+    let mut accounted_for = HashSet::new();
+    for claim in &claims {
+        if resolved_namespace(&store, &claim.namespace_reference)
+            .is_none_or(|held| held.id != namespace.id)
+        {
+            continue;
+        }
+        for name in &claim.discovery_names {
+            if claim.active && claim.service_key != service_key {
+                claimed_by_others.insert(name.clone());
+            }
+            accounted_for.insert(name.clone());
+        }
+    }
+    asked
+        .iter()
+        .any(|name| {
+            // Taken: another ACTIVE service of this namespace publishes it, or no service of
+            // this store accounts for it at all — and the namespace really does hold a Cloud
+            // Map service under it.
+            (claimed_by_others.contains(name) || !accounted_for.contains(name))
+                && store.colliding_service(&namespace.id, name).is_some()
+        })
+        .then(|| format!("{DISCOVERY_NAME_TAKEN_MESSAGE_PREFIX}{}", namespace.arn))
+}
+
 /// Create the Cloud Map services the Service Connect configurations of this store's services
 /// ask for, and record each on the service whose deployment publishes it.
 ///

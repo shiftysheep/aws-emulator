@@ -57,7 +57,10 @@ const SOURCE_DIRECTORY: &str = "/codebuild/output/src/src";
 /// One buildspec command line, as a YAML double-quoted scalar: the documents written below
 /// carry the double quotes an XML attribute and a JSON member are written with, so the
 /// command is quoted in the one YAML form that escapes them.
-fn command_line(command: &str) -> String {
+///
+/// Shared with the suites beside this one that drive a build producing a report
+/// ([`crate::test_report_summary`]), so the quoting rule lives in one place.
+pub(crate) fn command_line(command: &str) -> String {
     format!(
         "      - \"{}\"\n",
         command.replace('\\', "\\\\").replace('"', "\\\"")
@@ -86,7 +89,11 @@ fn source_with(buildspec: &str) -> Value {
 
 /// Create the report group `name` of `report_type` over the wire, asserting it succeeded, and
 /// hand back the ARN the service minted for it.
-async fn create_group(router: &MultiServiceRouter, name: &str, report_type: &str) -> String {
+pub(crate) async fn create_group(
+    router: &MultiServiceRouter,
+    name: &str,
+    report_type: &str,
+) -> String {
     let body = create_report_group_body(
         name,
         report_type,
@@ -106,7 +113,11 @@ async fn create_group(router: &MultiServiceRouter, name: &str, report_type: &str
 
 /// The report ARNs `ListReportsForReportGroup` lists for `group_arn`, with `extra`'s members
 /// merged into the request, asserting the call succeeded.
-async fn listed(router: &MultiServiceRouter, group_arn: &str, extra: Value) -> (Vec<String>, Value) {
+pub(crate) async fn listed(
+    router: &MultiServiceRouter,
+    group_arn: &str,
+    extra: Value,
+) -> (Vec<String>, Value) {
     let mut body = json!({"reportGroupArn": group_arn});
     if let (Value::Object(target), Value::Object(more)) = (&mut body, extra) {
         target.extend(more);
@@ -126,7 +137,7 @@ async fn listed(router: &MultiServiceRouter, group_arn: &str, extra: Value) -> (
 }
 
 /// The report records `BatchGetReports` reports for `arns`, asserting the call succeeded.
-async fn read_reports(router: &MultiServiceRouter, arns: &[String]) -> Vec<Value> {
+pub(crate) async fn read_reports(router: &MultiServiceRouter, arns: &[String]) -> Vec<Value> {
     let (status, response) = call(router, "BatchGetReports", json!({"reportArns": arns})).await;
     assert_eq!(
         status, 200,
@@ -193,8 +204,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "FAILED",
             json!({
                 "total": 3,
-                "statusCounts": {"SUCCEEDED": 2, "FAILED": 1},
-                "durationInNanoSeconds": 750_000_000i64,
+                "statusCounts": {
+                    "SUCCEEDED": 2, "FAILED": 1, "ERROR": 0, "SKIPPED": 0, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -207,8 +220,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "SUCCEEDED",
             json!({
                 "total": 2,
-                "statusCounts": {"SUCCEEDED": 2},
-                "durationInNanoSeconds": 1_500_000_000i64,
+                "statusCounts": {
+                    "SUCCEEDED": 2, "FAILED": 0, "ERROR": 0, "SKIPPED": 0, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -223,8 +238,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "FAILED",
             json!({
                 "total": 2,
-                "statusCounts": {"SUCCEEDED": 1, "FAILED": 1},
-                "durationInNanoSeconds": 2_000_000_000i64,
+                "statusCounts": {
+                    "SUCCEEDED": 1, "FAILED": 1, "ERROR": 0, "SKIPPED": 0, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -237,8 +254,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "SUCCEEDED",
             json!({
                 "total": 2,
-                "statusCounts": {"SUCCEEDED": 1, "SKIPPED": 1},
-                "durationInNanoSeconds": 250_000_000i64,
+                "statusCounts": {
+                    "SUCCEEDED": 1, "FAILED": 0, "ERROR": 0, "SKIPPED": 1, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -253,8 +272,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "SUCCEEDED",
             json!({
                 "total": 2,
-                "statusCounts": {"SUCCEEDED": 1, "SKIPPED": 1},
-                "durationInNanoSeconds": 12_000_000i64,
+                "statusCounts": {
+                    "SUCCEEDED": 1, "FAILED": 0, "ERROR": 0, "SKIPPED": 1, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -268,8 +289,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "FAILED",
             json!({
                 "total": 2,
-                "statusCounts": {"SUCCEEDED": 1, "ERROR": 1},
-                "durationInNanoSeconds": 1_500_000_000i64,
+                "statusCounts": {
+                    "SUCCEEDED": 1, "FAILED": 0, "ERROR": 1, "SKIPPED": 0, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -285,8 +308,10 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "FAILED",
             json!({
                 "total": 2,
-                "statusCounts": {"SUCCEEDED": 1, "FAILED": 1},
-                "durationInNanoSeconds": 500i64,
+                "statusCounts": {
+                    "SUCCEEDED": 1, "FAILED": 1, "ERROR": 0, "SKIPPED": 0, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
             }),
         ),
         (
@@ -360,7 +385,16 @@ async fn a_report_run_is_read_from_the_files_the_build_wrote() {
             "never-written.xml",
             TYPE_TEST,
             "INCOMPLETE",
-            Value::Null,
+            // A test report states its summary whatever its raw data held: nothing was read
+            // for this one, which is a count of zero cases, a zero for every status and a
+            // span of zero — not a report that states no summary at all.
+            json!({
+                "total": 0,
+                "statusCounts": {
+                    "SUCCEEDED": 0, "FAILED": 0, "ERROR": 0, "SKIPPED": 0, "UNKNOWN": 0,
+                },
+                "durationInNanoSeconds": 0,
+            }),
         ),
     ];
 
@@ -1438,7 +1472,10 @@ async fn a_trend_is_derived_from_the_data_the_builds_produced() {
         "the accumulation must be of the runs' own counts, got {trend}"
     );
 
-    // The same runs, trended on the span their cases took: five cases of a second each.
+    // The same runs, trended on the span of the run each report states. A run read from raw
+    // data was timed by nothing, so each report states a span of zero and the trend
+    // accumulates those zeros — the span of a CASE belongs to the case, and
+    // `DescribeTestCases` is where each of them is reported.
     let (status, trend) = call(
         &router,
         "GetReportGroupTrend",
@@ -1452,11 +1489,11 @@ async fn a_trend_is_derived_from_the_data_the_builds_produced() {
     assert_eq!(
         trend["stats"],
         json!({
-            "average": "2500000000",
-            "max": "3000000000",
-            "min": "2000000000",
+            "average": "0",
+            "max": "0",
+            "min": "0",
         }),
-        "a trend over DURATION must accumulate the spans the cases took, got {trend}"
+        "a trend over DURATION must accumulate the spans the runs state, got {trend}"
     );
 }
 

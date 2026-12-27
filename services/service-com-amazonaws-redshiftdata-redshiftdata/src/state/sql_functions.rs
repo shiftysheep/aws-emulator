@@ -51,8 +51,9 @@ pub(super) fn permitted(function_name: &str) -> bool {
 /// keyword; [`super::warehouse_types::install`], the geometric and currency
 /// types' constructors; [`super::semi_structured::install`], the
 /// semi-structured type's; [`super::load_counters::install`], what the last load
-/// of a connection reports; and [`super::character_width::install`], the width a
-/// character column declares.
+/// of a connection reports; [`super::character_width::install`], the width a
+/// character column declares; and [`super::system_tables::bind_regclass`], the
+/// catalogue's own resolution of a relation's name to its object id.
 const INSTALLED_FUNCTIONS: &[&str] = &[
     // `super::functions`: the hashes.
     "md5",
@@ -106,6 +107,10 @@ const INSTALLED_FUNCTIONS: &[&str] = &[
     // `super::character_width`: the constraint a value written into a character
     // column passes through, which carries the width that column declares.
     character_width::WIDTH_FUNCTION,
+    // `super::system_tables`: the resolution a cast to the catalogue type whose
+    // value is a RELATION is carried out by, which answers that relation's own
+    // object id.
+    super::system_tables::REGCLASS_FUNCTION,
     // The SERVER functions a NATIVE session's own front end registers on this
     // connection before it runs a statement
     // (`::service_common::sql_wire_planes::sql_engine::install_server_functions`),

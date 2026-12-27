@@ -936,20 +936,23 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
     ///
     /// The signature itself was verified by the emulator before this plane ran, so what is
     /// reported here is the identity THAT credential speaks for: the access key id the
-    /// request presented (the public half, never a secret) and the account's own principal,
-    /// which is the one long-term credential this emulator publishes
-    /// ([`service_common::caller_principal`]). A `NONE` URL reports no caller at all,
+    /// request presented (the public half, never a secret) and the principal the emulator
+    /// resolves that key to ([`crate::state::invoke_authorization::presented_identity`], this
+    /// crate's one reading of a request's principal) — a session for a temporary credential,
+    /// the owning IAM user for a long-term key, and the account's own published principal for
+    /// the credential this emulator publishes. A `NONE` URL reports no caller at all,
     /// whichever of its two mountings served the request, because the member the event
     /// carries it in is the `AWS_IAM` authorizer's.
     fn caller(&self, ctx: &OperationContext<'_>) -> Option<CallerIdentity> {
         if self.admits != Admits::SignedRestricted {
             return None;
         }
+        let identity = crate::state::invoke_authorization::presented_identity(&*self.engine, ctx)?;
         Some(CallerIdentity {
             access_key: ::engine::extract_akid(&ctx.parts().headers),
-            account_id: ::engine::emulator_account_id().to_string(),
-            user_arn: ::service_common::caller_principal::ambient_user_arn(),
-            user_id: ::service_common::caller_principal::ambient_user_id(),
+            account_id: identity.account,
+            user_arn: identity.arn,
+            user_id: identity.user_id,
         })
     }
 }
@@ -1191,6 +1194,27 @@ pub(super) const INVALID_SIGNATURE_EXCEPTION: &str = "InvalidSignatureException"
 
 /// The class of a refusal of a caller whose credential this emulator does not know.
 pub(super) const UNRECOGNIZED_CLIENT_EXCEPTION: &str = "UnrecognizedClientException";
+
+/// Whether `req` is a CORS PREFLIGHT the URL `target` answers FROM ITS CONFIGURATION, so that
+/// nothing is invoked and no caller is authenticated for it.
+///
+/// A preflight is the request a browser makes BEFORE the one it wants to make, to find out what
+/// the endpoint permits, and a browser attaches no credentials to it — so there is no caller to
+/// authenticate and nothing a signature could speak for. The endpoint answers it itself, out of
+/// the `Cors` settings alone ([`cors::answered_preflight`]), which is why it is answered the
+/// same whatever the URL's `AuthType` says about the requests that FOLLOW it: an `AWS_IAM` URL
+/// still has to tell a browser which methods and headers it admits, or no cross-origin request
+/// to it can ever be made.
+///
+/// Narrowed to a URL that HAS `Cors` settings, which is exactly the case the plane answers
+/// itself: a URL configured with none states no permission at all, so its preflight is a
+/// request like any other — read as an invocation, and authenticated and authorized as one.
+pub(super) fn answers_the_preflight_itself(
+    target: &crate::state::FunctionUrlTarget,
+    req: &RtRequest,
+) -> bool {
+    target.cors.is_some() && cors::preflight_of(req).is_some()
+}
 
 /// The refusal the URL's OWN AUTHORIZER gives a caller on an address no configuration sits
 /// behind: a URL whose configuration was deleted, and one that never had any.

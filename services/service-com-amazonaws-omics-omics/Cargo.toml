@@ -96,6 +96,13 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # bounded as stated above — a task's command is performed by the workspace's own in-process
 # session, and every form outside the stated catalog fails closed.
 wdl-ast = "0.27"
+# The Amazon ECR registry, read for the addresses this emulator PUBLISHES its own private
+# registries at (`state::container_registry_map`): a container registry map's destination image
+# is "the URI of the corresponding image in the private ECR registry", and a caller composes it
+# on the `Repository$repositoryUri` that registry handed it, so which addresses those are is
+# that service's own store to answer. Both stores live on the same shared engine, so the
+# addresses are read through that service's accessor rather than re-derived here.
+service-com-amazonaws-ecr-amazonec2containerregistry-v20150921 = { workspace = true }
 # `regex`: the repository half of a private Amazon ECR image URI is checked against the very
 # `RepositoryName` form Amazon ECR's own model publishes, so that form is compiled rather than
 # re-stated as hand-written character checks (`crate::state::container_registry_map`).

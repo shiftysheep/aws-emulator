@@ -995,7 +995,16 @@ async fn an_unstarted_job_expires_only_once_its_window_is_past() {
             job.start(
                 now - row.created_ago,
                 state::user_import_log_group("us-east-1_expiry", "expiry-pool"),
+                // This rule is about the STATUS the clock owes a started job, so the
+                // file its start accepted carries nothing to place.
+                state::AcceptedImport {
+                    template: Vec::new(),
+                    csv: Vec::new(),
+                },
             );
+            // That file is then placed, as the clock owes: a job still holding one is
+            // importing its users rather than finished with them.
+            job.take_due_import(now);
         }
         let actual = job.status(now);
         assert_eq!(

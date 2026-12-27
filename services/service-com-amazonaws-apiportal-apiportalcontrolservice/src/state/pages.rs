@@ -225,6 +225,22 @@ impl ProductPage {
         }
     }
 
+    /// Apply the content an `UpdateProductPage` request supplied, and bump `updatedAt`.
+    ///
+    /// `displayContent` is "the new title and body of the page. Omit it to keep the
+    /// current content." (`smithy_query(query="doc", shape="UpdateProductPageRequest",
+    /// member="displayContent")`), and both of its members are `@required`, so a request
+    /// that carries it replaces the page's whole content and one that omits it leaves
+    /// every stored member where it was. `updatedAt` is "when the resource was last
+    /// updated", which is this call.
+    pub fn apply_update(&mut self, display_content: Option<DisplayContent>, now_millis: i64) {
+        if let Some(display_content) = display_content {
+            self.title = display_content.title;
+            self.body = display_content.body;
+        }
+        self.updated_at_millis = now_millis;
+    }
+
     /// `updatedAt`, in the modelled timestamp shape.
     pub fn updated_at(&self) -> ::aws_smithy_types::DateTime {
         ::aws_smithy_types::DateTime::from_millis(self.updated_at_millis)

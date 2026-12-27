@@ -410,13 +410,12 @@ pub fn invalid_queue_address(value: &str, parts: &::http::request::Parts) -> Inv
 /// on the service's own endpoint is refused naming that endpoint's root alone.
 ///
 /// A value carrying a PATH and no authority names no endpoint of its own, so it is resolved
-/// against the one it was sent to and points at THAT service endpoint, named as this API
-/// publishes it for the region the call was made in
-/// ([`service_endpoint_of_the_region_called`]) — the same address the absolute form of such a
-/// value points at, and never the `host:port` this emulator happens to be reached on, which
-/// is no endpoint of the API the refusal is about. RECORDED: a `ListQueueTags` whose
-/// `QueueUrl` is a rooted path naming no account id is refused naming that region's service
-/// endpoint root, with the path dropped.
+/// against the endpoint the request was RECEIVED on and points at THAT endpoint's root
+/// ([`receiving_endpoint_root`]) — the address this call reached, never a constant derived
+/// from the region, which names an endpoint this process neither serves nor was reached at.
+/// RECORDED: a `QueueUrl` that is a rooted path whose first segment is a word rather than an
+/// account id is refused naming the root of the endpoint the call arrived on, with the path
+/// dropped.
 ///
 /// A value that is neither — no authority and no path — points at no endpoint at all, so
 /// there is nothing to name but the value itself. RECORDED: a `SetQueueAttributes` whose
@@ -431,29 +430,45 @@ pub fn refused_address(value: &str, parts: &::http::request::Parts) -> String {
         return format!("{scheme}://{authority}/");
     }
     match value.contains('/') || value.is_empty() {
-        true => service_endpoint_of_the_region_called(parts),
+        true => receiving_endpoint_root(parts),
         false => value.to_string(),
     }
 }
 
-/// This API's endpoint in the region the call was made in, written as an address: the scheme
-/// its endpoints are published under, that endpoint's host
-/// ([`::service_common::data_plane_addressing::service_endpoint_host`]) and the `/` that
+/// The root of the endpoint this request was RECEIVED on, written as an address: the scheme
+/// this API's endpoints are dialled over, the authority the call reached and the `/` that
 /// begins the path.
 ///
-/// The ENDPOINT IDENTITY of this service in that region, which is what a refusal states when
-/// it names the endpoint a value resolved against: a caller whose `QueueUrl` carries a path
-/// alone resolved that path against the endpoint of the region it addressed, and a region's
-/// endpoint is the one that region publishes — not whichever `host:port` this emulator is
-/// reached at, which names no endpoint of this API and is a value the caller itself supplies
-/// in a header. Which region was addressed is the request's own
-/// ([`super::request_region`]).
-fn service_endpoint_of_the_region_called(parts: &::http::request::Parts) -> String {
-    let host = ::service_common::data_plane_addressing::service_endpoint_host(
-        super::ARN_SERVICE,
-        &super::request_region(parts),
-    );
-    format!("{PUBLISHED_SCHEME}://{host}/")
+/// What a refusal states when it names the endpoint a path-only value resolved against: such
+/// a value carries no authority of its own, so it resolved against the endpoint the request
+/// arrived at — which is the authority this call reached
+/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`], the same
+/// reading every address this emulator reports for a caller to reach is chosen by, and the
+/// one [`reported_endpoint_authority`] hands a queue url out at). A caller told its address
+/// is unusable looks the named endpoint up against the one it is talking to, so the slot is
+/// filled from where the call actually arrived.
+///
+/// Behind it stand the two things a request can state when it reached none of this
+/// emulator's own addresses: the host it addressed, which is the endpoint it was received on
+/// for a client that resolves AWS's own names, and — for a request naming no host at all —
+/// this API's published endpoint for the region the call was made in
+/// ([`::service_common::data_plane_addressing::reached_endpoint_host`], over
+/// [`super::request_region`]).
+fn receiving_endpoint_root(parts: &::http::request::Parts) -> String {
+    let authority =
+        ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(parts)
+            .unwrap_or_else(|| {
+                ::service_common::data_plane_addressing::reached_endpoint_host(
+                    &parts.uri.to_string(),
+                    parts
+                        .headers
+                        .get(::http::header::HOST)
+                        .and_then(|value| value.to_str().ok()),
+                    super::ARN_SERVICE,
+                    &super::request_region(parts),
+                )
+            });
+    format!("{PUBLISHED_SCHEME}://{authority}/")
 }
 
 /// The scheme this API's endpoints are published under: every Amazon SQS endpoint is TLS.
@@ -812,89 +827,157 @@ mod tests {
         }
     }
 
-    /// RULE: the address a refusal names is the SERVICE endpoint address the supplied value
-    /// points at — the value's own authority where it carries one, this API's published
-    /// endpoint for the region the call was made in where the value carries a path alone, and
-    /// the value itself where it names no endpoint at all. Never the `host:port` the request
-    /// reached, which is no endpoint of this API.
-    ///
-    /// Every row is read off a request REACHED on a loopback socket, which is neither the
-    /// region's published endpoint nor any authority a row's value carries: on a request that
-    /// reached the published endpoint the three readings agree, so nothing would be pinned.
-    /// The rows span the forms a value takes — an authority of its own (the published
-    /// endpoint, another endpoint), a path alone (rooted, relative, with and without a
-    /// trailing queue name), and neither (a queue ARN, a lone unnameable value, no text).
-    #[test]
-    fn a_refusal_names_the_service_endpoint_the_value_points_at() {
-        let region = "eu-central-1";
-        let parts = ::http::Request::builder()
+    /// What the refusal of one value must name.
+    enum Named {
+        /// The ROOT of the endpoint the call arrived on, whichever endpoint that is.
+        ReceivingEndpointRoot,
+        /// Exactly this, whatever endpoint the call arrived on.
+        This(String),
+    }
+
+    /// A request made in `region` that ARRIVED on `reached_on`, with `forwarded` the address
+    /// a front end states the client dialled IT at (`None` for a request that reached this
+    /// process directly).
+    fn request_reaching(
+        reached_on: &str,
+        forwarded: Option<&str>,
+        region: &str,
+    ) -> ::http::request::Parts {
+        let mut builder = ::http::Request::builder()
             .uri("/")
-            .header(::http::header::HOST, "127.0.0.1:45261")
+            .header(::http::header::HOST, reached_on)
             .header(
                 ::http::header::AUTHORIZATION,
                 format!(
                     "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/sqs/aws4_request, \
                      SignedHeaders=host, Signature=0000"
                 ),
-            )
+            );
+        if let Some(stated) = forwarded {
+            builder = builder.header(
+                ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+                stated,
+            );
+        }
+        builder
             .body(())
-            .expect("a request reached on a socket of this emulator's own")
+            .expect("a request this endpoint was reached by")
             .into_parts()
-            .0;
+            .0
+    }
+
+    /// RULE: the address a refusal names is the endpoint address the supplied value points
+    /// at — the value's own authority where it carries one, the ROOT of the endpoint the
+    /// request was RECEIVED on where the value carries a path alone and so names no endpoint
+    /// of its own, and the value itself where it names no endpoint at all.
+    ///
+    /// Every row is driven on each form of receiving endpoint, so the slot a path-only value
+    /// fills is pinned to where the call arrived and not to any constant: a loopback socket
+    /// of this emulator's own (which is neither the region's published endpoint nor any
+    /// authority a value carries), the region's own published endpoint, a named host carrying
+    /// no port, and a request a front end states the client dialled elsewhere. The value rows
+    /// span the forms a value takes — an authority of its own (the published endpoint,
+    /// another endpoint), a path alone (rooted, relative, with and without a trailing queue
+    /// name), and neither (a queue ARN, a lone unnameable value, no text).
+    #[test]
+    fn a_refusal_names_the_endpoint_the_value_points_at() {
+        let region = "eu-central-1";
         let published = format!("https://sqs.{region}.amazonaws.com/");
+        let published_host = format!("sqs.{region}.amazonaws.com");
         let account = ::engine::emulator_account_id();
         let name = "refused-address-unit";
+        let arn = format!("arn:aws:sqs:{region}:{account}:{name}");
         // (case, the value, the address its refusal names)
-        let rows: Vec<(&str, String, String)> = vec![
+        let rows: Vec<(&str, String, Named)> = vec![
             (
                 "another account's url on the region's published endpoint",
                 format!("{published}{ANOTHER_ACCOUNT}/{name}"),
-                published.clone(),
+                Named::This(published.clone()),
             ),
             (
                 "a url naming no account id at all",
                 format!("{published}{name}"),
-                published.clone(),
+                Named::This(published.clone()),
             ),
             (
                 "a url on another endpoint this emulator answers on",
                 format!("http://127.0.0.2:40193/{ANOTHER_ACCOUNT}/{name}"),
-                "http://127.0.0.2:40193/".to_string(),
+                Named::This("http://127.0.0.2:40193/".to_string()),
             ),
             (
                 "a rooted path naming no account id",
                 format!("/queue-owner/{name}"),
-                published.clone(),
+                Named::ReceivingEndpointRoot,
             ),
             (
                 "another account's path with no endpoint before it",
                 format!("{ANOTHER_ACCOUNT}/{name}"),
-                published.clone(),
+                Named::ReceivingEndpointRoot,
             ),
             (
                 "this account's path with a further segment after the queue name",
                 format!("/{account}/{name}/inbound"),
-                published.clone(),
+                Named::ReceivingEndpointRoot,
             ),
-            ("the root path alone", "/".to_string(), published.clone()),
-            ("no text at all", String::new(), published.clone()),
+            (
+                "the root path alone",
+                "/".to_string(),
+                Named::ReceivingEndpointRoot,
+            ),
+            ("no text at all", String::new(), Named::ReceivingEndpointRoot),
             (
                 "the queue's ARN, which points at no endpoint",
-                format!("arn:aws:sqs:{region}:{account}:{name}"),
-                format!("arn:aws:sqs:{region}:{account}:{name}"),
+                arn.clone(),
+                Named::This(arn.clone()),
             ),
             (
                 "a lone value holding characters no queue name admits",
                 "url refusal!".to_string(),
-                "url refusal!".to_string(),
+                Named::This("url refusal!".to_string()),
             ),
         ];
-        for (case, value, expected) in &rows {
-            let actual = refused_address(value, &parts);
-            assert_eq!(
-                &actual, expected,
-                "case {case:?} ({value:?}): expected {expected:?}, got {actual:?}"
-            );
+        // (case, the host the request arrived on, the host a front end states the client
+        // dialled it at, the root of the endpoint the call was received on)
+        let endpoints: Vec<(&str, &str, Option<&str>, String)> = vec![
+            (
+                "a loopback socket of this emulator's own",
+                "127.0.0.1:45261",
+                None,
+                "https://127.0.0.1:45261/".to_string(),
+            ),
+            (
+                "the published endpoint of the region the call was made in",
+                published_host.as_str(),
+                None,
+                published.clone(),
+            ),
+            (
+                "a named host carrying no port",
+                "emulator-host",
+                None,
+                "https://emulator-host/".to_string(),
+            ),
+            (
+                "a front end stating where the client dialled it",
+                "127.0.0.1:45261",
+                Some("127.0.0.2:8443"),
+                "https://127.0.0.2:8443/".to_string(),
+            ),
+        ];
+        for (endpoint, reached_on, forwarded, root) in &endpoints {
+            let parts = request_reaching(reached_on, *forwarded, region);
+            for (case, value, expected) in &rows {
+                let expected = match expected {
+                    Named::ReceivingEndpointRoot => root.clone(),
+                    Named::This(address) => address.clone(),
+                };
+                let actual = refused_address(value, &parts);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?} ({value:?}) received on {endpoint} ({reached_on}, \
+                     forwarded {forwarded:?}): expected {expected:?}, got {actual:?}"
+                );
+            }
         }
     }
 }

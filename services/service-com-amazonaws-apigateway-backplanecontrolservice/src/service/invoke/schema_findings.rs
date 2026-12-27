@@ -14,6 +14,19 @@
 //! A rule class that writer states no sentence for is reported with the evaluator's own
 //! finding: a sentence invented per keyword here would be wording no validator produced.
 
+use ::std::collections::BTreeMap;
+
+use super::request_validation::PendingBodyCheck;
+
+/// Emulator resource guard, NOT an AWS limit: how many findings one report states.
+///
+/// A validator's report holds one finding per LEAF of the evaluation, and the leaves are
+/// counted by the PAYLOAD — a large array whose every element breaks the same rule reports one
+/// leaf per element — so the list a refusal carries, and the work of wording it, is bounded
+/// here rather than by what the request sent. The bound is far above the handful of findings a
+/// developer reads a refusal for.
+const MAX_STATED_FINDINGS: usize = 32;
+
 /// The findings `failed` reports, as the validator lists them: `[<finding>, <finding>]`.
 ///
 /// The report is a TREE — a rule that failed under a reference or a combinator carries the
@@ -22,19 +35,39 @@
 ///
 /// `instance` is the payload the schema was applied to, which is where a finding that quotes
 /// the value it is about reads that value from: the report names the node by its JSON pointer
-/// rather than carrying the value itself.
+/// rather than carrying the value itself. `check` is the payload check the schema came from,
+/// which a finding decided from the SCHEMA — how many alternatives a choice offers — is
+/// resolved against.
 pub(super) fn stated_findings(
     failed: &::boon::ValidationError,
     instance: &::serde_json::Value,
+    check: &PendingBodyCheck,
 ) -> String {
     let mut findings: Vec<String> = Vec::new();
+    // What the choices of the schema came to, by the schema node each was declared on AND the
+    // payload node it was applied to: a choice is decided by BOTH, so a report naming one
+    // choice at several places resolves each place once and no place is worded with another's
+    // counts.
+    let mut choices: BTreeMap<(String, String), Option<(usize, usize)>> = BTreeMap::new();
     // Iterative rather than recursive: the depth of the report follows the nesting of a
     // stored schema and the payload under it, so walking it must not grow the stack with it.
     let mut pending: Vec<&::boon::ValidationError> = vec![failed];
     while let Some(error) = pending.pop() {
+        // Bounded by the findings stated rather than by the leaves the payload produced
+        // ([`MAX_STATED_FINDINGS`]).
+        if findings.len() >= MAX_STATED_FINDINGS {
+            break;
+        }
         if error.causes.is_empty() {
             let at = error.instance_location.to_string();
-            findings.push(finding(&error.kind, instance.pointer(&at)));
+            findings.push(finding(
+                &error.kind,
+                instance.pointer(&at),
+                error.schema_url,
+                &at,
+                check,
+                &mut choices,
+            ));
         } else {
             // Reversed, so the stack yields the causes in the order the report states them.
             pending.extend(error.causes.iter().rev());
@@ -45,7 +78,18 @@ pub(super) fn stated_findings(
 
 /// The ONE finding stated about the rule `kind` reports, with `node` the payload node that
 /// rule was applied to where the report's pointer resolves to one.
-fn finding(kind: &::boon::ErrorKind, node: Option<&::serde_json::Value>) -> String {
+///
+/// `schema_url` is the schema node the rule was declared on, as the report names it, and
+/// `check` holds that schema: together they answer what a rule stated over the SCHEMA needs
+/// ([`one_of_counts`]).
+fn finding(
+    kind: &::boon::ErrorKind,
+    node: Option<&::serde_json::Value>,
+    schema_url: &str,
+    at: &str,
+    check: &PendingBodyCheck,
+    choices: &mut BTreeMap<(String, String), Option<(usize, usize)>>,
+) -> String {
     use ::service_common::validation_message as words;
     match kind {
         // The node's own JSON type beside every type the schema admits.
@@ -65,6 +109,19 @@ fn finding(kind: &::boon::ErrorKind, node: Option<&::serde_json::Value>) -> Stri
         }
         ::boon::ErrorKind::Minimum { got, want } => {
             words::numeric_below_minimum(&got.to_string(), &want.to_string())
+        }
+        // A bound the schema declares EXCLUSIVE is a rule of its own — the bound's own value
+        // breaks it — so it is stated as one, naming the bound the value had to clear.
+        ::boon::ErrorKind::ExclusiveMinimum { want, .. } => {
+            words::numeric_not_strictly_above_minimum(&want.to_string())
+        }
+        ::boon::ErrorKind::ExclusiveMaximum { want, .. } => {
+            words::numeric_not_strictly_below_maximum(&want.to_string())
+        }
+        // A number the schema requires to be a multiple of a divisor: the division the rule
+        // is decided by, the value the payload carried over the divisor the schema declares.
+        ::boon::ErrorKind::MultipleOf { got, want } => {
+            words::division_remainder_not_zero(&got.to_string(), &want.to_string())
         }
         // A string outside a length the schema declares, which quotes the string itself: the
         // report carries the LENGTH it counted, and the string is read off the payload.
@@ -103,7 +160,60 @@ fn finding(kind: &::boon::ErrorKind, node: Option<&::serde_json::Value>) -> Stri
         ::boon::ErrorKind::MaxProperties { got, want } => {
             words::too_many_properties(*got, bound(*want))
         }
+        // A CHOICE the node did not satisfy exactly once: how many of the alternatives it
+        // satisfied, of how many the schema offers. Neither count is in the report — the
+        // evaluation names the first two alternatives that matched and stops there — so both
+        // are decided by applying each alternative of that choice to the node
+        // ([`one_of_counts`]).
+        ::boon::ErrorKind::OneOf(..) => {
+            match one_of_counts(schema_url, at, node, check, choices) {
+                Some((matched, alternatives)) => {
+                    words::instance_matched_not_exactly_one_schema(matched, alternatives)
+                }
+                None => kind.to_string(),
+            }
+        }
         other => other.to_string(),
+    }
+}
+
+/// How many of the alternatives the `oneOf` declared on the schema node `schema_url` the
+/// payload node `node` satisfies, and how many alternatives that choice offers — or `None`
+/// when the choice cannot be resolved in the stored schema.
+///
+/// The report names neither count: a JSON Schema evaluation stops at the SECOND alternative
+/// that matched, so what it carries is a pair of alternative indices rather than a tally. Both
+/// counts are therefore decided here, by applying each alternative of the choice to that node
+/// on its own — which is the same work the choice itself is, done over the one node the
+/// finding is about rather than over the whole payload.
+///
+/// Resolved ONCE per (schema node, payload node): `choices` holds what each pairing already
+/// came to, so a report naming one choice at several places resolves each of them once — the
+/// counts are the choice's over THAT node, and two nodes of one choice need not agree.
+fn one_of_counts(
+    schema_url: &str,
+    at: &str,
+    node: Option<&::serde_json::Value>,
+    check: &PendingBodyCheck,
+    choices: &mut BTreeMap<(String, String), Option<(usize, usize)>>,
+) -> Option<(usize, usize)> {
+    let node = node?;
+    let decided = (schema_url.to_string(), at.to_string());
+    if let Some(resolved) = choices.get(&decided) {
+        return *resolved;
+    }
+    let resolved = check.one_of_outcome(schema_pointer(schema_url), node);
+    choices.insert(decided, resolved);
+    resolved
+}
+
+/// The JSON pointer into the stored schema that `schema_url` names: a schema node is reported
+/// as the schema resource's URL with the pointer to that node as its fragment, and the
+/// resource's own root node carries no fragment at all (an empty pointer).
+fn schema_pointer(schema_url: &str) -> &str {
+    match schema_url.split_once('#') {
+        Some((_, fragment)) => fragment,
+        None => "",
     }
 }
 

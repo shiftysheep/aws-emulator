@@ -534,15 +534,18 @@ async fn a_tenant_holds_one_serve_on_per_domain_and_an_update_replaces_the_ones_
         "case the update that swaps the values: expected the stated values, got {}",
         updated.raw
     );
-    // The first domain was active before the update — it points at the group the tenant is
-    // routed through — and the update has taken it off every address that group answers on.
+    // `ServeOn` decides the addresses a domain is served on, which is the other half of being
+    // active: the update has taken the FIRST domain off every address the group answers on —
+    // it is served only on Anycast static IPs and the group names no Anycast static IP list —
+    // while the second, left on the default, is served wherever a request arrives.
     assert_eq!(
         domains_of(updated.root()),
         vec![
             (first.clone(), DOMAIN_STATUS_INACTIVE.to_string()),
-            (second.clone(), DOMAIN_STATUS_INACTIVE.to_string()),
+            (second.clone(), DOMAIN_STATUS_ACTIVE.to_string()),
         ],
-        "case the update that swaps the values: expected both domains inactive, got {}",
+        "case the update that swaps the values: expected the domain bound to Anycast static IPs \
+         alone to be inactive and the other active, got {}",
         updated.raw
     );
 

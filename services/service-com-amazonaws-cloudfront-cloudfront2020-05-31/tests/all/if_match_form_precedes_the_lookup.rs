@@ -166,16 +166,13 @@ impl Route {
     ///
     /// The identifier is resolved and the resource is reported absent, each under the code its
     /// own kind models for it: a precondition is checked against the version the STORE holds, so
-    /// a resource that is not there is what the refusal is about. The one route that departs
-    /// from it is the connection function's PUBLISH, whose recorded answer reports the VERSION
-    /// instead: a function the store holds nothing for stands at no version, so no token is one
-    /// that is valid "for the resource" — see `ops/publish_connection_function.rs`.
+    /// a resource that is not there is what the refusal is about — the connection function's
+    /// PUBLISH included (see `ops/publish_connection_function.rs`).
     fn under_a_readable_token(self) -> (u16, &'static str) {
         match self {
-            Route::AnycastIpListUpdate | Route::DistributionTenantUpdate => {
-                (404, NOT_FOUND_CODE)
-            }
-            Route::ConnectionFunctionPublish => (400, "InvalidIfMatchVersion"),
+            Route::AnycastIpListUpdate
+            | Route::ConnectionFunctionPublish
+            | Route::DistributionTenantUpdate => (404, NOT_FOUND_CODE),
             // Each of these kinds models its own absent-resource error
             // (`smithy_query(query="operation",operation="DeletePublicKey,\
             // DeleteResponseHeadersPolicy,DeleteContinuousDeploymentPolicy,DeleteTrustStore")`),

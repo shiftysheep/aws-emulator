@@ -39,13 +39,12 @@ fn backup_role() -> String {
     )
 }
 
-/// Longer than the span the Backup component owes a recovery point its completed backup
-/// and built index over ([`backup_state::JOB_SETTLE_AFTER`]), so a call made after this
-/// sleep observes what that clock has already made due. Derived from the span rather than
-/// restated, so it cannot drift from it; a real sleep because both services read the wall
-/// clock.
-const PAST_THE_BACKUP_SETTLE: Duration =
-    backup_state::JOB_SETTLE_AFTER.saturating_add(Duration::from_millis(400));
+/// How long a wait for the Backup component's own clock may take in all, and how long each
+/// look waits before the next. The wait is on the CONDITION the backup settles into rather
+/// than on the span it settles after, so a loaded host cannot decide a case; the deadline is
+/// far past that span and bounds only a transition that never arrives at all.
+const BACKUP_POLL_DEADLINE: Duration = Duration::from_secs(30);
+const BACKUP_POLL_WAIT: Duration = Duration::from_millis(50);
 
 /// One emulator holding BOTH services over one shared engine, as the router assembles
 /// them: a search job's scope is resolved against the recovery points the Backup
@@ -183,6 +182,34 @@ async fn listed_recovery_point(
         .unwrap_or(Value::Null)
 }
 
+/// The recovery point `arn` as `backup:ListRecoveryPointsByBackupVault` reports it out of
+/// `vault` once the backup that writes it has finished, looked for again until it does or
+/// until [`BACKUP_POLL_DEADLINE`] passes.
+///
+/// A backup is taken over a span, and the index a job was asked to build is built by that
+/// same job, so what a search resolves against is there once the Backup component's clock
+/// has made that transition due.
+async fn settled_recovery_point(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    vault: &str,
+    arn: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + BACKUP_POLL_DEADLINE;
+    loop {
+        let listed = listed_recovery_point(emulator, vault, arn).await;
+        if listed["Status"].as_str() == Some(backup_state::RECOVERY_POINT_STATUS_COMPLETED) {
+            return listed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the backup of {arn} never finished within \
+             {BACKUP_POLL_DEADLINE:?}, last read {listed:?}"
+        );
+        std::thread::sleep(BACKUP_POLL_WAIT);
+    }
+}
+
 /// `backup-search:StartSearchJob` over `scope`, answering the identifier it minted.
 async fn start_search(emulator: &MultiServiceRouter, case: &str, scope: Value) -> String {
     let started = call(
@@ -284,8 +311,17 @@ async fn backed_up_inventory(emulator: &MultiServiceRouter) -> Inventory {
         zeta: start_backup(emulator, "zeta", VAULT_TWO, &bucket("zeta"), true).await,
     };
     // The index is built by the job that takes the backup, so the inventory is searchable
-    // once the clock has made that transition due.
-    std::thread::sleep(PAST_THE_BACKUP_SETTLE);
+    // once the clock has made that transition due for every backup of it.
+    for (case, vault, arn) in [
+        ("alpha", VAULT_ONE, &inventory.alpha),
+        ("beta", VAULT_ONE, &inventory.beta),
+        ("gamma", VAULT_ONE, &inventory.gamma),
+        ("delta", VAULT_ONE, &inventory.delta),
+        ("epsilon", VAULT_ONE, &inventory.epsilon),
+        ("zeta", VAULT_TWO, &inventory.zeta),
+    ] {
+        settled_recovery_point(emulator, case, vault, arn).await;
+    }
     inventory
 }
 
@@ -465,8 +501,7 @@ async fn a_scope_resolves_to_a_backup_only_while_aws_backup_holds_it() {
 
     let resource_arn = bucket("propagated");
     let point_arn = start_backup(&emulator, "propagated", vault, &resource_arn, true).await;
-    std::thread::sleep(PAST_THE_BACKUP_SETTLE);
-    let listed = listed_recovery_point(&emulator, vault, &point_arn).await;
+    let listed = settled_recovery_point(&emulator, "propagated", vault, &point_arn).await;
     assert_eq!(
         listed["IndexStatus"].as_str(),
         Some("ACTIVE"),
@@ -557,7 +592,9 @@ async fn a_covered_backup_is_reported_as_the_backup_component_holds_it() {
             (*index_status).to_string(),
         ));
     }
-    std::thread::sleep(PAST_THE_BACKUP_SETTLE);
+    for (resource_type, _, point_arn, _) in &started {
+        settled_recovery_point(&emulator, resource_type, vault, point_arn).await;
+    }
 
     let mut jobs: Vec<(&str, String, String, String, String)> = Vec::new();
     for (resource_type, resource_arn, point_arn, index_status) in started {

@@ -307,6 +307,18 @@ fn byte_len(value: &str) -> i64 {
     i64::try_from(value.len()).unwrap_or(i64::MAX)
 }
 
+/// The sentence this API refuses a mutation whose `If-Match` is not the store's current
+/// version with.
+///
+/// Recorded behaviour: the data plane answers such a request `ValidationException` (HTTP 400)
+/// under this whole fixed text — it names neither the version submitted nor the one the store
+/// stands at, because an ETag is opaque to its holder. It is the DATA plane's half of the
+/// cross-plane token contract: the version identifier CloudFront's own control plane publishes
+/// for the same store is not one this API accepts, and a token of this API is likewise refused
+/// by that one (`InvalidIfMatchVersion`).
+pub const PRECONDITION_FAILED_MESSAGE: &str =
+    "Pre-Condition failed during update of Key-Value-Store";
+
 /// The version identifier a store carries before it has accepted any mutation.
 ///
 /// A mutating operation compares `If-Match` against this when the emulator holds no

@@ -36,6 +36,11 @@ pub struct CreateThreatInput {
 /// `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive would
 /// render as epoch numbers (`smithy_query(query="operation",operation="CreateThreat",
 /// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+///
+/// Beside those two, the recorded 200 of this operation carries the same four members every
+/// threat response carries beyond the model — `numericId`, `mitigationIds`,
+/// `agentInstanceId` and `agentSpaceId` — which the model does not declare at all, so they
+/// go in the `recorded:` list.
 /// The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct CreateThreatOutput {
@@ -60,6 +65,15 @@ pub struct CreateThreatOutput {
     pub updated_by: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
+    /// Recorded, not modelled: the service's own numeric handle for the threat.
+    pub numeric_id: String,
+    /// Recorded, not modelled: the mitigations linked to the threat, empty when none is.
+    pub mitigation_ids: Vec<String>,
+    /// Recorded, not modelled: the agent instance behind the agent space the threat
+    /// belongs to, which is that space.
+    pub agent_instance_id: String,
+    /// Recorded, not modelled: the agent space the threat belongs to.
+    pub agent_space_id: String,
 }
 
 sa_schema_and_codec!(
@@ -91,6 +105,11 @@ sa_schema_and_codec!(
         (M_CREATED_AT, created_at, "createdAt", 19, opt, date_time),
         (M_UPDATED_AT, updated_at, "updatedAt", 20, opt, date_time),
     ],
-    recorded: [],
+    recorded: [
+        (M_NUMERIC_ID, numeric_id, "numericId", 21, req, string),
+        (M_MITIGATION_IDS, mitigation_ids, "mitigationIds", 22, req, list_of_string),
+        (M_AGENT_INSTANCE_ID, agent_instance_id, "agentInstanceId", 23, req, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 24, req, string),
+    ],
 );
 

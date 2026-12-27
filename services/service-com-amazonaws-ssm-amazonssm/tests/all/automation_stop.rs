@@ -263,9 +263,12 @@ const A_LONG_WAIT: &str = "PT5M";
 
 /// Create a runbook standing at `action` and start it in `mode` — the `ExecutionMode` the
 /// start names, or none for the default — answering the id it minted. NOTHING has picked
-/// the execution up yet.
+/// the execution up yet, and its pickup is held off through the store
+/// ([`crate::automation_step_actions::hold_pickup`]) so that it stays that way until the case
+/// says otherwise ([`pick_up`]), however long the host takes to make its next call.
 async fn started_standing_at(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     action: &str,
     inputs: Value,
@@ -286,7 +289,9 @@ async fn started_standing_at(
     if let Some(mode) = mode {
         start["Mode"] = json!(mode);
     }
-    started(router, case, &start).await
+    let id = started(router, case, &start).await;
+    crate::automation_step_actions::hold_pickup(engine, REGION, &id);
+    id
 }
 
 /// The same, with the pickup the clock owes materialised, so the execution is standing at
@@ -299,7 +304,7 @@ async fn standing_at_in_mode(
     inputs: Value,
     mode: Option<&str>,
 ) -> String {
-    let id = started_standing_at(router, case, action, inputs, mode).await;
+    let id = started_standing_at(router, engine, case, action, inputs, mode).await;
     pick_up(engine);
     // The read is what materialises the pickup the clock now owes, so the execution is
     // standing at its first step before the stop arrives.
@@ -381,7 +386,7 @@ async fn a_stop_ends_the_execution_and_the_step_it_stands_at() {
         let id = if picked_up {
             standing_at(&router, &engine, case, action, inputs).await
         } else {
-            started_standing_at(&router, case, action, inputs, None).await
+            started_standing_at(&router, &engine, case, action, inputs, None).await
         };
 
         let (status, answered) = stop(&router, &id, stop_type).await;

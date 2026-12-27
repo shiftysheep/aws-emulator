@@ -297,11 +297,12 @@ async fn created_pipelines_read_back_exactly_as_created() {
         // A newly created pipeline is not running yet.
         assert_transient_status(case, &created, "CREATING");
 
-        // One ingestion endpoint per pipeline, and it is the `host:port` of the socket this
-        // emulator opened for that pipeline: an address a client dials as it stands, with no
-        // scheme, no path and nothing of a zone AWS serves. (What a client that dials it
-        // reaches, and what a pipeline publishes when this emulator can open no socket at all,
-        // is what `ingest_data_plane` and the state module's own cases drive.)
+        // One ingestion endpoint per pipeline, and it NAMES that pipeline: the pipeline's own
+        // name and a minted id as the leading label, then the Region, then this service's own
+        // label, then a zone this emulator answers in — with no scheme, no path, nothing of a
+        // zone AWS serves, and the port of this emulator's own endpoint where it is served on
+        // one. (What a client that dials it reaches is what `ingest_data_plane` and the state
+        // module's own cases drive.)
         let urls = created
             .member("IngestEndpointUrls")
             .as_array()
@@ -313,17 +314,25 @@ async fn created_pipelines_read_back_exactly_as_created() {
             "case {case:?}: expected exactly one ingestion endpoint, got {urls:?}"
         );
         let url = urls[0].as_str().unwrap_or_default().to_string();
-        let (host, port) = url
+        // The port is optional — this emulator may be served on none at all — so it is taken
+        // off only when the trailing segment is one.
+        let host = url
             .rsplit_once(':')
-            .unwrap_or_else(|| panic!("case {case:?}: the ingestion endpoint must carry the port it is dialled on, got {url:?}"));
+            .filter(|(_host, port)| port.parse::<u16>().is_ok())
+            .map_or(url.as_str(), |(host, _port)| host)
+            .to_string();
+        let labels: Vec<&str> = host.split('.').collect();
         assert!(
             !url.contains("://")
                 && !url.contains('/')
                 && !url.ends_with("amazonaws.com")
-                && port.parse::<u16>().is_ok_and(|port| port != 0)
-                && !host.is_empty(),
-            "case {case:?}: the ingestion endpoint must be a dialable host:port of this \
-             emulator's own, got {url:?}"
+                && labels.len() > 3
+                && labels[0].starts_with(&format!("{name}-"))
+                && labels[0].len() > name.len() + 1
+                && labels[1] == REGION
+                && labels[2] == "osis",
+            "case {case:?}: the ingestion endpoint must be <{name}>-<id>.{REGION}.osis.<zone> of \
+             this emulator's own, got {url:?}"
         );
 
         // A VPC interface endpoint exists exactly when the create asked for VPC access.

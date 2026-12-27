@@ -173,7 +173,7 @@ async fn a_constraint_on_a_document_member_is_refused_as_malformed_xml() {
                  <Paths><Quantity>1</Quantity><Items><Path>/one.html</Path></Items></Paths>\
                  </InvalidationBatch>"
             ),
-            message: "1 validation error detected: Value at \
+            message: "1 validation error detected: Value null at \
                       'invalidationBatch.callerReference' failed to satisfy constraint: Member \
                       must not be null"
                 .to_string(),
@@ -188,7 +188,7 @@ async fn a_constraint_on_a_document_member_is_refused_as_malformed_xml() {
                  <Paths><Items><Path>/one.html</Path></Items></Paths>\
                  <CallerReference>ref-no-quantity</CallerReference></InvalidationBatch>"
             ),
-            message: "1 validation error detected: Value at \
+            message: "1 validation error detected: Value null at \
                       'invalidationBatch.paths.quantity' failed to satisfy constraint: Member \
                       must not be null"
                 .to_string(),

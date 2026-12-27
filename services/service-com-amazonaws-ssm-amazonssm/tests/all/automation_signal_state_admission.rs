@@ -293,9 +293,13 @@ fn parking_runbook(action: &str) -> Value {
 }
 
 /// Create and start a [`parking_runbook`] of `action`, answering the execution id. NOTHING has
-/// picked the execution up yet, so it is still `Pending`.
+/// picked the execution up yet, so it is still `Pending` — and its pickup is held off through
+/// the store ([`crate::automation_step_actions::hold_pickup`]) so that it stays so until the
+/// case says otherwise, however long the host takes to get to its next call. [`pick_up`] is
+/// what lets the clock reach it again.
 async fn started_parking_at(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     action: &str,
     suffix: &str,
@@ -304,7 +308,9 @@ async fn started_parking_at(
     // (`smithy_query(query="operation",operation="CreateDocument")`).
     let name = format!("Signal-{}-{suffix}", action.replace(':', "-"));
     runbook(router, &name, &parking_runbook(action)).await;
-    started(router, case, &json!({"DocumentName": name})).await
+    let id = started(router, case, &json!({"DocumentName": name})).await;
+    crate::automation_step_actions::hold_pickup(engine, REGION, &id);
+    id
 }
 
 /// Read `execution_id` until it reports `status`, and answer the execution it reported.
@@ -395,7 +401,7 @@ async fn a_signal_is_refused_in_every_state_that_does_not_admit_it() {
                         .filter(|c| c.is_ascii_alphanumeric())
                         .collect::<String>()
                 );
-                let id = started_parking_at(&router, &case, action, &suffix).await;
+                let id = started_parking_at(&router, &engine, &case, action, &suffix).await;
                 if picked_up {
                     pick_up(&engine);
                 }
@@ -491,7 +497,7 @@ async fn the_state_that_admits_a_signal_carries_the_walk_on() {
         } else {
             json!({"Comment": ["the comment this signal may carry"]})
         };
-        let id = started_parking_at(&router, &case, action, signal_type).await;
+        let id = started_parking_at(&router, &engine, &case, action, signal_type).await;
         pick_up(&engine);
         // The wait before the parked step is what keeps the execution out of the state that
         // admits the signal; letting the clock reach the end of it parks the walk.

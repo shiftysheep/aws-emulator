@@ -91,7 +91,11 @@ use super::types::*;
 /// maximum number of allowed repository names was exceeded. Currently, this number
 /// is 100."
 /// (`smithy_query(query="shape",shape="MaximumRepositoryNamesExceededException")`).
-const MAX_REPOSITORY_NAMES: usize = 100;
+///
+/// `pub(crate)` so the authorization gate in front of every operation
+/// ([`crate::service::identity_authorization`]) bounds the repositories one request can
+/// make it judge by the maxima the operations themselves enforce.
+pub(crate) const MAX_REPOSITORY_NAMES: usize = 100;
 
 /// The `errorCode` this operation reports for a repository name the store holds no
 /// repository for.

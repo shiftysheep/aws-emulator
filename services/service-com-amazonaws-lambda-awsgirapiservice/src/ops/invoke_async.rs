@@ -278,23 +278,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every other fact of the request.
         let cognito_identity = crate::state::caller_cognito_identity(&*self.engine, ctx, now);
 
-        // "The payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke."
-        // `RequestTooLargeException` is not among this operation's modelled errors, and
-        // the invocation payload ceiling is a published Lambda quota, so the request
-        // that would exceed it is refused with the modelled "request would exceed a
-        // service quota".
-        if input.invoke_args.len() > MAX_INVOKE_ASYNC_PAYLOAD_BYTES {
-            return Err(InvokeAsyncErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    r#type: None,
-                    message: Some(format!(
-                        "InvokeArgs must be smaller than {MAX_INVOKE_ASYNC_PAYLOAD_BYTES} \
-                         bytes for InvokeAsync; use Invoke for a larger payload"
-                    )),
-                },
-            )
-            .into());
-        }
+        // "The payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke." The
+        // whole request body IS that payload (`InvokeArgs` is this operation's
+        // `@httpPayload`), so the ceiling is measured on the request before it is read as an
+        // input at all, and the refusal is this service's one answer to a request past the
+        // quota published for the operation it addresses: `413
+        // RequestEntityTooLargeException`, stating that quota and that operation
+        // (`crate::service::request_quota`). A request that reaches this handler is
+        // therefore already inside it.
 
         // "The JSON that you want to provide to your Lambda function as input": a body
         // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
@@ -540,6 +531,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// indicates that the request is queued for invocation." It is also the operation's
 /// `@http(code: 202)`, so the bound `Status` member and the HTTP status agree.
 const ACCEPTED_STATUS: i32 = 202;
-
-/// "The payload limit is 256KB" (the model's own `InvokeAsync` documentation).
-const MAX_INVOKE_ASYNC_PAYLOAD_BYTES: usize = 256 * 1024;

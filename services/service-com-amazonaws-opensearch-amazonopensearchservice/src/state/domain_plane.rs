@@ -243,15 +243,30 @@ async fn open<Eng: Send + Sync + 'static>(
     // for a wildcard bind — where the bound address would be `0.0.0.0`, an address no client
     // dials — and brackets an IPv6 one, so the address parses wherever the operator bound it.
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
+    // BOTH spellings of that one address are recorded: the interface this plane answers on holds
+    // an address in each family, and the version 2 endpoint of a `dualstack` domain resolves to
+    // the one this plane is not published under ([`super::published_names`], which states which
+    // endpoint answers over which family) — so a client that resolved that endpoint and sent to
+    // the address it was answered reaches THIS domain rather than nothing. The spelling that
+    // names no second address of the interface contributes none.
+    let announced: Vec<String> = [
+        Some(authority.clone()),
+        super::published_names::other_family_authority(&authority),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     // Recorded as the port opens, under this service's own signing name — which is the
     // credential scope a client signs a request to this address with — so a client inside this
     // emulator that was handed the address can be routed to this service (see the module
     // docs). Withdrawn when the handle above is dropped.
     if let Some(published) = &published {
-        published.publish(&authority, super::ARN_NAMESPACE);
+        for address in &announced {
+            published.publish(address, super::ARN_NAMESPACE);
+        }
     }
     Some(DomainPlane {
-        announced: vec![authority.clone()],
+        announced,
         authority,
         published,
         _listener: listener,

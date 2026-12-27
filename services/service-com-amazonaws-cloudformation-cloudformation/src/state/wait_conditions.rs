@@ -527,7 +527,7 @@ impl super::StoredStack {
             // back ([`crate::ops::continue_update_rollback`]).
             return None;
         }
-        self.begin_rollback(now, summary);
+        self.begin_failed_create_unwind(now, summary);
         Some(ExpiredWaitOwes::Removal {
             resources: self.current_resources(),
             held: self.held_resource_ids(),
@@ -872,7 +872,7 @@ impl super::StoredStack {
             self.begin_owed_update_rollback(now, reason);
             return Some(ExpiredWaitOwes::Revert);
         }
-        self.begin_rollback(now, reason);
+        self.begin_failed_create_unwind(now, reason);
         // With the records the stack HOLDS, which is the set the removal reports a deletion of.
         Some(ExpiredWaitOwes::Removal {
             resources: self.current_resources(),

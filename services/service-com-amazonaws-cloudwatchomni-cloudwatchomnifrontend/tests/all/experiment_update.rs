@@ -724,7 +724,9 @@ async fn a_baseline_names_a_completed_target_run_of_this_experiment() {
     // "The run must be a COMPLETED target run of this experiment. A live control's run is
     // rejected whether or not it has ended" — the rows span a completed target run, a target
     // run still in flight, a stopped target run, a completed live control run, a run id the
-    // experiment holds nothing under, and a run that belongs to ANOTHER experiment.
+    // experiment holds nothing under, and a run that belongs to ANOTHER experiment, and each
+    // refusal states the part of that requirement the run it names missed rather than denying
+    // that a run the experiment holds exists.
     let omni = Omni::new();
     let subject = omni.created("checkout", &held_log_group("checkout")).await;
     let other = omni.created("search", &held_log_group("search")).await;
@@ -762,13 +764,48 @@ async fn a_baseline_names_a_completed_target_run_of_this_experiment() {
         ),
     );
 
-    for (case, baseline, accepted) in [
-        ("a completed target run", "ci-build-done", true),
-        ("a target run still in flight", "ci-build-live", false),
-        ("a target run that did not finish", "ci-build-stopped", false),
-        ("a completed live control run", "ci-build-control", false),
-        ("a run id the experiment holds nothing under", "ci-absent-1", false),
-        ("a completed run of another experiment", "ci-other-done", false),
+    for (case, baseline, expected) in [
+        ("a completed target run", "ci-build-done", None),
+        (
+            "a target run still in flight",
+            "ci-build-live",
+            Some(
+                "BASELINE_RUN_NOT_COMPLETED: baselineRunId names ci-build-live, which is not \
+                 COMPLETED; only a COMPLETED run can be the baseline",
+            ),
+        ),
+        (
+            "a target run that did not finish",
+            "ci-build-stopped",
+            Some(
+                "BASELINE_RUN_NOT_COMPLETED: baselineRunId names ci-build-stopped, which is not \
+                 COMPLETED; only a COMPLETED run can be the baseline",
+            ),
+        ),
+        (
+            "a completed live control run",
+            "ci-build-control",
+            Some(
+                "BASELINE_RUN_NOT_TARGET: baselineRunId names ci-build-control, which is a live \
+                 control run; only a target run of this experiment can be the baseline",
+            ),
+        ),
+        (
+            "a run id the experiment holds nothing under",
+            "ci-absent-1",
+            Some(
+                "BASELINE_RUN_NOT_FOUND: baselineRunId names ci-absent-1, which is not a run of \
+                 this experiment",
+            ),
+        ),
+        (
+            "a completed run of another experiment",
+            "ci-other-done",
+            Some(
+                "BASELINE_RUN_NOT_FOUND: baselineRunId names ci-other-done, which is not a run \
+                 of this experiment",
+            ),
+        ),
     ] {
         let result = omni
             .update_experiment(&UpdateExperimentInput {
@@ -776,24 +813,11 @@ async fn a_baseline_names_a_completed_target_run_of_this_experiment() {
                 ..update_of(&subject.experiment_id)
             })
             .await;
-        if accepted {
-            let updated = result
-                .unwrap_or_else(|error| panic!("case {case:?}: the update is served, got {error:?}"))
-                .experiment;
-            assert_eq!(
-                updated.baseline_run_id.as_deref(),
-                Some(baseline),
-                "case {case:?}: expected the chosen baseline, got {:?}",
-                updated.baseline_run_id
-            );
-        } else {
+        if let Some(expected) = expected {
             let reported = expect_refusal(case, result, 400, "ValidationException");
             assert!(
-                reported.contains(&format!(
-                    "BASELINE_RUN_NOT_FOUND: baselineRunId names {baseline}, which is not a run \
-                     of this experiment"
-                )),
-                "case {case:?}: the refusal names the run the request asked for, got {reported:?}"
+                reported.contains(expected),
+                "case {case:?}: expected {expected:?}, got {reported:?}"
             );
             let read = omni
                 .get_experiment(&subject.experiment_id)
@@ -805,6 +829,16 @@ async fn a_baseline_names_a_completed_target_run_of_this_experiment() {
                 Some("ci-build-done"),
                 "case {case:?}: a refused baseline leaves the stored one alone, got {:?}",
                 read.baseline_run_id
+            );
+        } else {
+            let updated = result
+                .unwrap_or_else(|error| panic!("case {case:?}: the update is served, got {error:?}"))
+                .experiment;
+            assert_eq!(
+                updated.baseline_run_id.as_deref(),
+                Some(baseline),
+                "case {case:?}: expected the chosen baseline, got {:?}",
+                updated.baseline_run_id
             );
         }
     }

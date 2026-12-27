@@ -4,11 +4,9 @@
 //!
 //! The rules under test are the ones the model, the member documentation and the
 //! service's recorded behaviour state: `AlignedStartTime` sits on a period
-//! boundary at or before the requested `StartTime`, while `AlignedEndTime` is
-//! the latest period boundary the service reports metrics THROUGH — the end of
-//! the period its own clock is inside, never a boundary computed from the
-//! requested
-//! `EndTime` (the bound's own suite is `aligned_window_bounds.rs`); the period is
+//! boundary at or before the requested `StartTime`, while `AlignedEndTime` sits
+//! on the period boundary at or after the requested `EndTime`
+//! (the bound's own suite is `aligned_window_bounds.rs`); the period is
 //! one of the documented granularities, chosen from the window when the caller
 //! names none; the series a metric key carries is one data point per period from
 //! `AlignedStartTime` across the requested window, never past the latest
@@ -77,21 +75,6 @@ fn past_start(span: i64) -> i64 {
     floor_to(unix_now() - span - PAST_MARGIN, ONE_DAY)
 }
 
-/// The end of the `period` the instant `seconds` falls in: the boundary the
-/// service reports metrics through.
-fn through(seconds: i64, period: i64) -> i64 {
-    floor_to(seconds, period) + period
-}
-
-/// The `AlignedEndTime` values a call made between `before` and `after` may
-/// report at `period`: the end of the period the service's clock was inside,
-/// which is the one driver of that bound.
-fn aligned_end_candidates(before: i64, after: i64, period: i64) -> Vec<i64> {
-    let mut candidates = vec![through(before, period), through(after, period)];
-    candidates.dedup();
-    candidates
-}
-
 fn metrics_input(
     identifier: &str,
     metrics: &[&str],
@@ -149,11 +132,11 @@ fn metric_keys(answer: &Value) -> Vec<&str> {
 }
 
 /// RULE: `AlignedStartTime` is the requested `StartTime` floored to the
-/// effective period, `AlignedEndTime` is the end of the period the service's own
-/// clock is inside, and the series for the requested metric spans the requested
+/// effective period, `AlignedEndTime` the requested `EndTime` raised to the next
+/// boundary of it, and the series for the requested metric spans the requested
 /// window at that granularity with no invented magnitudes.
 #[tokio::test]
-async fn the_window_is_reported_from_the_request_start_and_the_services_clock() {
+async fn the_window_is_reported_from_the_request_bounds_aligned_outward() {
     let emulator = emulator();
 
     // The rows differ along what the rule generalises over: the period (every
@@ -176,7 +159,6 @@ async fn the_window_is_reported_from_the_request_start_and_the_services_clock() 
 
     for (start, end, period, alignment) in cases {
         let label = format!("start={start} end={end} period={period} alignment={alignment:?}");
-        let before = unix_now();
         let answer = call(
             &emulator,
             "GetResourceMetrics",
@@ -190,7 +172,6 @@ async fn the_window_is_reported_from_the_request_start_and_the_services_clock() 
             ),
         )
         .await;
-        let after = unix_now();
         assert_eq!(
             answer.status, 200,
             "case {label}: expected 200, got {} {:?}",
@@ -219,20 +200,20 @@ async fn the_window_is_reported_from_the_request_start_and_the_services_clock() 
             "case {label}: expected AlignedStartTime at the {period}s boundary at or before \
              StartTime, got {aligned_start}"
         );
-        // The end bound is the latest boundary the service reports through, i.e.
-        // the end of the period its clock is inside — NOT the requested end
-        // rounded in either direction.
-        let candidates = aligned_end_candidates(before, after, period);
-        assert!(
-            candidates.contains(&aligned_end),
-            "case {label}: expected AlignedEndTime to be the end of the {period}s period the \
-             clock is inside ({candidates:?}), got {aligned_end}"
+        // The end bound is the requested end raised to the next boundary of the
+        // effective period, which is what its own documentation guarantees of it.
+        assert_eq!(
+            aligned_end,
+            ceil_to(end, period),
+            "case {label}: expected AlignedEndTime at the {period}s boundary at or after EndTime \
+             {end}, got {aligned_end}"
         );
 
-        // The series spans the requested window at the effective period, and
-        // stops at the latest boundary the service reports through.
+        // The series spans the requested window at the effective period: every
+        // row's window lies wholly in the past, so the clock's own cap on the
+        // series does not come into it.
         let points = data_points(&answer.body, 0);
-        let expected = (ceil_to(end, period).min(aligned_end) - aligned_start) / period;
+        let expected = (ceil_to(end, period) - aligned_start) / period;
         assert_eq!(
             points.len() as i64,
             expected,
@@ -979,7 +960,6 @@ async fn extreme_timestamps_are_refused_rather_than_overflowing() {
             metrics_input(IDENTIFIER, &["db.load.avg"], start, end, Some(3_600), None),
         )
         .await;
-        let after = unix_now();
         assert_eq!(
             answer.status, 200,
             "case {label}: expected 200, got {} {:?}",
@@ -998,29 +978,29 @@ async fn extreme_timestamps_are_refused_rather_than_overflowing() {
             floor_to(start, 3_600),
             "case {label}: expected the start floored to the 3600s boundary, got {aligned_start}"
         );
-        // A window the service's clock has already reached reports through the
-        // period that clock is inside; one that has not been reached yet holds
-        // NOTHING, so its reported window is empty and carries no point.
+        // The window is the requested one aligned outward whatever the clock has
+        // reached; what the clock bounds is the SERIES over it, so a window the
+        // clock has not reached yet carries no point at all.
         let points = data_points(&answer.body, 0);
+        assert_eq!(
+            aligned_end,
+            ceil_to(end, 3_600),
+            "case {label}: expected AlignedEndTime at the 3600s boundary at or after EndTime \
+             {end}, got {aligned_end}"
+        );
         if aligned_start <= floor_to(before, 3_600) {
-            let candidates = aligned_end_candidates(before, after, 3_600);
-            assert!(
-                candidates.contains(&aligned_end),
-                "case {label}: expected AlignedEndTime at the end of the current 3600s period \
-                 ({candidates:?}), got {aligned_end}"
-            );
             assert_eq!(
                 points.len() as i64,
-                (ceil_to(end, 3_600).min(aligned_end) - aligned_start) / 3_600,
+                (ceil_to(end, 3_600) - aligned_start) / 3_600,
                 "case {label}: expected the grid of the held part of the window, got {} points",
                 points.len()
             );
         } else {
             assert_eq!(
-                (aligned_end, points.len()),
-                (aligned_start, 0),
-                "case {label}: expected an empty window for one the clock has not reached, \
-                 got {aligned_start}..{aligned_end} with {} points",
+                points.len(),
+                0,
+                "case {label}: expected no point for a window the clock has not reached, got {} \
+                 points over {aligned_start}..{aligned_end}",
                 points.len()
             );
         }

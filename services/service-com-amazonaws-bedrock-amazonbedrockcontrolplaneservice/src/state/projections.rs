@@ -51,6 +51,31 @@ pub(super) fn minted_id(ordinal: u64, now: SystemTime) -> String {
     )
 }
 
+/// The mint ORDINAL the resource id `id` carries, read back out of the form [`minted_id`]
+/// writes: its leading [`ID_HALF_WIDTH`] base-36 digits, which that minter fills with the
+/// store's mint count at the moment the id was issued.
+///
+/// The INVERSE of [`minted_id`]'s leading half, so a reader asking whether an id is one a
+/// store issued compares that count rather than guessing from the id's spelling. `None` for
+/// a value of another width, for one whose leading half is not written in the digits base-36
+/// is spelled with here (`0-9a-z`, lowercase as every minted id is), and for one spelling the
+/// ordinal `0`: the mint counts from one, so no id it wrote carries that.
+pub(super) fn minted_id_ordinal(id: &str) -> Option<u64> {
+    if id.len() != 2 * ID_HALF_WIDTH {
+        return None;
+    }
+    let ordinal = id.get(..ID_HALF_WIDTH)?;
+    if !ordinal
+        .bytes()
+        .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit())
+    {
+        return None;
+    }
+    u64::from_str_radix(ordinal, 36)
+        .ok()
+        .filter(|ordinal| *ordinal > 0)
+}
+
 /// The 32 bytes a minted resource id is drawn from: three sources hashed together with
 /// SHA-256 (the `sha2` crate), the way this repo's other services mint an id (see
 /// `services/service-com-amazonaws-wafv2-awswaf-20190729/src/state.rs`): this store's mint
@@ -1881,4 +1906,71 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the ordinal reading is the INVERSE of the minter's leading half, so every id the
+    /// mint writes reads back as the ordinal it was issued under, and a value of another form
+    /// reads as no ordinal at all.
+    #[test]
+    fn a_minted_ids_ordinal_reads_back_as_the_one_it_was_minted_under() {
+        // Every ordinal a store reaches, over the widths the leading half spells: the first,
+        // a two-digit one, the first that carries a letter, one that fills the half, and the
+        // widest it holds.
+        let ordinals = [
+            1_u64,
+            2,
+            35,
+            36,
+            1_000,
+            36_u64.pow(ID_HALF_WIDTH as u32 - 1),
+            36_u64.pow(ID_HALF_WIDTH as u32) - 1,
+        ];
+        for ordinal in ordinals {
+            // Two issuing instants, so the trailing half the minter draws cannot be what the
+            // reading answers from.
+            for nanos in [0_u32, 123_456_789] {
+                let now = SystemTime::UNIX_EPOCH + ::std::time::Duration::new(1, nanos);
+                let id = minted_id(ordinal, now);
+                assert_eq!(
+                    id.len(),
+                    2 * ID_HALF_WIDTH,
+                    "case ordinal {ordinal} at {nanos}ns: a minted id is two halves, got {id:?}"
+                );
+                assert_eq!(
+                    minted_id_ordinal(&id),
+                    Some(ordinal),
+                    "case ordinal {ordinal} at {nanos}ns: expected the ordinal it was minted \
+                     under, got {:?} for {id:?}",
+                    minted_id_ordinal(&id)
+                );
+            }
+        }
+        // (case, the value, the ordinal it reads as)
+        let rows: Vec<(&str, String, Option<u64>)> = vec![
+            ("the first id a store mints", "000001abcdef".to_string(), Some(1)),
+            (
+                "an id past every ordinal a store has reached",
+                "zzzzzzzzzzzz".to_string(),
+                Some(36_u64.pow(ID_HALF_WIDTH as u32) - 1),
+            ),
+            ("an id spelling the ordinal zero", "000000abcdef".to_string(), None),
+            ("a value one character short", "000001abcde".to_string(), None),
+            ("a value one character long", "000001abcdefg".to_string(), None),
+            ("an ordinal half in another case", "00000Aabcdef".to_string(), None),
+            ("an ordinal half that is no number", "0000-1abcdef".to_string(), None),
+            ("no value at all", String::new(), None),
+        ];
+        for (case, value, ordinal) in rows {
+            assert_eq!(
+                minted_id_ordinal(&value),
+                ordinal,
+                "case {case:?}: expected {ordinal:?}, got {:?}",
+                minted_id_ordinal(&value)
+            );
+        }
+    }
 }

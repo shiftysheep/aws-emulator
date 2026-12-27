@@ -30,6 +30,9 @@
 //!   buffer as well, and that object's own encoding is the serializer's — so Firehose does not
 //!   also compress it, and a destination that asks for both names an object Firehose has no
 //!   single way to write;
+//! * and the buffer that conversion assembles its object out of cannot be a small one either:
+//!   its size has a floor of its own ([`CONVERSION_SIZE_FLOOR`]) above the one the member's
+//!   own range states, exactly as dynamic partitioning's has;
 //! * the Amazon S3 location a destination BACKS UP records to is never written through, so
 //!   its buffering interval has a floor of its own ([`S3_BACKUP_INTERVAL_FLOOR`]) above the
 //!   zero the member's range admits.
@@ -48,7 +51,7 @@ use crate::state::DestinationConfigKind;
 ///
 /// A floor of the SERVICE and not of the model — no trait states it, and the refusal that
 /// does is what this value comes from — so it is recorded behaviour, stated in the sentence
-/// `crate::service::dynamic_partitioning_floor_message` words.
+/// `crate::service::buffering_floor_message` words.
 pub const DYNAMIC_PARTITIONING_SIZE_FLOOR: i32 = 64;
 
 /// The smallest `BufferingHints$IntervalInSeconds` such a destination is buffered for: the
@@ -58,6 +61,26 @@ pub const DYNAMIC_PARTITIONING_SIZE_FLOOR: i32 = 64;
 /// Recorded behaviour for the same reason as the size floor above, and stated in the same
 /// sentence.
 pub const DYNAMIC_PARTITIONING_INTERVAL_FLOOR: i32 = 60;
+
+/// The smallest `BufferingHints$SizeInMBs` a destination whose records Firehose converts to
+/// Parquet or ORC is buffered to, above the 1 MiB the member's own range admits.
+///
+/// The delivered object of such a destination is ONE columnar file assembled out of the whole
+/// buffer ([`super::delivery::format_conversion`]), so the buffer it is assembled out of is
+/// floored the way the one dynamic partitioning assembles its objects out of is. A floor of
+/// the SERVICE and not of the model — no trait states it, and the refusal that does is what
+/// this value comes from — so it is recorded behaviour, stated in the sentence
+/// `crate::service::buffering_floor_message` words.
+pub const CONVERSION_SIZE_FLOOR: i32 = 64;
+
+/// The feature one of those floors is raised BY, as its refusal names it: the configuration's
+/// own vocabulary for the mechanism that assembles the delivered object out of the whole
+/// buffer.
+const DYNAMIC_PARTITIONING_FEATURE: &str = "Dynamic Partitioning";
+
+/// See [`DYNAMIC_PARTITIONING_FEATURE`]: the record format conversion a
+/// `DataFormatConversionConfiguration` configures.
+const CONVERSION_FEATURE: &str = "data format conversion";
 
 /// The compression format a destination whose records Firehose converts to Parquet or ORC
 /// delivers its objects in: the serializer writes the object, so Firehose compresses nothing
@@ -87,13 +110,14 @@ pub fn unbuildable_destination(config: &DestinationConfigKind) -> Option<String>
     }
     // Dynamic partitioning and format conversion are members of the EXTENDED Amazon S3
     // destination alone — no other destination shape of the model declares either — so no
-    // other destination can break one of these rules.
+    // other destination can break one of the rules below.
     let DestinationConfigKind::ExtendedS3(config) = config else {
         return None;
     };
     unbuffered_dynamic_partitioning(config)
         .or_else(|| unpartitioned_prefix(config))
         .or_else(|| compressed_conversion(config))
+        .or_else(|| unbuffered_conversion(config))
 }
 
 /// The `S3BackupMode` value that turns the Amazon S3 record backup of a destination whose
@@ -237,21 +261,47 @@ fn unbuffered_dynamic_partitioning(
         .size_in_m_bs
         .is_some_and(|size| size < DYNAMIC_PARTITIONING_SIZE_FLOOR)
     {
-        return Some(crate::service::dynamic_partitioning_floor_message(
+        return Some(crate::service::buffering_floor_message(
             SIZE_IN_MBS_MEMBER,
             &DYNAMIC_PARTITIONING_SIZE_FLOOR.to_string(),
+            DYNAMIC_PARTITIONING_FEATURE,
         ));
     }
     if hints
         .interval_in_seconds
         .is_some_and(|interval| interval < DYNAMIC_PARTITIONING_INTERVAL_FLOOR)
     {
-        return Some(crate::service::dynamic_partitioning_floor_message(
+        return Some(crate::service::buffering_floor_message(
             INTERVAL_IN_SECONDS_MEMBER,
             &format!("{DYNAMIC_PARTITIONING_INTERVAL_FLOOR} {INTERVAL_UNIT}"),
+            DYNAMIC_PARTITIONING_FEATURE,
         ));
     }
     None
+}
+
+/// The refusal a destination whose records Firehose converts out of a buffer too small earns;
+/// `None` when it converts nothing, or when the buffer it assembles the converted object out
+/// of reaches the floor.
+///
+/// Judged over the hints IN FORCE, like every rule in this module: a destination that named
+/// no size is buffered to the one Firehose applies where an object is assembled from the whole
+/// buffer ([`super::destination_defaults::ASSEMBLED_OBJECT_SIZE_IN_MBS`]), which is above the
+/// floor — so only a request that NAMES a smaller size is refused.
+fn unbuffered_conversion(config: &ExtendedS3DestinationConfiguration) -> Option<String> {
+    if !converts_records(config) {
+        return None;
+    }
+    extended_s3_buffering_hints(config)
+        .size_in_m_bs
+        .is_some_and(|size| size < CONVERSION_SIZE_FLOOR)
+        .then(|| {
+            crate::service::buffering_floor_message(
+                SIZE_IN_MBS_MEMBER,
+                &CONVERSION_SIZE_FLOOR.to_string(),
+                CONVERSION_FEATURE,
+            )
+        })
 }
 
 /// The refusal a destination that converts its records AND compresses the object earns;
@@ -292,8 +342,8 @@ fn converts_records(config: &ExtendedS3DestinationConfiguration) -> bool {
         .is_some_and(super::destination_defaults::conversion_enabled)
 }
 
-/// The `BufferingHints` members the dynamic-partitioning floors are stated over, spelled as
-/// the model declares them: a refusal names the member the way a request writes it.
+/// The `BufferingHints` members a buffering floor is stated over, spelled as the model
+/// declares them: a refusal names the member the way a request writes it.
 const SIZE_IN_MBS_MEMBER: &str = "BufferingHints.SizeInMBs";
 /// See [`SIZE_IN_MBS_MEMBER`].
 const INTERVAL_IN_SECONDS_MEMBER: &str = "BufferingHints.IntervalInSeconds";
@@ -325,6 +375,20 @@ mod tests {
         Option<&'static str>,
         bool,
     );
+
+    /// One row of the conversion-buffering table: the case, the hints the request supplied,
+    /// the conversion it carries, and the refusal the configuration earns.
+    type ConversionBufferingRow = (
+        &'static str,
+        Option<BufferingHints>,
+        Option<Option<bool>>,
+        Option<String>,
+    );
+
+    /// The sentence a buffer below the floor conversion raises it to is refused with, written
+    /// out here rather than built from the parts the refusal interpolates.
+    const FLOOR_SENTENCE: &str =
+        "BufferingHints.SizeInMBs must be at least 64 when data format conversion is enabled.";
 
     /// An object-key prefix that derives a partition of the record, which a destination that
     /// partitions dynamically needs ([`unpartitioned_prefix`]): every row of the tables below
@@ -515,6 +579,84 @@ mod tests {
                     "case {case:?}: expected the sentence this rule states, got {stated:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: a destination whose records Firehose converts assembles its delivered object out
+    /// of the whole buffer, so the size that buffer is hinted at reaches the floor conversion
+    /// raises it to — and the buffer Firehose applies where the request named none already
+    /// does.
+    #[test]
+    fn conversion_raises_the_buffer_size_floor() {
+        // (case, the supplied hints, the conversion the request carries, the refusal). The
+        // rows differ along the size: each side of the floor, the bounds of the member's own
+        // modelled range (1..128), nothing supplied at all, and the same sizes with the
+        // conversion carried but disabled or absent.
+        let rows: &[ConversionBufferingRow] = &[
+            (
+                "the smallest size the member admits, with no conversion",
+                hints(Some(1), Some(60)),
+                None,
+                None,
+            ),
+            (
+                "that size with a conversion carried but disabled",
+                hints(Some(1), Some(60)),
+                Some(Some(false)),
+                None,
+            ),
+            (
+                "one MiB below the floor",
+                hints(Some(63), Some(60)),
+                Some(None),
+                Some(FLOOR_SENTENCE.to_string()),
+            ),
+            (
+                "the documented default size, which is below the floor",
+                hints(Some(5), Some(60)),
+                Some(Some(true)),
+                Some(FLOOR_SENTENCE.to_string()),
+            ),
+            (
+                "the smallest size the member admits",
+                hints(Some(1), Some(60)),
+                Some(None),
+                Some(FLOOR_SENTENCE.to_string()),
+            ),
+            ("the floor itself", hints(Some(64), Some(60)), Some(None), None),
+            (
+                "the largest size the member admits",
+                hints(Some(128), Some(900)),
+                Some(None),
+                None,
+            ),
+            (
+                "no hints at all, so the buffer Firehose applies",
+                None,
+                Some(None),
+                None,
+            ),
+            (
+                "only the interval supplied, so the size Firehose applies",
+                hints(None, Some(0)),
+                Some(None),
+                None,
+            ),
+            (
+                "a zero interval, which conversion leaves to the member's own range",
+                hints(Some(64), Some(0)),
+                Some(None),
+                None,
+            ),
+        ];
+        for (case, supplied, conversion, expected) in rows {
+            let config = extended_s3(supplied.clone(), None, *conversion, None);
+            let actual = unbuildable_destination(&config);
+            assert_eq!(
+                actual.as_deref(),
+                expected.as_deref(),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
         }
     }
 

@@ -12,17 +12,19 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
+//! `@httpError` 400) stating `Invalid parameter value for <member>: The
 //! provided instance profile does not exist. Please specify a different instance profile and
 //! try again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. The sentence names the member and the requirement behind it is what tells
-//! this class from another.
+//! the store changed. That opening is the rendering this REQUIREMENT is recorded in — one the
+//! ACCOUNT had to satisfy before the request was written — and not one the service states for
+//! every refused value.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, in the SAME sentence with its own requirement; the two are read side by side in
-//! `tests/all/instance_profile_refusal_prefix.rs`.
+//! refuses too, but for a requirement of the REQUEST, which is recorded in the other rendering,
+//! the sentence `The value supplied for parameter '<member>' is not valid. <requirement>`; the
+//! two are read side by side in `tests/all/instance_profile_refusal_prefix.rs`.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
 //! create that mints a configuration and the update that replaces one), and the form of the
@@ -78,9 +80,10 @@ const EC2_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Ef
 const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 
 /// The words the refusal of `member` has to state: the parameter the lookup refused, named as
-/// the API addresses it, then the requirement that value had to satisfy.
+/// the API addresses it, then the requirement that value had to satisfy. Spelled out here
+/// rather than taken from the crate, so a reworded refusal fails.
 fn expected_message(member: &str) -> String {
-    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
+    format!("Invalid parameter value for {member}: {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production
@@ -465,7 +468,7 @@ async fn an_instance_profile_the_account_holds_none_of_is_refused_in_aws_s_own_w
 }
 
 /// RULE, read against the store the refusal is grounded in: whether a well-formed
-/// `instanceProfileName` is refused — and so whether the parameter-value sentence is stated at
+/// `instanceProfileName` is refused — and so whether the refusal is stated at
 /// all — follows what IAM answers about that name at the time of the call, so ONE request,
 /// unchanged, is refused before this account holds a profile of that name and accepted after
 /// it does.

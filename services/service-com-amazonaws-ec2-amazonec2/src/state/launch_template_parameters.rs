@@ -15,7 +15,10 @@
 //!   inheritance a `SourceVersion` performs asks ([`specified_launch_template_data`]).
 //!
 //! What a version STORES is neither: it is the data the request carried, each parameter as
-//! sent, because a launch template is the set of launch parameters a client gave it. A value
+//! sent — a value outside a modelled value set included, which a launch template holds as
+//! given and the LAUNCH is what refuses
+//! (`crate::service::launch_template_instance_types`) — because a launch
+//! template is the set of launch parameters a client gave it. A value
 //! with no text names no resource where a parameter is RESOLVED as a reference — an instance
 //! profile, an instance type or a security group with no text names none
 //! (`super::launch_template_warnings`, `super::launch_template_security_groups`) — which is

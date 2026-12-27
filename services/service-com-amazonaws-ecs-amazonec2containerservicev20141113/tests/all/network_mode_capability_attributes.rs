@@ -10,8 +10,10 @@
 //!
 //! > `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //! > task") carries one container-agent capability per FEATURE the revision declares that
-//! > only an instance publishing that capability can serve, and nothing a revision does not
-//! > declare. The one further thing the network MODE
+//! > only an instance publishing that capability can serve, nothing a revision does not
+//! > declare, and — for a revision a container instance can run at all — the API version that
+//! > instance's agent makes the container-create call at. The one further thing the network
+//! > MODE
 //! > contributes is the stack its containers are created on: `host` and `awsvpc` attach the
 //! > task to the EC2 network stack ("The `host` and `awsvpc` network modes ... use the EC2
 //! > network stack instead of the virtualized network stack provided by the `bridge` mode")
@@ -229,7 +231,8 @@ const FEATURES: &[FeatureRow] = &[
 /// RULE: the stack a task's containers are created on is the one thing the mode contributes,
 /// so one revision's list is the same under every mode but for that stack — the EC2 one
 /// `host` and `awsvpc` attach the task to — and a revision that declares no feature at all on
-/// the virtualized stack requires nothing.
+/// the virtualized stack requires the API version its containers are created at and nothing
+/// else.
 #[tokio::test]
 async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() {
     let router = service();
@@ -241,11 +244,17 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
             if let Some(declared) = mode.declared {
                 request["networkMode"] = json!(declared);
             }
-            // The WHOLE list: what the container's feature needs, then what the
+            // The WHOLE list: what the container's feature needs, then the API version the
+            // containers are created at (required of every revision a container instance can
+            // run, which a registration pinning no launch type leaves this one), then what the
             // task's own network stack needs, and
             // last the version a probe is carried by — one entry per capability, in that order.
             let mut expected: Vec<&str> = feature.attributes.to_vec();
-            for name in mode.networking.iter().chain(feature.trailing) {
+            for name in [DOCKER_1_21]
+                .iter()
+                .chain(mode.networking)
+                .chain(feature.trailing)
+            {
                 if !expected.contains(name) {
                     expected.push(name);
                 }
@@ -264,19 +273,21 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
     }
 }
 
-/// RULE, from the other side: the container runtime's API at 1.21 is required by the FIELDS
-/// that runtime's create call carries only from that version on — and required ONCE —
-/// whichever mode the revision runs in: the hosts-file entries one container is created with
-/// (`ContainerDefinition$extraHosts` "maps to `ExtraHosts` in the docker container create
-/// command") and the soft memory limit it is reserved (`$memoryReservation` "maps to
-/// `MemoryReservation`" in the same command).
+/// RULE, from the other side: the members the container runtime's CREATE call carries for a
+/// container, but no instance publishes a capability of its own for, contribute no API version
+/// beside the one every revision a container instance can run already requires — the hosts-file
+/// entries one container is created with (`ContainerDefinition$extraHosts` "maps to
+/// `ExtraHosts` in the docker container create command") and the soft memory limit it is
+/// reserved (`$memoryReservation` "maps to `MemoryReservation`" in the same command) — and that
+/// one entry is reported ONCE whichever mode the revision runs in.
 #[tokio::test]
-async fn a_feature_that_needs_the_runtime_api_at_1_21_still_requires_it() {
+async fn create_call_members_contribute_no_api_version_of_their_own() {
     let router = service();
 
     // `extraHosts` is the task's own under `awsvpc` ("This parameter isn't supported for ...
     // tasks that use the `awsvpc` network mode"), so that row names the modes it is legal
-    // under; the soft limit is legal under every one.
+    // under; the soft limit is legal under every one. Each row's list is the create version
+    // alone: the member it declares adds nothing to it.
     let rows: &[(&str, Value, &[&str], &[&str])] = &[
         (
             "hosts-file entries appended to one container",

@@ -3,10 +3,11 @@
 //! @op CreatePortal
 //! IMPLEMENTED: mints a `PortalId` and its ARN, opens the socket this emulator serves the
 //! portal's website on (`crate::service::portal_socket`) and keeps that socket's `host:port`
-//! as the base of the portal's URL-typed members and as the default domain the portal
+//! as the base of the portal's URL-typed members, generates the default domain NAME the portal
 //! publishes
-//! (`crate::state::published_portal_default_domain_name` — the one address a consumer of the
-//! portal is handed, which this portal's data plane answers for host-style),
+//! (`crate::state::portal_default_domain_name` — the one domain a consumer of the
+//! portal is handed, which this portal's data plane answers for host-style and which this
+//! emulator records as an address it answers at),
 //! resolves the endpoint configuration the request asked
 //! for, persists a [`crate::state::Portal`] record under that id, and answers with that STORED
 //! record. This is the ONLY file to touch for this operation.
@@ -371,17 +372,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the service both
-        // mints the value and MANAGES what answers there, and it is the one address a consumer
-        // of the portal is handed — so it publishes the address this emulator answers this
-        // portal's site on, the authority of the socket opened for it just above, which this
-        // portal's data plane claims host-style
-        // (`crate::state::published_portal_default_domain_name`, which states the whole rule).
-        let portal_default_domain_name = crate::state::published_portal_default_domain_name(
-            &portal_id,
-            &region,
-            &site_base,
-        );
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member carries
+        // a DOMAIN NAME — a client resolves it, writes it into a `CNAME` or a Route 53 alias
+        // beside the hosted zone reported next to it, and presents it as a TLS `server_name` —
+        // so what is published is the PORTLESS, multi-label name this service generates for the
+        // portal, which names THIS portal and nothing else
+        // (`crate::state::portal_default_domain_name`, which states the whole rule). The ADDRESS
+        // that name stands for is the socket opened for the portal just above, which the
+        // portal's URL-typed members carry, where a URL may hold the port a name may not.
+        let portal_default_domain_name =
+            crate::state::portal_default_domain_name(&portal_id, &region);
 
         let mut store = state.lock();
         weigh(&store, &included_portal_product_arns)?;
@@ -391,6 +391,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the checks above pass, so a refusal DROPS it — which closes the port.
             store.portal_transport.remember(&portal_id, socket);
         }
+        // EVERY address this emulator ANSWERS the portal's site at is recorded as one it answers
+        // at: the NAME the portal publishes, which is where a resolver reads whether a record a
+        // caller pointed at it names a plane of this emulator — and so which address it resolves
+        // that record to — and the `host:port` of the socket that name stands for, so a client
+        // in this process handed either of them is routed to this service
+        // (`::service_common::published_data_planes`). The holds are kept beside the record, so
+        // the delete releases them and nothing accumulates. The name is recorded whether or not
+        // a socket was opened above: this emulator's own front door answers the portal's site
+        // for a client that states that name either way (`crate::service::portal`).
+        let served_at = store.portal_transport.authority(&portal_id);
+        let announced: Vec<&str> = [
+            Some(portal_default_domain_name.as_str()),
+            served_at.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        store.portal_transport.announces(
+            &portal_id,
+            &announced,
+            ::service_common::published_data_planes::PublishedPlanes::of(&*self.engine).as_ref(),
+            crate::ROUTE_KEY,
+        );
         let created_at = ::std::time::SystemTime::now();
 
         // `PortalTheme$LogoLastUploaded` ("The timestamp when the logo was last

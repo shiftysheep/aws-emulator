@@ -34,16 +34,18 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// environment answers to the pair.
     ///
     /// The pair is resolved exactly as every other operation resolves it
-    /// ([`Self::environment_id_for`]); what this adds is that an environment
-    /// whose termination has COMPLETED is ABSENT to such a call, for the reason
-    /// this module states. Each caller maps
-    /// [`EnvironmentRefusal::NoIdentifier`] to the code its own model documents.
+    /// ([`Self::environment_id_for`]), among the environments of `region`; what
+    /// this adds is that an environment whose termination has COMPLETED is
+    /// ABSENT to such a call, for the reason this module states. Each caller
+    /// maps [`EnvironmentRefusal::NoIdentifier`] to the code its own model
+    /// documents.
     pub fn running_environment_id_for(
         &self,
+        region: &str,
         environment_id: Option<&str>,
         environment_name: Option<&str>,
     ) -> Result<String, EnvironmentRefusal> {
-        let resolved = self.environment_id_for(environment_id, environment_name)?;
+        let resolved = self.environment_id_for(region, environment_id, environment_name)?;
         let terminated = self
             .environments
             .get(&resolved)

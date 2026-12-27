@@ -33,26 +33,19 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    create_secret_in, get_provider, harness_with_secrets_manager, jwt, list_providers, member,
-    provider_arn, register, stored_provider_count, token_header, Harness, PENDING, RED_HAT, REGION,
-    TOKEN_REFUSAL_MESSAGE,
+    create_secret_in, get_provider, harness_with_secrets_manager, list_providers, member,
+    offline_token, provider_arn, register, stored_provider_count, Harness, PENDING, RED_HAT,
+    REGION, TOKEN_REFUSAL_MESSAGE,
 };
 
 /// A credential the service can use: the access token a `RedHat` registration needs is the
 /// provider's OFFLINE token, a JSON Web Token whose payload declares the offline token type
 /// (`SecretArn`: "the secret contains your Red Hat Offline token"). What the value has to
 /// be is `tests/all/provider_credential_validation.rs`'s rule; here it is the same usable
-/// token in every row, so nothing but the secret's Region can decide a row.
-fn offline_token() -> String {
-    jwt(
-        &token_header(),
-        &json!({
-            "typ": "Offline",
-            "iss": "https://sso.example-provider.com/auth/realms/external",
-            "scope": "offline_access",
-        }),
-        false,
-    )
+/// token in every row — the crate's one offline token, naming no validity claims — so
+/// nothing but the secret's Region can decide a row.
+fn offline_token_value() -> String {
+    offline_token(&json!({}))
 }
 
 /// A Region label of exactly `length` characters, built only from `[a-z0-9-]` — the
@@ -150,7 +143,7 @@ async fn the_credential_is_looked_up_only_in_a_region_the_secret_arn_names() {
             &h,
             &case.secret_region,
             &format!("provider-token-{index:02}"),
-            &json!({ "SecretString": offline_token() }),
+            &json!({ "SecretString": offline_token_value() }),
         )
         .await;
         // The fixture is only worth asserting on if Secrets Manager really stored the

@@ -70,6 +70,12 @@ mod settle_precedes_the_placement_read;
 #[path = "subnet_placement/control_plane_endpoint_address.rs"]
 mod control_plane_endpoint_address;
 
+// That every published endpoint is an address this emulator ACCEPTS a connection at is its
+// own suite, declared the same way: the address comes out of the subnet owner's range, so it
+// is driven on this suite's harness too.
+#[path = "subnet_placement/published_endpoints_are_served.rs"]
+mod published_endpoints_are_served;
+
 /// The region every case signs for, matching the scope `crate::cluster_lifecycle` signs
 /// with: the Region a request is signed for is the one its subnets are resolved in.
 const REGION: &str = "us-east-1";
@@ -99,6 +105,19 @@ const VPC_CIDR: &str = "10.42.0.0/16";
 /// account's subnets — on ONE shared engine, plus an EC2 client over the router's own
 /// in-process callback: the very seam the handler's resolution reaches EC2 through.
 fn emulator_with_ec2() -> (MultiServiceRouter, ::aws_sdk_ec2::Client) {
+    let (router, ec2, _engine) = emulator_with_ec2_and_engine();
+    (router, ec2)
+}
+
+/// [`emulator_with_ec2`], handing back the engine the two services share as well, for a
+/// suite that reads what this emulator SERVES beside what it answers — the register the core
+/// records a resource's own listeners in lives on that engine
+/// (`service_common::dialable_data_planes`).
+fn emulator_with_ec2_and_engine() -> (
+    MultiServiceRouter,
+    ::aws_sdk_ec2::Client,
+    Arc<engine::InMemoryEngine>,
+) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -126,7 +145,7 @@ fn emulator_with_ec2() -> (MultiServiceRouter, ::aws_sdk_ec2::Client) {
             )
             .build(),
     );
-    (router, ec2)
+    (router, ec2, engine)
 }
 
 /// A VPC of `cidr`, as EC2 minted it.

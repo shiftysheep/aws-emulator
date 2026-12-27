@@ -815,6 +815,114 @@ impl DurableStepJournal {
         ::serde_json::Value::Object(answered).to_string()
     }
 
+    /// RESERVE the `DurableExecutionName` the chained invocation `document` names is to start
+    /// its child execution under, and answer that name.
+    ///
+    /// `document` is the JSON the runtime's own durable SDK states the call as: the id of the
+    /// chained-invoke operation and the function the invocation is about to invoke. A chained
+    /// invocation of a DURABLE function is one execution of that function, and the model
+    /// reports that execution's handle on the operation's own start event
+    /// (`ChainedInvokeStartedDetails$DurableExecutionArn`) — but the handle does not exist
+    /// until `Invoke` REGISTERS the execution, which is after the event was appended. So the
+    /// name the registration will key it under is drawn here and reserved on the function the
+    /// invocation addresses, and the registration itself names the child on this execution's
+    /// event ([`name_chained_child`]).
+    ///
+    /// Nothing is reserved — and the answer names no name — for a target this endpoint cannot
+    /// resolve, or one whose version is not configured for durable execution: such an
+    /// invocation starts no execution, so there is no child to name. The one bound that is this
+    /// seam's is the same one a checkpoint carries ([`MAX_CHECKPOINT_BYTES`]).
+    #[must_use]
+    pub fn chained_child(&self, document: &str) -> String {
+        if document.len() > MAX_CHECKPOINT_BYTES {
+            return EMPTY_DOCUMENT.to_string();
+        }
+        let Ok(asked) = ::serde_json::from_str::<::serde_json::Value>(document) else {
+            return EMPTY_DOCUMENT.to_string();
+        };
+        let text = |name: &str| {
+            asked
+                .get(name)
+                .and_then(::serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let (Some(operation_id), Some(function_name)) =
+            (text(ID_MEMBER), text(FUNCTION_NAME_MEMBER))
+        else {
+            return EMPTY_DOCUMENT.to_string();
+        };
+        let now = execution_instant(SystemTime::now());
+        let mut store = self.state.lock();
+        // The target is resolved in the Region the INVOKING function lives in: a chained
+        // invocation reaches the endpoint the run that took it was addressed at.
+        let Some(region) = store
+            .functions
+            .get(&self.function)
+            .map(|record| record.region.clone())
+        else {
+            return EMPTY_DOCUMENT.to_string();
+        };
+        let Ok((record, version)) = resolve_function(&mut store, &function_name, None, &region, now)
+        else {
+            return EMPTY_DOCUMENT.to_string();
+        };
+        // Only an invocation of a DURABLE function starts an execution of its own, so only
+        // such a target has a child handle for the operation's event to name.
+        if record
+            .config_of(&version)
+            .is_none_or(|config| config.durable_config.is_none())
+        {
+            return EMPTY_DOCUMENT.to_string();
+        }
+        // A reservation this function's own executions already answer was consumed by the
+        // start that registered it, and one this same operation made before is the reservation
+        // of an invocation that was refused: neither names a child this invocation is about to
+        // start, so both are dropped rather than kept.
+        let registered: Vec<String> = record
+            .chained_invoke_origins
+            .keys()
+            .filter(|name| record.durable_executions.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in registered {
+            record.chained_invoke_origins.remove(&name);
+        }
+        record.chained_invoke_origins.retain(|_, origin| {
+            origin.function != self.function
+                || origin.execution != self.execution
+                || origin.operation_id != operation_id
+        });
+        if record.chained_invoke_origins.len() >= MAX_CHAINED_INVOKE_ORIGINS
+            || record.durable_executions.len() >= MAX_DURABLE_EXECUTIONS
+        {
+            return EMPTY_DOCUMENT.to_string();
+        }
+        // The name is the one `Invoke` would have drawn for an invocation that named none
+        // ([`mint_durable_execution_name`]), drawn here instead so the registration is the one
+        // this reservation names: a name the function already answers for would address
+        // another execution, so it is not reserved.
+        let drawn = (0..NAME_DRAWS)
+            .map(|_| mint_durable_execution_name())
+            .find(|name| {
+                !record.durable_executions.contains_key(name)
+                    && !record.chained_invoke_origins.contains_key(name)
+            });
+        let Some(name) = drawn else {
+            return EMPTY_DOCUMENT.to_string();
+        };
+        record.chained_invoke_origins.insert(
+            name.clone(),
+            ChainedInvokeOrigin {
+                function: self.function.clone(),
+                execution: self.execution.clone(),
+                operation_id,
+            },
+        );
+        let mut answered = ::serde_json::Map::new();
+        answered.insert(DURABLE_EXECUTION_NAME_ANSWER.to_string(), name.into());
+        ::serde_json::Value::Object(answered).to_string()
+    }
+
     /// Record the checkpoint `document` reports, as the history event it is.
     ///
     /// `document` is the JSON one `OperationUpdate` is reported as by the runtime's own
@@ -934,6 +1042,94 @@ const CHAINED_INVOKE_TIMEOUT_ERROR_TYPE: &str = "ChainedInvoke.Timeout";
 const STATUS_ANSWER: &str = "status";
 /// See [`STATUS_ANSWER`].
 const EMPTY_DOCUMENT: &str = "{}";
+
+/// The member the answer of [`DurableStepJournal::chained_child`] carries the
+/// `DurableExecutionName` the chained invocation is to start its child under.
+const DURABLE_EXECUTION_NAME_ANSWER: &str = "durableExecutionName";
+
+/// How many chained invocations of other executions may be waiting to start an execution of
+/// ONE function at a time ([`ChainedInvokeOrigin`]).
+///
+/// A reservation lives only for the span of the one `Invoke` call the invoking run is blocked
+/// in, and is taken off the function by the start that consumes it, so what this bounds is
+/// the reservations that were never consumed — one per chained invocation the service refused.
+/// It is set at the number of executions one function may hold
+/// ([`MAX_DURABLE_EXECUTIONS`]), because past that no start of this function registers
+/// anything for a reservation to name.
+pub const MAX_CHAINED_INVOKE_ORIGINS: usize = MAX_DURABLE_EXECUTIONS;
+
+/// How many names [`DurableStepJournal::chained_child`] draws before giving up on finding one
+/// the function does not already hold.
+///
+/// A minted name is a fresh UUID ([`mint_durable_execution_name`]), so one draw collides with
+/// nothing in practice; this is what keeps the search BOUNDED rather than a loop that trusts
+/// the randomness.
+const NAME_DRAWS: usize = 8;
+
+/// WHICH chained invocation of WHICH durable execution is about to start an execution of a
+/// function: the reservation [`DurableStepJournal::chained_child`] makes and the start that
+/// registers the child consumes ([`name_chained_child`]).
+#[derive(Debug, Clone)]
+pub struct ChainedInvokeOrigin {
+    /// The function the INVOKING execution belongs to.
+    pub function: String,
+    /// The invoking execution's own name.
+    pub execution: String,
+    /// The id of the chained-invoke OPERATION, whose `ChainedInvokeStarted` event the child's
+    /// handle is published onto.
+    pub operation_id: String,
+}
+
+/// Name the durable execution `execution_arn` — registered as `execution_name` of `function` —
+/// on the `ChainedInvokeStarted` event of the chained invocation that reserved it, and report
+/// whether one was named.
+///
+/// `ChainedInvokeStartedDetails$DurableExecutionArn` is "the Amazon Resource Name (ARN) that
+/// identifies the durable execution" the chained invocation started, so the event that STARTED
+/// the operation is where the child is named — which is what lets a client reading the invoking
+/// execution's history while the child still runs address that child. The handle does not
+/// exist when the event is appended (the invocation has not been made yet), so it is published
+/// here, from the registration that mints it and before the child's handler runs: nothing is
+/// named until the child really exists, and an invocation that registered no execution names
+/// nothing at all.
+///
+/// The reservation is CONSUMED, so one registration names one operation and a start no chained
+/// invocation reserved names nothing.
+pub fn name_chained_child(
+    store: &mut ComAmazonawsLambdaAwsgirapiserviceState,
+    function: &str,
+    execution_name: &str,
+    execution_arn: &str,
+) -> bool {
+    let Some(origin) = store
+        .functions
+        .get_mut(function)
+        .and_then(|record| record.chained_invoke_origins.remove(execution_name))
+    else {
+        return false;
+    };
+    let Some(invoking) = store
+        .functions
+        .get_mut(&origin.function)
+        .and_then(|record| record.durable_executions.get_mut(&origin.execution))
+    else {
+        return false;
+    };
+    // The LAST event of that operation that started it: an operation is checkpointed by its
+    // own id, so the event carrying the started details under that id is the one this child
+    // belongs to.
+    let named = invoking.history.iter_mut().rev().find_map(|event| {
+        if event.id.as_deref() != Some(origin.operation_id.as_str()) {
+            return None;
+        }
+        event.chained_invoke_started_details.as_mut()
+    });
+    let Some(details) = named else {
+        return false;
+    };
+    details.durable_execution_arn = Some(execution_arn.to_string());
+    true
+}
 
 /// `error` as the error DOCUMENT a checkpoint carries one as — the spelling
 /// [`checkpoint_error`] reads, so an error the run reports back for an operation is the one it

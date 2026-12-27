@@ -659,6 +659,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_monitoring_interval(seconds)
                 .map_err(CreateDBClusterError::invalid_parameter_value)?;
         }
+        // And `MonitoringRoleArn` names the role those documents are PUBLISHED under, so it
+        // has to be one the Enhanced Monitoring principal can take on
+        // ([`crate::state::check_monitoring_role_trust`]): a role whose stored trust policy
+        // withholds that principal is one the collection could never publish as, so the
+        // request is refused here rather than stored as a cluster whose Enhanced Monitoring
+        // can never produce a document.
+        crate::state::check_monitoring_role_trust(
+            ctx,
+            &region,
+            input.monitoring_interval,
+            input.monitoring_role_arn.as_deref(),
+        )
+        .await
+        .map_err(CreateDBClusterError::invalid_parameter_value)?;
         // `DatabaseInsightsMode`: "If you set this value to advanced, you must also set the
         // PerformanceInsightsEnabled parameter to true and the
         // PerformanceInsightsRetentionPeriod parameter to 465."
@@ -715,13 +729,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateDBClusterError::invalid_parameter_value)?;
         // The DOMAIN role is held to the trust ITS integration needs, the same question asked
         // about the principal the Directory Service integration acts under
-        // ([`crate::state::check_domain_iam_role_trust`]): "the name of the IAM role to use
+        // ([`crate::state::check_domain_join_role`]): "the name of the IAM role to use
         // when making API calls to the Directory Service" has to name a role that integration
-        // can assume, or the cluster would be created reporting a domain membership that can
-        // never be served.
-        crate::state::check_domain_iam_role_trust(
+        // can assume — and has to be named at all where a directory is — or the cluster would
+        // be created reporting a domain membership that can never be served.
+        crate::state::check_domain_join_role(
             ctx,
             &region,
+            input.domain.as_deref(),
             input.domain_iam_role_name.as_deref(),
         )
         .await

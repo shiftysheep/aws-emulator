@@ -42,7 +42,7 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 use crate::configuration_templates::{
     as_params, option_params, overridden_options, published_stack, Option4,
 };
-use crate::lifecycle::{Answer, Emulator, PAST_DUE, SOLUTION_STACK};
+use crate::lifecycle::{Answer, Emulator, PAST_DUE, SOLUTION_STACK, TEST_REGION};
 
 /// The shared [`crate::configuration_templates::expected_options`] for an
 /// ENVIRONMENT's configuration: every set this suite reads — deployed or draft —
@@ -427,9 +427,8 @@ pub(crate) fn hold_where_it_is(emulator: &Emulator, case: &str, environment: &st
     let state = emulator.store();
     let mut store = state.lock();
     let environment_id = store
-        .environment_name_index
-        .get(environment)
-        .cloned()
+        .environment_named(TEST_REGION, environment)
+        .map(|stored| stored.environment_id.clone())
         .unwrap_or_else(|| panic!("case {case:?}: the environment must exist first"));
     let stored = store
         .environments

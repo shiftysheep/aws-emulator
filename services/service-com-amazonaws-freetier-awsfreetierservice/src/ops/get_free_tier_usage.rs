@@ -544,9 +544,7 @@ fn check_dimension<'a>(
     // carries — value set, member path, requirement and envelope alike — so
     // this operation holds no second rendering of any of them.
     let key_member = member_path(path, DIMENSION_KEY_MEMBER);
-    if let Some(message) = crate::service::validation::declared_enum_values(&key_member)
-        .and_then(|declared| crate::state::enum_value_refusal(&key_member, key, declared))
-    {
+    if let Some(message) = crate::state::declared_enum_value_refusal(&key_member, key) {
         return Err(stated_verbatim(&message));
     }
 
@@ -566,9 +564,7 @@ fn check_dimension<'a>(
     // sibling writer for that case.
     let options_member = member_path(path, MATCH_OPTIONS_MEMBER);
     if let Some(message) =
-        crate::service::validation::declared_enum_values(&options_member).and_then(|declared| {
-            crate::state::enum_element_refusal(&options_member, &dimensions.match_options, declared)
-        })
+        crate::state::declared_enum_element_refusal(&options_member, &dimensions.match_options)
     {
         return Err(stated_verbatim(&message));
     }

@@ -375,17 +375,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "The Amazon Resource Name (ARN) of the bucket where you want Amazon S3 to
             // store the results" (`Destination$Bucket`): the destination travels as a
-            // bucket ARN, so a value that is not one — a bare bucket name, say — is
-            // refused the same way the role is.
+            // bucket ARN, so a value that is not one — a bare bucket name, an ARN whose
+            // resource part names no bucket at all — is a value S3 could not read as one,
+            // refused the same way the role is, under the sentence that states exactly that
+            // ([`DESTINATION_BUCKET_ARN_UNPARSEABLE_MESSAGE`], recorded behaviour).
             if !crate::state::is_s3_bucket_arn(&rule.destination.bucket) {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::INVALID_ARGUMENT_CODE,
                     crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "ReplicationRule.Destination.Bucket must be the ARN of a bucket \
-                         (arn:<partition>:s3:::<name>), got {:?}",
-                        rule.destination.bucket
-                    ),
+                    DESTINATION_BUCKET_ARN_UNPARSEABLE_MESSAGE,
                 ));
             }
 
@@ -654,6 +652,17 @@ const ACCESS_CONTROL_TRANSLATION_NEEDS_ACCOUNT_MESSAGE: &str =
 /// S3 publishes for that member, naming neither the value the request carried nor the form the
 /// member takes — the member is what says which value was not a role.
 const INVALID_ROLE_MESSAGE: &str = "Invalid Role specified in replication configuration";
+
+/// The `<Message>` S3 refuses a `Destination$Bucket` it cannot READ as a bucket ARN with:
+/// "Failed to parse bucket ARN".
+///
+/// Recorded behaviour, and fixed text — it echoes neither the value nor the form the member
+/// takes, because what it reports is the parse of that value and nothing about its content. The
+/// destination "is the Amazon Resource Name (ARN) of the bucket where you want Amazon S3 to
+/// store the results" (`Destination$Bucket`), so every value the bucket-ARN grammar does not
+/// admit — a bare bucket name, an ARN of another vendor, one that names no bucket at all — is
+/// one S3 could not parse, which is the one thing this sentence states.
+const DESTINATION_BUCKET_ARN_UNPARSEABLE_MESSAGE: &str = "Failed to parse bucket ARN";
 
 /// The element a V2 `ReplicationRule` leaves out, or `None` when it names each one the schema
 /// requires of it beside the `@required` `Status`.

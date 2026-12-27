@@ -63,7 +63,8 @@ pub use request_listing::{
     INVALID_NEXT_TOKEN,
 };
 pub use role_authorization::{
-    failed_authorization, names_a_role, reads_as_a_single_line, ROLE_ARN_PATTERN,
+    failed_authorization, names_a_role, reads_as_a_single_line, reads_as_an_arn,
+    resolved_by_the_authorization_step, ROLE_ARN_PATTERN,
 };
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -2697,6 +2698,10 @@ const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         &["KeyName", "KeyType", "KeyFormat", "PublicKeyMaterial"],
     ),
     ("AWS::EC2::VPC", &["CidrBlock", "Ipv4IpamPoolId"]),
+    // The Data Catalog a database belongs to is part of where the database IS: every AWS Glue
+    // call on one addresses it by catalog and name together, so a patch that would move a
+    // database to another catalog asks for a different database.
+    ("AWS::Glue::Database", &["CatalogId"]),
     // A thing's NAME is its identity: "You can't change a thing's name after you create it"
     // (`iot:CreateThing$thingName`), so a patch that would change it asks for a different
     // thing.

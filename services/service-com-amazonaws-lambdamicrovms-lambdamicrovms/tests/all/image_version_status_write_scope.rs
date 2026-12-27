@@ -7,21 +7,20 @@
 //!
 //! RULE: an operation that "updates the status of a specific MicroVM image version" writes
 //! exactly the availability it was asked for and the stamp that records that write — the
-//! addressed version's `status` and `updatedAt`, plus the step-down of the version that
-//! held the image's active pointer — so every other member of every version record of
-//! that image, the settlement members among them (`state`, `stateReason` and the
-//! state-settlement projection `versionStateTimeBucket`, which records WHEN the version's
-//! state settled and not when the record was last written), is left exactly as it was,
-//! a version the call did not address is not written at all, the answer IS the stored
-//! record, and a later read reports that record unchanged however often it is read.
+//! ADDRESSED version's `status` and `updatedAt`, and nothing of any other version of that
+//! image — so every other member of every version record of that image, the settlement
+//! members among them (`state`, `stateReason` and the state-settlement projection
+//! `versionStateTimeBucket`, which records WHEN the version's state settled and not when
+//! the record was last written), is left exactly as it was, a version the call did not
+//! address is not written at all, the answer IS the stored record, and a later read
+//! reports that record unchanged however often it is read.
 //!
 //! Each test states that rule and exercises it over a SET of inputs: the rows differ in
 //! the state the version's build settled on, in which of an image's versions is
-//! addressed, in whether the status asked for differs from the one the record already
-//! carries, and in whether another version has to step down. The recorded toggle of one
-//! version between ACTIVE and INACTIVE is two rows of that class. The wire harness
-//! (`call`, `poll_until`, …) is the one `microvm_lifecycle` owns, and the Amazon S3
-//! harness is `image_build_outcome`'s.
+//! addressed, and in whether the status asked for differs from the one the record already
+//! carries. The recorded toggle of one version between ACTIVE and INACTIVE is two rows of
+//! that class. The wire harness (`call`, `poll_until`, …) is the one `microvm_lifecycle`
+//! owns, and the Amazon S3 harness is `image_build_outcome`'s.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -174,8 +173,7 @@ async fn a_status_publication_writes_only_the_availability_and_its_stamp() {
     let failed = image_with_failed_build(&router, case_setup, "write-scope-failed").await;
 
     // Rows span the build state the version settled on, which of an image's versions is
-    // addressed, whether the status asked for differs from the one on the record, and
-    // whether another version has to step down.
+    // addressed, and whether the status asked for differs from the one on the record.
     let rows: Vec<WriteScopeRow<'_>> = vec![
         (
             "the first version of a built image is blocked",
@@ -234,9 +232,6 @@ async fn a_status_publication_writes_only_the_availability_and_its_stamp() {
             status, 200,
             "case {case:?}: the image reads back, got {status} {image}"
         );
-        let held_pointer = image["latestActiveImageVersion"]
-            .as_str()
-            .map(str::to_string);
 
         let (status, published) = publish_status(&router, image_arn, addressed, asked).await;
         assert_eq!(
@@ -299,11 +294,8 @@ async fn a_status_publication_writes_only_the_availability_and_its_stamp() {
             );
         }
 
-        // Every OTHER version of the image: the one that held the pointer steps down —
-        // which is a write of its availability and its stamp, and of nothing else — and a
-        // version the call neither addressed nor stepped down is not written at all.
-        let steps_down = asked == VERSION_STATUS_ACTIVE
-            && held_pointer.as_deref().is_some_and(|held| held != addressed);
+        // Every OTHER version of the image is not written at all: a sibling's availability
+        // is whatever was published for that sibling, so no member of its record moves.
         for (image_version, record) in &before {
             if image_version == addressed {
                 continue;
@@ -313,30 +305,11 @@ async fn a_status_publication_writes_only_the_availability_and_its_stamp() {
                 status, 200,
                 "case {case:?}: the version {image_version} reads back, got {status} {now}"
             );
-            if steps_down && held_pointer.as_deref() == Some(image_version.as_str()) {
-                assert_eq!(
-                    now["status"].as_str(),
-                    Some(VERSION_STATUS_INACTIVE),
-                    "case {case:?}: the version that held the pointer steps down, got {now}"
-                );
-                for member in members(record, &now) {
-                    if WRITTEN_MEMBERS.contains(&member.as_str()) {
-                        continue;
-                    }
-                    assert_eq!(
-                        now[&member], record[&member],
-                        "case {case:?}: stepping {image_version} down must leave {member} as it \
-                         was, got {} after {}",
-                        now[&member], record[&member]
-                    );
-                }
-            } else {
-                assert_eq!(
-                    &now, record,
-                    "case {case:?}: the version {image_version} was neither addressed nor \
-                     stepped down, so nothing of it may be written, got {now} after {record}"
-                );
-            }
+            assert_eq!(
+                &now, record,
+                "case {case:?}: the version {image_version} was not addressed, so nothing of it \
+                 may be written, got {now} after {record}"
+            );
         }
 
         // The write is STAMPED, not merely stampable: a publication must move the

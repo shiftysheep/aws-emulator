@@ -136,11 +136,15 @@ fn not_found(arn: &str) -> TagResourceError {
     .into()
 }
 
-/// HTTP 400 `LimitExceededException`: the rule would hold more tags than this service
-/// keeps for one — the bound that stops a caller growing a stored rule without limit.
-fn over_tag_limit() -> TagResourceError {
+/// HTTP 400 `LimitExceededException`, the modelled shape — "One of the CodeStar
+/// Notifications limits has been exceeded" — stating a bound this service keeps.
+///
+/// `message` is the text the refusal that reached this handler CARRIES, which
+/// `crate::state` declares beside the bound itself, so this path states no bound-refusal
+/// sentence of its own that could drift from the one every other path states.
+fn over_limit(message: String) -> TagResourceError {
     TagResourceErrorModeled::LimitExceededException(LimitExceededException {
-        message: Some(crate::state::over_tag_limit()),
+        message: Some(message),
     })
     .into()
 }
@@ -149,11 +153,12 @@ fn over_tag_limit() -> TagResourceError {
 /// condition the map broke, as [`crate::state::tag_keys_refusal`] names it, so this path
 /// answers each condition with the same error code as every other path that takes tag
 /// keys from a caller.
+///
+/// Which condition reaches which class, and the text it is stated with, live once in
+/// [`crate::state::TagKeysRefusal::into_error`]; this operation supplies only its own two
+/// error constructors, because the error enum is per-operation.
 fn refused_tags(refusal: crate::state::TagKeysRefusal) -> TagResourceError {
-    match refusal {
-        crate::state::TagKeysRefusal::OverLimit(_) => over_tag_limit(),
-        crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
-    }
+    refusal.into_error(over_limit, invalid)
 }
 
 /// The `TagResource` operation.
@@ -229,16 +234,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Tagging MERGES: a key the rule already carries takes the supplied value, and
         // the keys the request does not name are left alone (`UntagResource` is what
-        // removes one). The result is bounded too — the supplied keys may be new ones on
-        // top of the keys the rule already holds.
+        // removes one). The RESULT is subject to the same bound, through the same shared
+        // helper and worded by the same refusal — the supplied keys may be new ones on top
+        // of the keys the rule already holds.
         let mut merged = rule.tags.clone();
         merged.extend(
             supplied
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
-        if merged.len() > st::MAX_TAGS_PER_RULE {
-            return Err(over_tag_limit());
+        if let Some(refusal) = st::tag_keys_refusal(merged.keys().map(String::as_str)) {
+            return Err(refused_tags(refusal));
         }
         // Tagging MODIFIES the rule, so a call that leaves it holding a different map
         // moves the instant the rule reports as the one it was most recently updated at —

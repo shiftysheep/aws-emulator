@@ -25,7 +25,7 @@ use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::record::Field;
 use serde_json::{json, Value};
 
-use crate::delivery_stream_lifecycle::{PAST_THE_TRANSITION, REGION, ROLE_ARN};
+use crate::delivery_stream_lifecycle::{REGION, ROLE_ARN};
 use crate::destination_delivery::{base64, Emulator};
 
 /// How long a delivery is waited for before a case fails: far longer than the emulator's
@@ -282,7 +282,13 @@ async fn a_converted_destination_writes_its_rows_and_diverts_what_it_cannot_conv
                         "Prefix": format!("{stream}-main/"),
                         "ErrorOutputPrefix":
                             format!("{stream}-err/!{{firehose:error-output-type}}/"),
-                        "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+                        // A conversion in force floors `SizeInMBs` at 64 MiB
+                        // (`crate::conversion_buffer_floor`); the zero interval is what
+                        // flushes this buffer.
+                        "BufferingHints": {
+                            "SizeInMBs": crate::conversion_buffer_floor::SIZE_FLOOR,
+                            "IntervalInSeconds": 0,
+                        },
                         "DataFormatConversionConfiguration": {
                             "Enabled": true,
                             "SchemaConfiguration": {
@@ -304,7 +310,12 @@ async fn a_converted_destination_writes_its_rows_and_diverts_what_it_cannot_conv
             .await;
         streams.push((stream, table));
     }
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // The wait is on the CONDITION each stream's data plane is served from — the ACTIVE
+    // status the clock owes a freshly created stream — and not on a duration, so no case
+    // here depends on how fast the host runs.
+    for (stream, _) in &streams {
+        emulator.await_active(stream).await;
+    }
 
     // One put per case, carrying the records that convert and the records that do not in
     // the SAME batch: what the error output takes must not keep its siblings from arriving.
@@ -716,7 +727,13 @@ async fn the_pinned_table_version_is_the_schema_the_records_convert_against() {
                         "Prefix": format!("{stream}-main/"),
                         "ErrorOutputPrefix":
                             format!("{stream}-err/!{{firehose:error-output-type}}/"),
-                        "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+                        // A conversion in force floors `SizeInMBs` at 64 MiB
+                        // (`crate::conversion_buffer_floor`); the zero interval is what
+                        // flushes this buffer.
+                        "BufferingHints": {
+                            "SizeInMBs": crate::conversion_buffer_floor::SIZE_FLOOR,
+                            "IntervalInSeconds": 0,
+                        },
                         "DataFormatConversionConfiguration": {
                             "Enabled": true,
                             "SchemaConfiguration": schema,
@@ -733,7 +750,11 @@ async fn the_pinned_table_version_is_the_schema_the_records_convert_against() {
             .await;
         streams.push(stream);
     }
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // Waited on the CONDITION, as above: each stream is polled until it reports the ACTIVE
+    // status the clock owes it.
+    for stream in &streams {
+        emulator.await_active(stream).await;
+    }
 
     // The same record into every stream: what differs between the cases is the schema it is
     // converted against, not the data.

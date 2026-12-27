@@ -436,21 +436,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version addressed and creates no new one — so writing it ALTERS a version that is
         // already there, which S3 Object Lock is what bars: a version under a legal hold or a
         // retention period that has not expired keeps the record it carries
-        // ([`crate::state::Object::object_lock_protects_at`] is the one reading of that, the
-        // facts a permanent delete of the version is judged by too). This request carries no
-        // `BypassGovernanceRetention` member at all, so there is nothing a caller could ask to
-        // override: the protection stands whichever mode the retention runs in, and the write is
-        // refused 403 with the sentence this service words an Object Lock refusal in
-        // ([`crate::state::OBJECT_LOCK_ACCESS_DENIED_MESSAGE`]), leaving the version's annotations
-        // exactly as they were. The CODE and the status are the recorded ones; the sentence AWS
-        // words THIS call's refusal with is not recovered (the recorded unit compares the message
-        // and withholds what it expects), so it is the one every other call this protection bars
-        // carries.
-        if object.object_lock_protects_at(::std::time::SystemTime::now()) {
+        // ([`crate::state::Object::annotation_write_object_lock_message`] is the one reading of
+        // that, over the facts a permanent delete of the version is judged by too). This request
+        // carries no `BypassGovernanceRetention` member at all, so there is nothing a caller could
+        // ask to override: the protection stands whichever mode the retention runs in, and the
+        // write is refused 403 leaving the version's annotations exactly as they were. The
+        // sentence NAMES the protection that barred it — the retention of a version still under
+        // one, the lock for a version a legal hold alone protects — so a client that branches on
+        // S3's wording can tell the two classes apart under the one code they share.
+        if let Some(message) =
+            object.annotation_write_object_lock_message(::std::time::SystemTime::now())
+        {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::ACCESS_DENIED_CODE,
                 crate::state::ACCESS_DENIED_STATUS,
-                crate::state::OBJECT_LOCK_ACCESS_DENIED_MESSAGE,
+                message,
             ));
         }
 

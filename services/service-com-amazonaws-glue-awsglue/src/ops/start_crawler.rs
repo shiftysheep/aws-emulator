@@ -176,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // crawl in progress is what blocks another of the SAME crawler, whatever any
             // other crawler is doing.
             if crawler.crawl_in_progress() {
-                return Err(already_running());
+                return Err(already_running(&input.name));
             }
             crate::state::CrawlPlan::of(crawler, &region)
         };
@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(&input.name));
         };
         if crawler.crawl_in_progress() {
-            return Err(already_running());
+            return Err(already_running(&input.name));
         }
 
         // What the crawl FOUND, held on the crawler until the clock brings the crawl to rest:
@@ -300,12 +300,12 @@ fn not_found(name: &str) -> StartCrawlerError {
 ///
 /// ONE constructor, so the refusal a crawl in progress earns is worded the same whether it
 /// is read before the data is walked or after it. The sentence is this surface's own
-/// ([`crate::state::messages::CRAWLER_ALREADY_RUNNING`]) and states the condition the start
-/// found — a crawl of the crawler already under way — in the service's own fixed words,
-/// carrying nothing of the request.
-fn already_running() -> StartCrawlerError {
+/// ([`crate::state::messages::crawler_already_running`]) and states the condition the start
+/// found — a crawl of the crawler already under way — around the `Name` the request asked it
+/// to start, which is the only part of the request it carries.
+fn already_running(name: &str) -> StartCrawlerError {
     StartCrawlerErrorModeled::CrawlerRunningException(CrawlerRunningException {
-        message: Some(crate::state::messages::CRAWLER_ALREADY_RUNNING.to_string()),
+        message: Some(crate::state::messages::crawler_already_running(name)),
     })
     .into()
 }

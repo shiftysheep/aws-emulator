@@ -178,6 +178,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            QueryGraphErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — here, the graph the events whose processing has finished
+        // contribute. The query itself records nothing.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler judges or looks up anything: a
+        // DataZone permission is held on a domain, so a caller holds none on an identifier
+        // this store serves no domain for, and the query is denied before any member of the
+        // request is judged, any pagination token is decoded or any entity resolved.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(QueryGraphErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::not_permitted_message(Self::NAME),
+            })
+            .into());
+        }
+
         // The query is a pair of clauses (`match` is exactly 2 long, which the request walk
         // has already enforced): the ENTITY to start traversal from FIRST, then the RELATION
         // to follow from it. The ORDER is part of the query's grammar, so a pair that opens
@@ -256,28 +278,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     FILTER_OPERATOR_VALUES.join(", ")
                 )));
             }
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            QueryGraphErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        // The only write a reporting operation makes: materialise what the clock already
-        // owed at this instant — here, the graph the events whose processing has finished
-        // contribute. The query itself records nothing.
-        store.settle_clock(now_ms());
-
-        // Authorization comes FIRST, before this handler looks anything up: a DataZone
-        // permission is held on a domain, so a caller holds none on an identifier this store
-        // serves no domain for, and the query is denied before any pagination token is
-        // decoded or any entity resolved.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(QueryGraphErrorModeled::AccessDeniedException(AccessDeniedException {
-                message: crate::state::not_permitted_message(Self::NAME),
-            })
-            .into());
         }
 
         // A token this service never issued satisfies `PaginationToken`'s modelled length,

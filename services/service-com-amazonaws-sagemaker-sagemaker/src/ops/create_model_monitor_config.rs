@@ -4,8 +4,10 @@
 //!
 //! Writes the model monitor configuration this request describes into
 //! [`crate::state::ComAmazonawsSagemakerSagemakerState::model_monitor_configs`] and answers
-//! the ARN it mints for it, or refuses a name this account already holds with the modelled
-//! `ResourceInUse` and a full store with `ResourceLimitExceeded`. The operation "is
+//! the ARN it mints for it, or refuses a request that names no evaluation configuration and
+//! one whose monitoring source resolves to no endpoint this account holds with a
+//! `ValidationException`, a name this account already holds with the modelled
+//! `ResourceInUse`, and a full store with `ResourceLimitExceeded`. The operation "is
 //! idempotent. If you retry the request with the same ClientToken, you get the result of the
 //! original request", so a retry presenting a token already spent answers the ARN that call
 //! minted and writes nothing. `GetModelMonitorConfig` replays what is stored here. This is
@@ -169,6 +171,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
+        // What the request ASKS FOR is checked before anything is resolved against state: a
+        // configuration is admitted only with its evaluation configuration resolved to one
+        // choice ("Specify exactly one member"), so a create naming none carries no criteria to
+        // run and is refused here — before the store is touched, so no configuration without
+        // evaluation criteria is ever admitted and answered an ARN for.
+        if input.evaluation_config.is_none() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::MODEL_MONITOR_EVALUATION_CONFIG_REQUIRED,
+            ));
+        }
+
         let region = crate::state::request_region(ctx);
         let arn = crate::state::resource_arn(
             &region,
@@ -199,6 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(CreateModelMonitorConfigOutput {
                 model_monitor_config_arn: answered,
             });
+        }
+        // The source the configuration would monitor has to BE there to be monitored, so an
+        // identifier resolving to nothing this account holds is what the request is refused
+        // for — checked BEFORE the name-uniqueness check below, so a dangling source is
+        // reported as the dangling source it is rather than masked by a name-conflict verdict
+        // a caller could only answer by renaming.
+        if let Some(message) = store.unresolved_monitoring_source(&input.monitoring_source) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
         // The name identifies one configuration for this account in this Region, so a name
         // already in use is refused rather than overwritten: otherwise the caller reads a 200

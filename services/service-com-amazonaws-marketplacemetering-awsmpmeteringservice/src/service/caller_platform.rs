@@ -29,12 +29,12 @@
 //! refusal the request's own members decide on their own (the readings each handler takes of
 //! the members it was sent), because such a refusal is
 //! a statement about the body that was sent and holds whoever sent it: one malformed request
-//! is told what is wrong with it whatever credential signed it. A member whose value the
-//! MODEL admits decides nothing, so it never comes before this gate: `ProductCode` targets a
-//! shape whose `@length` floor is 0 and whose `^[-a-zA-Z0-9/=:_.@]*$` matches the empty
-//! string, so a request naming no product is judged here like any other. For `RegisterUsage`
-//! the gate is
-//! judged only on the INITIAL call for a running software instance, which is the scope the
+//! is told what is wrong with it whatever credential signed it. For `MeterUsage` that includes
+//! the reading of what its product-naming member NAMES, which the recorded API answers ahead
+//! of this gate ([`super::required_members`]). For `RegisterUsage` the gate is
+//! judged first of all, which is what the recorded API answers a request of that operation
+//! naming no product with, and it
+//! is judged only on the INITIAL call for a running software instance, which is the scope the
 //! model gives that refusal; the handler owns that decision, because only it knows whether the
 //! instance already registered.
 //!

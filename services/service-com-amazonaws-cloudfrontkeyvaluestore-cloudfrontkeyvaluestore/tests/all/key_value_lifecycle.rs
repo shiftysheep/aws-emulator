@@ -20,6 +20,11 @@ use service_com_amazonaws_cloudfrontkeyvaluestore_cloudfrontkeyvaluestore::Emula
 /// The ARN the issue's reproduction steps name, used verbatim.
 const ISSUE_ARN: &str = "arn:aws:cloudfront::123456789012:key-value-store/11111111-2222-3333-4444-555555555555";
 
+/// The sentence this data plane refuses a mutation whose `If-Match` is not the store's
+/// current version with, written out as the literal the service answers: entirely fixed text,
+/// naming neither the version submitted nor the one the store stands at.
+const PRECONDITION_FAILED_SENTENCE: &str = "Pre-Condition failed during update of Key-Value-Store";
+
 /// A well-formed key value store ARN for `label`. CloudFront is global, so the region
 /// field is empty, and the store id is the UUID CloudFront mints:
 /// `arn:aws:cloudfront::<account>:key-value-store/<uuid>`.
@@ -75,6 +80,12 @@ impl Reply {
             .as_str()
             .unwrap_or_else(|| panic!("{member} is not a string in {}", self.raw))
             .to_string()
+    }
+
+    /// The text of `member`, or `""` where the body carries none — for a refusal, whose
+    /// `Message` is what a client reads.
+    fn text_at(&self, member: &str) -> &str {
+        self.body[member].as_str().unwrap_or_default()
     }
 }
 
@@ -303,10 +314,16 @@ async fn the_key_value_lifecycle_is_computed_from_persisted_state() {
 
     // The stale version from before the first put is refused, and changes nothing.
     let stale = kvs.put(&store, "size", "large", &v0).await;
-    assert_eq!(stale.status, 409, "stale put: got {} {}", stale.status, stale.raw);
+    assert_eq!(stale.status, 400, "stale put: got {} {}", stale.status, stale.raw);
     assert_eq!(
         stale.error_type(),
-        "ConflictException",
+        "ValidationException",
+        "stale put: {}",
+        stale.raw
+    );
+    assert_eq!(
+        stale.text_at("Message"),
+        PRECONDITION_FAILED_SENTENCE,
         "stale put: {}",
         stale.raw
     );
@@ -638,7 +655,8 @@ async fn an_unrecognised_next_token_is_refused() {
 }
 
 /// Every mutating operation checks `If-Match` against the store's current version, and
-/// a mismatch is a 409 that leaves the store, its version and its contents untouched.
+/// a mismatch is the 400 `ValidationException` this API refuses a broken precondition with,
+/// leaving the store, its version and its contents untouched.
 #[tokio::test]
 async fn a_stale_if_match_is_refused_and_mutates_nothing() {
     #[derive(Debug, Clone, Copy)]
@@ -667,13 +685,19 @@ async fn a_stale_if_match_is_refused_and_mutates_nothing() {
             }
         };
         assert_eq!(
-            reply.status, 409,
-            "{mutation:?}: expected HTTP 409, got {} {}",
+            reply.status, 400,
+            "{mutation:?}: expected HTTP 400, got {} {}",
             reply.status, reply.raw
         );
         assert_eq!(
             reply.error_type(),
-            "ConflictException",
+            "ValidationException",
+            "{mutation:?}: {}",
+            reply.raw
+        );
+        assert_eq!(
+            reply.text_at("Message"),
+            PRECONDITION_FAILED_SENTENCE,
             "{mutation:?}: {}",
             reply.raw
         );
@@ -1141,11 +1165,11 @@ async fn an_oversized_batch_is_refused() {
     );
 }
 
-/// A wrong `If-Match` is a conflict even for a store this emulator holds no record for
-/// yet: the version is compared against the store's initial version, so the request is
+/// A wrong `If-Match` is a broken precondition even for a store this emulator holds no record
+/// for yet: the version is compared against the store's initial version, so the request is
 /// refused rather than silently accepted or reported as a missing resource.
 #[tokio::test]
-async fn a_wrong_if_match_on_a_never_referenced_store_is_a_conflict() {
+async fn a_wrong_if_match_on_a_never_referenced_store_is_refused() {
     let kvs = Kvs::new();
     let store = arn("never-referenced-conflict");
 
@@ -1158,13 +1182,19 @@ async fn a_wrong_if_match_on_a_never_referenced_store_is_a_conflict() {
         ),
     ] {
         assert_eq!(
-            reply.status, 409,
-            "{operation}: expected HTTP 409, got {} {}",
+            reply.status, 400,
+            "{operation}: expected HTTP 400, got {} {}",
             reply.status, reply.raw
         );
         assert_eq!(
             reply.error_type(),
-            "ConflictException",
+            "ValidationException",
+            "{operation}: {}",
+            reply.raw
+        );
+        assert_eq!(
+            reply.text_at("Message"),
+            PRECONDITION_FAILED_SENTENCE,
             "{operation}: {}",
             reply.raw
         );

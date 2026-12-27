@@ -4081,15 +4081,22 @@ pub(crate) async fn create_ec2_vpc(
     .await?;
     // The attributes the type publishes that EC2 itself decides: the id it assigned (which
     // this type's `VpcId` return value is) and the block it canonicalised the declared one
-    // into. The two that are ANOTHER EC2 resource's id — the default security group and the
-    // default network ACL "for this VPC", which that service creates with the VPC — are not
-    // reported by this call, so each is read back from the service that holds it
+    // into, beside the two association LISTS that service keeps for the VPC — its IPv4 block
+    // associations and the IPv6 blocks associated with it, each published as the one value
+    // carrying the whole list ([`crate::state::provisioning::ec2_published_attributes`]), so an
+    // IPv4-only VPC publishes the EMPTY list for the IPv6 one rather than no attribute. The two
+    // that are ANOTHER EC2 resource's id — the default security group and the default network
+    // ACL "for this VPC", which that service creates with the VPC — are not reported by this
+    // call, so each is read back from the service that holds it
     // ([`ec2_vpc_default_member`]) rather than invented or left absent.
     let mut attributes = BTreeMap::new();
     attributes.insert("VpcId".to_string(), vpc_id.clone());
     if let Some(cidr_block) = reported.get("CidrBlock").and_then(Value::as_str) {
         attributes.insert("CidrBlock".to_string(), cidr_block.to_string());
     }
+    attributes.extend(
+        crate::state::provisioning::ec2_published_attributes::vpc_list_attributes(&answered),
+    );
     for (attribute, read) in [
         ("DefaultSecurityGroup", DEFAULT_SECURITY_GROUP_OF_VPC),
         ("DefaultNetworkAcl", DEFAULT_NETWORK_ACL_OF_VPC),
@@ -4253,9 +4260,7 @@ pub(crate) async fn create_ec2_subnet(
     .await?;
     // The attributes this type publishes that EC2 itself decides: the id it assigned, the
     // VPC the subnet really sits in, the zone it placed the subnet in (and that zone's id)
-    // where the declaration named none, the canonicalised block, and the subnet's ARN. The
-    // published attributes nothing here holds (`NetworkAclAssociationId`) are left out
-    // rather than invented.
+    // where the declaration named none, the canonicalised block, and the subnet's ARN.
     let mut attributes = BTreeMap::new();
     attributes.insert("SubnetId".to_string(), subnet_id.clone());
     for attribute in [
@@ -4279,6 +4284,23 @@ pub(crate) async fn create_ec2_subnet(
         .filter(|arn| !arn.is_empty())
     {
         attributes.insert("Arn".to_string(), arn.to_string());
+    }
+    // The network ACL association the subnet sits under, which is a value of ANOTHER EC2
+    // resource — the association that service made with the VPC's default ACL — so it is read
+    // back from that service rather than taken from this create's answer, which carries none.
+    // (The subnet's IPv6 blocks are no attribute of the type: its schema marks that property
+    // write-only, so no read of a subnet answers it.)
+    if let Some(association_id) =
+        crate::state::provisioning::ec2_network_plumbing::subnet_network_acl_association_id(
+            ctx, region, &subnet_id,
+        )
+        .await?
+    {
+        attributes.insert(
+            crate::state::provisioning::ec2_published_attributes::SUBNET_NETWORK_ACL_ASSOCIATION_ID_ATTRIBUTE
+                .to_string(),
+            association_id,
+        );
     }
     Ok(Created {
         physical_resource_id: Some(subnet_id),

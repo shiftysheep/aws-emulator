@@ -41,7 +41,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, ConnectionRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, ConnectionRequest, Emulator, Reply,
+    ACCOUNT, REGION,
 };
 
 /// The status and wire error code (the JSON envelope's `__type`) of the absence
@@ -132,6 +133,9 @@ async fn a_target_this_endpoint_holds_no_cluster_for_is_answered_as_an_absence()
         "expected DeleteCluster to be accepted, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what a target this endpoint holds nothing for answers.
+    poll_until_deleted(&emulator, &doomed, "no-target-deleted").await;
 
     let unresolvable: Vec<(&str, String)> = vec![
         ("a cluster never created", never_created("no-target-ghost")),

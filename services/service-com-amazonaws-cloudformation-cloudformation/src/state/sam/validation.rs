@@ -61,10 +61,9 @@ use super::*;
 /// define is a type nothing recognises.
 const SERVERLESS_NAMESPACE: &str = "AWS::Serverless::";
 
-/// The types the macro DEFINES, as the AWS SAM resource reference lists them. The eight
-/// [`super`] expands, plus the two it leaves as declared — an application resolved from the
-/// AWS Serverless Application Repository and a connector — which are declarations the macro
-/// accepts even where this emulator expands nothing for them.
+/// The types the macro DEFINES, as the AWS SAM resource reference lists them. The nine
+/// [`super`] expands, plus the connector it leaves as declared — a declaration the macro
+/// accepts even where this emulator expands nothing for it.
 const SERVERLESS_TYPES: &[&str] = &[
     FUNCTION,
     API,
@@ -73,7 +72,7 @@ const SERVERLESS_TYPES: &[&str] = &[
     SIMPLE_TABLE,
     LAYER_VERSION,
     STATE_MACHINE,
-    "AWS::Serverless::Application",
+    application::APPLICATION,
     CONNECTOR,
     graphql_api::GRAPHQL_API,
 ];

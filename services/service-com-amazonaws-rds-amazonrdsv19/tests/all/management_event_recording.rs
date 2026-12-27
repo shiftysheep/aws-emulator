@@ -22,8 +22,9 @@
 //! Every call goes over the wire through the same `MultiServiceRouter` the production
 //! router uses, as a real awsQuery form POST; the records are read back out of the SHARED
 //! log in the engine the service was built from — the one store CloudTrail's
-//! `LookupEvents` reads (the end-to-end leg through that operation is
-//! `core/router/tests/all/rds_management_events.rs`).
+//! `LookupEvents` reads (the end-to-end leg through that operation is driven, for the
+//! services whose suites the router test target still carries, under
+//! `core/router/tests/all/`).
 
 use std::sync::Arc;
 use std::thread::sleep;

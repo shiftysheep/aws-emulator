@@ -197,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let registry_id = store.registry_id.clone();
-        let Some(repository) = store.repositories.get(&input.repository_name) else {
+        let Some(repository) = store.repository_by_name(&input.repository_name) else {
             return Err(
                 GetRepositoryPolicyErrorModeled::RepositoryNotFoundException(
                     RepositoryNotFoundException {

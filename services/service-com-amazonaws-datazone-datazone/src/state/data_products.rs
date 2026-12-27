@@ -36,6 +36,14 @@ pub const API_TYPE_NAME_DATA_PRODUCT: &str = "dataProduct";
 /// the emulator's heap without limit.
 pub const MAX_DATA_PRODUCTS_PER_DOMAIN: usize = 500;
 
+/// The most revisions this emulator records for one data product. Each
+/// `CreateDataProductRevision` appends one, so this is the bound on that caller-driven
+/// growth, exactly as [`super::MAX_ASSET_REVISIONS`] bounds an asset's history;
+/// `CreateDataProductRevision` models no `ServiceQuotaExceededException` (smithy_query
+/// operation="CreateDataProductRevision"), so the refusal past it is its
+/// `ValidationException`.
+pub const MAX_DATA_PRODUCT_REVISIONS: usize = 100;
+
 /// One stored data product: its identity, and every revision of its metadata.
 ///
 /// What identifies the product — its id, and the domain and project it belongs to — stays
@@ -73,6 +81,27 @@ impl DataProduct {
     #[must_use]
     pub fn revision(&self, revision: &str) -> Option<&DataProductRevisionRecord> {
         self.revisions.get(&revision_number(revision)?)
+    }
+
+    /// The number the NEXT recorded revision gets: one past the greatest ever recorded, so
+    /// a product's revision numbers never go backwards and a revision already recorded is
+    /// never rewritten.
+    #[must_use]
+    pub fn next_revision_number(&self) -> u32 {
+        self.revisions.keys().next_back().copied().unwrap_or(0) + 1
+    }
+
+    /// The revision carrying `token`, if a call with that `clientToken` already recorded one
+    /// of this product's revisions.
+    ///
+    /// The `@idempotencyToken` of `CreateDataProductRevision` (smithy_query
+    /// operation="CreateDataProductRevision"): a replay answers with the revision the first
+    /// call recorded rather than appending a second one.
+    #[must_use]
+    pub fn revision_with_token(&self, token: &str) -> Option<&DataProductRevisionRecord> {
+        self.revisions
+            .values()
+            .find(|revision| revision.client_token.as_deref() == Some(token))
     }
 }
 

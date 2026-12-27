@@ -6,9 +6,8 @@
 //! The member is `ClientToken` (`@idempotencyToken`, `@length` 1..64,
 //! `@pattern ^[\u{0021}-\u{007E}]+$`), declared on the input of the three creates — of an
 //! event bus, of an EventSource and of a subscriber — and of the rotation of a webhook
-//! credential. The model does NOT mark it `@required`, but this service requires a call that is
-//! idempotent on a token to STATE one: a request stating the member not at all is refused for the
-//! member, before the store is read and before any resource the request names is resolved
+//! credential. The model does NOT mark it `@required`, and neither does this service: a request
+//! stating the member not at all is served, and is idempotent on nothing
 //! (`crate::service::stated_client_token`).
 //!
 //! What a STATED value then decides lives here, so no two handlers can disagree about it:

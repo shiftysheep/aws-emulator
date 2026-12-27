@@ -606,3 +606,132 @@ fn metric_data_request(patch: &Value) -> Value {
         patch,
     )
 }
+
+/// The package this service's own API names its faults in.
+const MODELLED_FAULT_PACKAGE: &str = "com.amazonaws.cloudwatch.v2010_08_01";
+
+/// A `CreateResourceMetricsConfiguration` request for the resource `arn`.
+fn resource_metrics_request(arn: &str) -> Value {
+    json!({"ResourceArn": arn, "MetricSelections": [{"IncludeMetrics": ["CpuUtilized"]}]})
+}
+
+/// A `PutMetricDataQueryDefinition` request saving a metric math query under `path`.
+fn query_definition_request(path: &str) -> Value {
+    json!({"Path": path, "Expression": "AVG(METRICS())", "Type": "METRIC_MATH"})
+}
+
+/// One refused call whose class is a fault of this service's own API: how to reach it, and what
+/// each kind of client is owed for it.
+struct FaultRow {
+    /// What this row varies, named in every assertion.
+    case: &'static str,
+    /// The calls the row needs served before the refused one, as (operation, request).
+    given: Vec<(&'static str, Value)>,
+    operation: &'static str,
+    request: Value,
+    /// The report the header owes a client speaking the query vocabulary.
+    report: &'static str,
+    /// The status that client is answered with.
+    asked_status: u16,
+    /// The status a native JSON client is answered with.
+    native_status: u16,
+}
+
+#[tokio::test]
+async fn a_fault_the_model_declares_no_legacy_code_for_is_still_reported_in_that_vocabulary() {
+    // The rows differ along the fault's class — one the model declares an `awsQueryError` code
+    // for, which keeps the response code that code declares, and one it declares none for, which
+    // has no such override and is answered at the status the query vocabulary states for a fault
+    // of the caller's — and along which operation and which resource raised it.
+    let rows: Vec<FaultRow> = vec![
+        FaultRow {
+            case: "a path another query definition already uses",
+            given: vec![(
+                "PutMetricDataQueryDefinition",
+                query_definition_request("team/web/latency"),
+            )],
+            operation: "PutMetricDataQueryDefinition",
+            request: query_definition_request("team/web/latency"),
+            report: "ConflictException;Sender",
+            asked_status: 400,
+            native_status: 409,
+        },
+        FaultRow {
+            case: "a second configuration for a resource that has one",
+            given: vec![(
+                "CreateResourceMetricsConfiguration",
+                resource_metrics_request("arn:aws:ecs:us-east-1:000000000000:cluster/orders"),
+            )],
+            operation: "CreateResourceMetricsConfiguration",
+            request: resource_metrics_request("arn:aws:ecs:us-east-1:000000000000:cluster/orders"),
+            report: "ConflictException;Sender",
+            asked_status: 400,
+            native_status: 409,
+        },
+        FaultRow {
+            case: "a query definition no id of this Region names, whose class declares a code",
+            given: vec![],
+            operation: "GetMetricDataQueryDefinition",
+            request: json!({"Id": "00000000-0000-4000-8000-000000000000"}),
+            report: "ResourceNotFoundException;Sender",
+            asked_status: 404,
+            native_status: 404,
+        },
+    ];
+
+    for FaultRow {
+        case,
+        given,
+        operation,
+        request,
+        report,
+        asked_status,
+        native_status,
+    } in rows
+    {
+        let router = build_router();
+        for (setup, body) in &given {
+            ok(&router, setup, body).await;
+        }
+
+        let (status, headers, body) = call_in_query_mode(&router, operation, &request).await;
+        assert_eq!(
+            status, asked_status,
+            "case {case:?}: expected HTTP {asked_status} for a client speaking the query \
+             vocabulary, got {status} with {body}"
+        );
+        let shape_id = format!(
+            "{MODELLED_FAULT_PACKAGE}#{}",
+            report.split(';').next().unwrap_or_default()
+        );
+        assert_eq!(
+            error_type(&body),
+            shape_id,
+            "case {case:?}: expected the body to name {shape_id}, got {body}"
+        );
+        let reported = headers
+            .get(QUERY_ERROR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(
+            reported, report,
+            "case {case:?}: expected {QUERY_ERROR_HEADER} to read {report:?}, got {reported:?}"
+        );
+
+        // A native JSON client asked for none of that vocabulary: it reads the class in the body
+        // alone, at the status the model declares for the fault.
+        let (native, native_headers, native_body) =
+            call_with_headers(&router, operation, &request).await;
+        assert_eq!(
+            (native, error_type(&native_body)),
+            (native_status, shape_id.clone()),
+            "case {case:?}: expected HTTP {native_status} naming {shape_id} for a native JSON \
+             client, got {native} with {native_body}"
+        );
+        assert!(
+            native_headers.get(QUERY_ERROR_HEADER).is_none(),
+            "case {case:?}: a client that did not opt in must get no report, got {:?}",
+            native_headers.get(QUERY_ERROR_HEADER)
+        );
+    }
+}

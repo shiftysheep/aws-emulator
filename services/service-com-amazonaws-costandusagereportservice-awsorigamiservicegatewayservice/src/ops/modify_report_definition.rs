@@ -190,8 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::materialise_due_deliveries(&*self.engine);
 
         // When the next delivery of the updated report falls due, read off the emulator's
-        // clock before this service's store is locked.
-        let delivery_due = crate::state::delivery_falls_due(&*self.engine);
+        // clock before this service's store is locked — and, with it, the record of how this
+        // store hands a due delivery over to the destination bucket's own reads
+        // (`crate::state::owed_object_deliveries`).
+        let delivery_due = crate::state::delivery_falls_due(&self.engine);
 
         let mut store = state.lock();
 

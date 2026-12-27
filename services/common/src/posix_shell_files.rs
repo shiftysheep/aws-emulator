@@ -60,6 +60,9 @@ pub enum FileRefusal {
     PermissionDenied,
     /// `ENOSPC`: the filesystem will hold no more.
     NoSpace,
+    /// `ENAMETOOLONG`: one component of the path is longer than the filesystem's own
+    /// `NAME_MAX` ([`super::posix_shell_volume::MAX_NAME_BYTES`]), counted in BYTES.
+    NameTooLong,
 }
 
 impl FileRefusal {
@@ -74,6 +77,7 @@ impl FileRefusal {
             Self::ReadOnly => "Read-only file system",
             Self::PermissionDenied => "Permission denied",
             Self::NoSpace => "No space left on device",
+            Self::NameTooLong => "File name too long",
         }
     }
 }
@@ -272,13 +276,20 @@ fn concatenate(
     Some(outcome)
 }
 
-/// `ls [-1] [-l] [PATH...]`: what the files hold at the paths the command was given.
+/// `ls [-1] [-A] [-l] [PATH...]`: what the files hold at the paths the command was given.
 ///
 /// "For each operand that names a file of a type other than directory … `ls` shall write the
 /// name of the file"; for one that names a directory it writes "the names of files contained
 /// within" it, and "if no operands are given, the contents of the current directory shall be
 /// written". The names are sorted, which is the order this utility is specified to write them
-/// in, and `-1` asks for the one-name-per-line form it writes anyway.
+/// in, and `-1` asks for the one-name-per-line form it writes anyway. `-A` ("write out all
+/// directory entries, including those whose names begin with a `.` but excluding the entries
+/// dot and dot-dot") asks for what this listing writes anyway too: these trees hold no entry
+/// for either of those, so there is none to exclude.
+///
+/// The option letters may be GROUPED behind one `-` ("one or more options without
+/// option-arguments … should be accepted when grouped behind one '-' delimiter", POSIX Utility
+/// Syntax Guidelines), so `-1A` asks for the two options `-1 -A` ask for.
 ///
 /// `-l` writes "the long format" ([`long_listing`]), which a holder that keeps no facts about
 /// its entries cannot answer — that is then a form the session does not perform, rather than
@@ -289,9 +300,18 @@ fn list(arguments: &[String], files: &dyn ShellFiles) -> Option<FileCommandOutco
     let mut operands: Vec<String> = Vec::new();
     for argument in arguments {
         match argument.as_str() {
-            "-l" => long = true,
-            "-1" => {}
-            option if option.len() > 1 && option.starts_with('-') => return None,
+            option if option.len() > 1 && option.starts_with('-') => {
+                // A group of short option letters, each read on its own; a long option
+                // (`--format=…`) carries no letters of this kind and is a form this does not
+                // perform, as is any letter not among them.
+                for letter in option.strip_prefix('-')?.chars() {
+                    match letter {
+                        'l' => long = true,
+                        '1' | 'A' => {}
+                        _ => return None,
+                    }
+                }
+            }
             operand => operands.push(operand.to_string()),
         }
     }
@@ -1718,6 +1738,22 @@ mod tests {
                 name: "ls",
                 arguments: &["-l", "/data/payload"],
                 output: "-rw-r--r-- 1 root root 4 Jan  1 00:00 /data/payload\n",
+                succeeded: true,
+                diagnostic: None,
+            },
+            Row {
+                case: "a listing asking for one name per line, almost all of them",
+                name: "ls",
+                arguments: &["-1A", "/data"],
+                output: "payload\nsealed\n",
+                succeeded: true,
+                diagnostic: None,
+            },
+            Row {
+                case: "the same two options, ungrouped",
+                name: "ls",
+                arguments: &["-1", "-A", "/data"],
+                output: "payload\nsealed\n",
                 succeeded: true,
                 diagnostic: None,
             },

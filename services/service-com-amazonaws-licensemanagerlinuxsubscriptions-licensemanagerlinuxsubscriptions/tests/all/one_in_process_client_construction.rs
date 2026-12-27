@@ -30,25 +30,18 @@ use serde_json::json;
 
 use crate::discovery_from_ec2::{reported_instance_ids, Fleet, ENABLED, OTHER_REGION, RHEL};
 use crate::harness::{
-    create_secret_in, get_provider, harness_with_secrets_manager, jwt, member, provider_arn,
-    register, token_header, PENDING, RED_HAT, REGION,
+    create_secret_in, get_provider, harness_with_secrets_manager, member, offline_token,
+    provider_arn, register, PENDING, RED_HAT, REGION,
 };
 
 /// A credential this service can use: the access token a `RedHat` registration needs is the
 /// provider's offline token, a JSON Web Token whose payload declares the offline token type
 /// (`SecretArn`: "the secret contains your Red Hat Offline token"). WHAT the value has to be
 /// is `tests/all/provider_credential_validation.rs`'s rule; here every row holds the same
-/// usable token, so a row can only be decided by whether the hop reached the secret at all.
-fn offline_token() -> String {
-    jwt(
-        &token_header(),
-        &json!({
-            "typ": "Offline",
-            "iss": "https://sso.example-provider.com/auth/realms/external",
-            "scope": "offline_access",
-        }),
-        false,
-    )
+/// usable token — the crate's one offline token, naming no validity claims — so a row can
+/// only be decided by whether the hop reached the secret at all.
+fn offline_token_value() -> String {
+    offline_token(&json!({}))
 }
 
 #[tokio::test]
@@ -63,7 +56,7 @@ async fn the_secrets_manager_hop_reaches_the_secret_in_each_region_it_is_address
             &h,
             region,
             "provider-offline-token",
-            &json!({ "SecretString": offline_token() }),
+            &json!({ "SecretString": offline_token_value() }),
         )
         .await;
 

@@ -96,7 +96,10 @@ impl Emulator {
     }
 
     /// One request to the Amazon S3 front door, path-style.
-    async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    ///
+    /// `pub(crate)` with [`Self::object`] above it, so a sibling suite can read the
+    /// destination through the OTHER doors of that service without a second harness.
+    pub(crate) async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
         let host = format!("s3.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method(method)
@@ -125,7 +128,7 @@ impl Emulator {
     }
 
     /// `PUT /<bucket>?policy` — Amazon S3's `PutBucketPolicy`.
-    async fn put_bucket_policy(&self, case: &str, bucket: &str, document: &Value) {
+    pub(crate) async fn put_bucket_policy(&self, case: &str, bucket: &str, document: &Value) {
         let (status, body) = self
             .s3(
                 "PUT",
@@ -228,7 +231,7 @@ pub(crate) fn delivery_grant(bucket: &str) -> Value {
 /// A policy that grants the delivery NOTHING: it names this account's own principal and an
 /// action no delivery performs, so the document is there to be read and decides against the
 /// delivery.
-fn grant_to_nobody(bucket: &str) -> Value {
+pub(crate) fn grant_to_nobody(bucket: &str) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [statement(

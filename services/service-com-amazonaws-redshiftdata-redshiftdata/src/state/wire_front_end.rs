@@ -39,6 +39,7 @@ use ::service_common::sql_wire_planes::sql_engine::{
 };
 
 use super::database_principals::{self, DatabaseCatalog, Principals, PrincipalStatement};
+use super::table_constraints;
 use super::table_distribution;
 use super::table_owners;
 use super::warehouse_statements::StorageAttributes;
@@ -494,6 +495,44 @@ impl WireSession<'_> {
         database.distribution.record(declared);
     }
 
+    /// Record what a `CREATE TABLE` just declared about the KEYS of its table,
+    /// having first dropped the records of the relations this database no
+    /// longer holds — the same account [`record_storage`] keeps of its storage,
+    /// for the same reason: this warehouse catalogues a key
+    /// ([`super::table_constraints`]) and the engine was handed the table
+    /// without it, so a table created over this endpoint is catalogued exactly
+    /// as one created through the Data API is.
+    ///
+    /// [`record_storage`]: WireSession::record_storage
+    pub fn record_constraints(&self, declared: table_constraints::Declaration) {
+        let held = self.relation_keys();
+        let mut database = self.database.borrow_mut();
+        database.constraints.retain_relations(&held);
+        database.constraints.record(declared);
+    }
+
+    /// Bind the catalogue's own RELATION-NAME resolution on this session's
+    /// connection, when the statement about to run asks for one.
+    ///
+    /// `'<relation>'::regclass` is read as the call that resolves a relation's
+    /// name to its catalog object id ([`super::system_tables::bind_regclass`]),
+    /// which this front end has to bind before running such a statement exactly
+    /// as the Data API's executor does: the relation a name resolves to is the
+    /// one the database holds when the statement runs. A statement whose
+    /// rewriting does not name the call costs nothing.
+    pub fn bind_relation_resolution(&self, sql: &str) {
+        if !sql.contains(super::system_tables::REGCLASS_FUNCTION) {
+            return;
+        }
+        let mut database = self.database.borrow_mut();
+        let Database {
+            connection, system, ..
+        } = &mut **database;
+        // A binding the engine would not take leaves the statement to report the
+        // call it cannot resolve, which is the engine's own answer for it.
+        let _bound = super::system_tables::bind_regclass(connection, system);
+    }
+
     /// The keys the database's own relations are recorded under
     /// ([`table_distribution::relation_key`]).
     fn relation_keys(&self) -> BTreeSet<String> {
@@ -567,7 +606,12 @@ const VIEW: &str = "VIEW";
 /// the system catalog of this service is built from
 /// ([`super::column_origins::declared_columns`]), so the two cannot disagree. A
 /// relation the engine cannot prepare a read of declares no column.
-fn declared_columns_of(
+///
+/// It is this crate's ONE reading of the catalog into that shared shape, read by
+/// both surfaces that serve the standard views over a database of this store:
+/// this front end, and the Data API's own materialisation of them
+/// ([`super::information_schema`]).
+pub(super) fn declared_columns_of(
     connection: &rusqlite::Connection,
 ) -> Vec<catalog_views::DeclaredColumn> {
     let Ok(mut listing) = connection.prepare(

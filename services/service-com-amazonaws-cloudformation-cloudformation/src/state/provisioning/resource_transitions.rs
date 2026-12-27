@@ -39,9 +39,10 @@ pub struct ResourceTransition {
     /// resource" — the owning service's refusal for a failed transition, and nothing for
     /// one that succeeded.
     pub reason: Option<String>,
-    /// `StackEvent$DetailedStatus`: the stage of the resource's provisioning this transition
-    /// reports finishing, for the one transition that reports one
-    /// ([`crate::state::detailed_status`]).
+    /// `StackEvent$DetailedStatus`, for a transition that carries one — a record a resumed
+    /// operation replays from an event that already carried it. The records a provisioning
+    /// makes itself carry none: nothing about a resource's own progress is reported through
+    /// this member ([`crate::state::detailed_status`]).
     pub detailed_status: Option<&'static str>,
     /// `StackEvent$ResourceProperties`: "BLOB of the properties used to create the
     /// resource" — the properties document the template declares for it, which is what the
@@ -123,10 +124,15 @@ impl ResourceTransition {
         }
     }
 
-    /// The transition that reports the create of a resource was INITIATED: the second
-    /// in-progress event CloudFormation records for it, once the request to create it
+    /// The transition that reports the create of a resource was INITIATED: the second — and
+    /// LAST — in-progress event CloudFormation records for it, once the request to create it
     /// has gone to the service that owns it, naming the identifier it is being created
     /// under. `status` is the one the opening transition carried.
+    ///
+    /// A provisioning records exactly these two in-progress events for a logical resource and
+    /// then its terminal one: nothing stands between this record and the `*_COMPLETE` or
+    /// `*_FAILED` that ends the transition, whatever the type and whichever operation is
+    /// creating it.
     pub(super) fn initiated(resource: &StoredResource, status: &str) -> Self {
         Self {
             reason: Some(crate::state::RESOURCE_CREATION_INITIATED.to_string()),
@@ -134,52 +140,14 @@ impl ResourceTransition {
         }
     }
 
-    /// The transition that reports the resource CONFIGURED: the in-progress event
-    /// CloudFormation records once the configuration the deployment asked for is with the
-    /// service that owns the resource and what is left is the resource becoming consistent
-    /// there ([`crate::state::RESOURCE_EVENTUAL_CONSISTENCY_CHECK`]).
-    ///
-    /// This is the record that carries `DetailedStatus`
-    /// [`crate::state::detailed_status::CONFIGURATION_COMPLETE`] — the one transition of a
-    /// provisioning that reports a detailed status at all. `status` is the one the
-    /// transition's earlier records carried.
-    pub(super) fn configured(resource: &StoredResource, status: &str) -> Self {
-        Self {
-            reason: Some(crate::state::RESOURCE_EVENTUAL_CONSISTENCY_CHECK.to_string()),
-            detailed_status: Some(crate::state::detailed_status::CONFIGURATION_COMPLETE),
-            ..Self::finished(resource, status, None)
-        }
-    }
-
-    /// Record every transition a resource whose create the owning service ACCEPTED owes, in
-    /// the order the walk makes them: the create was initiated there ([`Self::initiated`]),
-    /// and — for a type whose create leaves the resource becoming consistent in that service
-    /// ([`crate::state::detailed_status::reports_configuration_applied`]) — the configuration it was
-    /// initiated with is applied ([`Self::configured`]). A type the owning service holds
-    /// usable as soon as it answers has no consistency stage, so its provisioning records the
-    /// initiation and then its terminal transition, and nothing between them.
+    /// Record every TERMINAL transition a resource this walk created owes: the status its
+    /// create reached, and — where the create's records are not the logical resource's last
+    /// word ([`Reporting::closing`]) — the status its own operation closes on.
     ///
     /// Appended one at a time, holding no pair of them in the caller's frame: the walk that
     /// calls this is one async state machine over every resource of a template, and what it
     /// keeps live across the calls it makes is what takes a deployment of a wide template
     /// past the thread's stack.
-    pub(super) fn record_initiated_and_configured(
-        transitions: &mut Vec<Self>,
-        resource: &StoredResource,
-        status: &str,
-    ) {
-        transitions.push(Self::initiated(resource, status));
-        if crate::state::detailed_status::reports_configuration_applied(&resource.resource_type) {
-            transitions.push(Self::configured(resource, status));
-        }
-    }
-
-    /// Record every TERMINAL transition a resource this walk created owes: the status its
-    /// create reached, and — where the create's records are not the logical resource's last
-    /// word ([`Reporting::closing`]) — the status its own operation closes on.
-    ///
-    /// Appended one at a time for the reason [`Self::record_initiated_and_configured`]
-    /// records.
     pub(super) fn record_completed(
         transitions: &mut Vec<Self>,
         resource: &StoredResource,
@@ -206,8 +174,7 @@ impl ResourceTransition {
     /// failed. Every other walk's create has one failed status, which is the one its failure
     /// is reported under.
     ///
-    /// Appended one at a time for the reason [`Self::record_initiated_and_configured`]
-    /// records.
+    /// Appended one at a time for the reason [`Self::record_completed`] records.
     pub(super) fn record_failed(
         transitions: &mut Vec<Self>,
         resource: &StoredResource,

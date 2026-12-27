@@ -255,6 +255,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         // ([`TokenRecord::authentication`]), rather than methods this exchange proved,
         // which are none.
         let authentication = self.recorded_authentication(presented_refresh_token);
+        // And the DEVICE that sign-in was made from, which the whole lineage carries: the
+        // replacement refresh token belongs to the same session, so the device condition a
+        // pool that remembers devices puts on refreshing it goes on applying
+        // ([`Self::resolve_refresh_token`]).
+        let device_key = self.recorded_device_key(presented_refresh_token);
         let refresh_token = mint_refresh_token(credentials, self.refresh_token_key())?;
         self.mint_tokens(
             user_pool_id,
@@ -264,7 +269,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             Some(refresh_token),
             continued,
             overrides,
-            None,
+            device_key.as_deref(),
             None,
             &authentication,
         )
@@ -291,6 +296,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ) -> Option<AuthenticationResultType> {
         let continued = self.continued_sign_in(presented_refresh_token);
         let authentication = self.recorded_authentication(presented_refresh_token);
+        let device_key = self.recorded_device_key(presented_refresh_token);
         self.mint_tokens(
             user_pool_id,
             client_id,
@@ -299,10 +305,23 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             None,
             continued,
             overrides,
-            None,
+            device_key.as_deref(),
             None,
             &authentication,
         )
+    }
+
+    /// The DEVICE the sign-in of the token `token` was made from
+    /// ([`TokenRecord::device_key`]), or `None` for a sign-in made on a pool that
+    /// remembers no device and for a token this emulator did not issue.
+    ///
+    /// Every token minted into that sign-in's lineage states the same device, so a
+    /// rotation of its refresh token leaves the session bound to the device it was issued
+    /// to rather than unbinding it ([`Self::resolve_refresh_token`]).
+    pub(super) fn recorded_device_key(&self, token: &str) -> Option<String> {
+        self.issued_tokens
+            .get(token)
+            .and_then(|record| record.device_key.clone())
     }
 
     /// The authentication the sign-in of the token `token` performed
@@ -438,6 +457,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 issued_at: now,
                 expires_at,
                 revoked: false,
+                // Issued to the app client itself: no sign-in of a user, so no device
+                // a sign-in was made from.
+                device_key: None,
                 rotated_out_at: None,
             },
         );
@@ -835,6 +857,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     issued_at: now,
                     expires_at,
                     revoked: false,
+                    // The device this sign-in was authenticated by, where one proved
+                    // itself for it; a sign-in that registered a device of its own is
+                    // bound to it once the device is stored
+                    // ([`Self::track_sign_in_device`]).
+                    device_key: device_key.map(str::to_string),
                     rotated_out_at: None,
                 },
             ));

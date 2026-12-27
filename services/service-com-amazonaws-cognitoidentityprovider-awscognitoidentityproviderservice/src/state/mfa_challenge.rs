@@ -77,6 +77,24 @@ pub fn mfa_challenge_of(setting: &str) -> Option<&'static str> {
     }
 }
 
+/// The user ATTRIBUTE the `UserMFASettingList` setting `setting` is DELIVERED to
+/// — the value a code is addressed to and the medium it travels over are both
+/// read off it — or `None` for a setting nothing is delivered for.
+///
+/// The two message factors each reach the user at an address it holds: the text
+/// message at the number ([`MFA_OPTION_ATTRIBUTE`] — "the only valid value is
+/// `phone_number`", `MFAOptionType.AttributeName` in this service's model) and
+/// the email at the address ([`EMAIL_ATTRIBUTE`]). The software token is read off
+/// the user's own authenticator, so it is addressed to nothing.
+#[must_use]
+pub fn mfa_delivery_attribute(setting: &str) -> Option<&'static str> {
+    match setting {
+        SMS_MFA_SETTING => Some(MFA_OPTION_ATTRIBUTE),
+        EMAIL_OTP_MFA_SETTING => Some(EMAIL_ATTRIBUTE),
+        _ => None,
+    }
+}
+
 /// The `UserMFASettingList` setting a `SELECT_MFA_TYPE` response's `ANSWER`
 /// names, or `None` for a value that names no factor.
 ///
@@ -324,6 +342,14 @@ impl UserPool {
     /// and asking for it back, so starting one of those challenges mints the
     /// code it is answered with; the software token is read off the user's own
     /// authenticator, so starting it delivers nothing.
+    ///
+    /// Whichever medium carries it, a SECOND factor's code is the code every
+    /// message of a user pool carries — the digits that replace the `{####}`
+    /// placeholder of the template the message is rendered from
+    /// ([`VerificationCode::issued`]); the longer one-time password
+    /// ([`VerificationCode::issued_one_time_password`]) belongs to the
+    /// choice-based sign-in's own FIRST factors, which stand in for a password
+    /// rather than beside one.
     pub fn start_mfa_challenge(
         &self,
         user: &User,
@@ -334,18 +360,18 @@ impl UserPool {
             return None;
         }
         let challenge_name = mfa_challenge_of(setting)?.to_string();
-        let code = match setting {
-            SMS_MFA_SETTING => Some(VerificationCode::issued(
-                MFA_OPTION_ATTRIBUTE,
-                &user.verified_destination_of(MFA_OPTION_ATTRIBUTE)?,
-                now,
-            )),
-            EMAIL_OTP_MFA_SETTING => Some(VerificationCode::issued_one_time_password(
-                EMAIL_ATTRIBUTE,
-                &user.verified_destination_of(EMAIL_ATTRIBUTE)?,
-                now,
-            )),
-            _ => None,
+        // ONE minting for both message factors, so the two cannot come to
+        // deliver different things: a message factor is named by the attribute
+        // its message is addressed to ([`mfa_delivery_attribute`]), and the code
+        // either message carries is the same one.
+        let code = match mfa_delivery_attribute(setting) {
+            Some(attribute) => {
+                let destination = user.verified_destination_of(attribute)?;
+                Some(VerificationCode::issued(attribute, &destination, now))
+            }
+            // The software token delivers nothing: its one-time password is read
+            // off the authenticator the user registered.
+            None => None,
         };
         Some(MfaChallenge {
             challenge_name,
@@ -463,8 +489,7 @@ pub fn challenge_parameters_listing(
     entry: &str,
     settings: &[String],
 ) -> HashMap<String, String> {
-    let mut parameters = HashMap::new();
-    parameters.insert(super::USER_ID_FOR_SRP.to_string(), username.to_string());
+    let mut parameters = super::named_user_challenge_parameters(username);
     parameters.insert(
         entry.to_string(),
         ::serde_json::Value::Array(
@@ -494,7 +519,7 @@ pub fn mfa_challenge_parameters(
         .as_ref()
         .map(delivered_code_challenge_parameters)
         .unwrap_or_default();
-    parameters.insert(super::USER_ID_FOR_SRP.to_string(), username.to_string());
+    parameters.extend(super::named_user_challenge_parameters(username));
     parameters
 }
 

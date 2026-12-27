@@ -6,11 +6,8 @@
 //! matches every character EXCEPT a line terminator (a line feed, a carriage return, a line
 //! separator or a paragraph separator), so a value carrying one of those does not satisfy an
 //! expression whose `.` would have to match it and is refused before the value reaches the
-//! plane that would otherwise interpret it — HTTP 400 `ValidationException`, by the layer that
-//! judges that member: the input-validation plane for a member the constraint report states a
-//! clause about, naming the member and quoting its own expression, and the role-authorization
-//! step for the role a resource operation is carried out under, which is resolved rather than
-//! judged at the door (`role_authorization_step`).**
+//! plane that would otherwise interpret it — HTTP 400 `ValidationException` from the
+//! input-validation plane, naming the member and quoting its own expression.**
 //!
 //! Why it matters here: the engines behind this emulator's constraint boundary read that `.`
 //! more widely — the `regex` crate excludes the line feed alone — so a carriage return, a
@@ -153,27 +150,16 @@ fn planted(member: &Member, terminator: char) -> Vec<(String, String)> {
 }
 
 /// The one clause a refusal of `value` at `path` states, as AWS words it.
+///
+/// Every member here states it, the role a resource operation is carried out under included: a
+/// `RoleArn` carrying a line terminator still READS as an ARN, so it is the door's to state a
+/// clause about like every other member's — `role_authorization_step` holds the rule about the
+/// values that read as no ARN at all, which the role-authorization step resolves instead.
 fn pattern_clause(value: &str, path: &str, pattern: &str) -> String {
     format!(
         "1 validation error detected: Value '{value}' at '{path}' failed to satisfy constraint: \
          Member must satisfy regular expression pattern: {pattern}"
     )
-}
-
-/// How the role-authorization step refuses a `RoleArn` that names no role — the refusal that
-/// member is judged by instead of a constraint clause (`role_authorization_step` holds the
-/// rule).
-fn failed_authorization(value: &str) -> String {
-    format!("Failed to perform authorization on role [{value}]")
-}
-
-/// The refusal `member` states for `value`: the role member's own, and every other member's
-/// constraint clause.
-fn refusal(member: &Member, value: &str) -> String {
-    if member.pattern == ROLE_ARN {
-        return failed_authorization(value);
-    }
-    pattern_clause(value, member.path, member.pattern)
 }
 
 #[tokio::test]
@@ -200,7 +186,7 @@ async fn a_value_carrying_a_line_terminator_is_refused_at_the_member_that_carrie
                 );
                 assert_eq!(
                     message(&body),
-                    refusal(member, &value),
+                    pattern_clause(&value, member.path, member.pattern),
                     "case {case:?}: unexpected wording"
                 );
                 assert!(

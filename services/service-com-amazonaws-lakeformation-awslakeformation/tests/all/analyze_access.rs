@@ -45,13 +45,14 @@ type SelectDetails = (Vec<String>, Option<String>, Vec<(String, String)>);
 /// One expected contribution as a row names it, borrowed from the row's own values.
 type ExpectedContribution<'a> = (&'a str, &'a str, &'a str, Vec<&'a str>, Option<&'a str>);
 
-/// How `AccessContribution$IssuingSource` words a permission a grant record hands over:
-/// "How the permission applies to the principal, for example `Explicitly Granted` or `Data
-/// Lake Administrator`" (`AccessContribution$IssuingSource`).
-const EXPLICITLY_GRANTED: &str = "Explicitly Granted";
+/// How `AccessContribution$IssuingSource` words a permission a grant record hands over: the
+/// enumerated token for the first of the two sources the member's documentation names ("How
+/// the permission applies to the principal, for example `Explicitly Granted` or `Data Lake
+/// Administrator`" — that prose names the sources, the wire carries the token).
+const EXPLICITLY_GRANTED: &str = "EXPLICITLY_GRANTED";
 
 /// How it words the access a Data Catalog's administrators hold with no grant behind it.
-const DATA_LAKE_ADMINISTRATOR: &str = "Data Lake Administrator";
+const DATA_LAKE_ADMINISTRATOR: &str = "DATA_LAKE_ADMINISTRATOR";
 
 /// The group that stands for every principal IAM itself allows, spelled as Lake Formation
 /// spells it on the wire.
@@ -986,10 +987,10 @@ async fn what_the_sessions_iam_role_holds_counts_unless_the_idp_settings_exclude
 #[tokio::test]
 async fn a_request_naming_what_the_service_cannot_resolve_is_refused() {
     // RULE: `AnalyzeAccess` reads a principal exactly as a write path reads a grantee and a
-    // resource exactly as a grant's, so a value that identifies no principal and a
-    // `Resource` that names no resource are the modelled `InvalidInputException`, while a
-    // Data Catalog entity the catalog does not hold is the modelled
-    // `EntityNotFoundException` — "a specified entity does not exist".
+    // resource exactly as a grant's, so a value that identifies no principal, a `Resource`
+    // that names no resource, and a `Resource` naming a Data Catalog entity the catalog does
+    // not hold are all the modelled `InvalidInputException` — the shape and the sentence a
+    // grant on the same resource is refused with.
     //
     // Rows differ along what the rule generalises over: which member carries the
     // unresolvable value, how it fails to name a principal, how a resource fails to name
@@ -1050,7 +1051,7 @@ async fn a_request_naming_what_the_service_cannot_resolve_is_refused() {
                 "Resource": { "Database": { "Name": "marketing" } },
             }),
             400,
-            "EntityNotFoundException",
+            "InvalidInputException",
             "Database not found.".to_string(),
         ),
         (
@@ -1060,7 +1061,7 @@ async fn a_request_naming_what_the_service_cannot_resolve_is_refused() {
                 "Resource": { "Table": { "DatabaseName": "sales", "Name": "shipments" } },
             }),
             400,
-            "EntityNotFoundException",
+            "InvalidInputException",
             "Table not found.".to_string(),
         ),
         (

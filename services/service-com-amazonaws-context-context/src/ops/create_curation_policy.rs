@@ -203,6 +203,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateCurationPolicyErrorModeled::ValidationException(refusal).into());
         }
 
+        // `policyDocument` is "The policy's rules, as a Cedar policy document": a
+        // document Cedar's own parser cannot read as a single static policy names no
+        // rule the engine could ever enforce, so no policy is minted for it. The text it
+        // reads is at most the 5,120 characters `PolicyText` admits, which the framework
+        // has already held the request to, and it is read before the store is locked.
+        if let Some(refusal) = crate::state::policy_document_rejection(&input.policy_document) {
+            return Err(CreateCurationPolicyErrorModeled::ValidationException(refusal).into());
+        }
+
         let tags = crate::state::sorted_tags(input.tags.clone());
         let user_tags = crate::state::user_tag_count(&tags);
         if user_tags > crate::state::MAX_USER_TAGS {

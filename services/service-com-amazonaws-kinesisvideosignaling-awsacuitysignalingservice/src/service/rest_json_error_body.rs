@@ -16,13 +16,14 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: BadRequestException
+//! x-amzn-errortype: InvalidArgumentException
 //!
 //! {"message":"Invalid request body"}
 //! ```
 //!
-//! — the one fixed sentence the layer ahead of this service states for a body it refused,
-//! under that layer's own error code ([`super::body_rejection`]), and nothing else beside it;
+//! — the one fixed sentence the shared validator ahead of this service states for a body it
+//! refused, announced under the shape this model declares for an invalid input value
+//! ([`super::body_rejection`]), and nothing else beside it;
 //! and, for a refusal this service's
 //! own code states, that modelled shape's `Message` alone
 //! ([`super::channel_refusal`]).
@@ -41,9 +42,9 @@
 //!   ([`super::EmulatedService::new`]), covers what an operation answers: a success (untouched,
 //!   byte for byte) and each of its modelled errors;
 //! * [`ServedErrorBodyDefinition`], the definition wrapper `Service::definition` hands back,
-//!   covers every response rendered through the service definition instead: the front door's
-//!   own refusal of a body, this service's modelled wording for a refusal the framework raised,
-//!   a routing failure, and a transport failure detected up front.
+//!   covers every response rendered through the service definition instead: the shared
+//!   validator's own refusal of a body, this service's modelled wording for a refusal the
+//!   framework raised, a routing failure, and a transport failure detected up front.
 //!
 //! Nothing else about a response changes: the status, the sentence, the error shape named in
 //! the header and every other header stay as the renderer wrote them — the FORM that header

@@ -15,10 +15,13 @@
 //! * a rate-controlled automation whose child timed out ends `Failed`: the parent's status is
 //!   what its children's add up to, and a child that did not succeed is a failed target.
 //!
-//! Neither the pickup a start is owed nor a step's own window is WAITED for here: both are
-//! instants this service holds, so the cases move the clock to them through the service's own
-//! state ([`close_windows`], `automation_step_actions::pick_up`) and then read. Nothing here
-//! depends on how fast the host runs.
+//! A window and a wait are the EXECUTION's own, so the walk carries itself to the instant that
+//! decides the step and the outcome is there to be read
+//! (`automation::AutomationExecutionRecord::materialize_due`) — nothing here waits for a span
+//! or asserts how fast the host runs. The one exception is a wait longer than that clock
+//! carries (`automation::OWN_CLOCK_HORIZON`), which a client watches: a case that asserts what
+//! such a step came to moves the clock to the instant it is due through the service's own
+//! state ([`finish_waits`], [`close_windows`]) rather than sleeping for it.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -99,9 +102,13 @@ fn waiting_runbook(flow: &Value) -> Value {
 
 /// A step that outlives its own `timeoutSeconds` ends `TimedOut`, and what that does to the
 /// automation is what the step's own flow members say.
+///
+/// The window is the step's own and so is the wait it outlives, so nothing outside the
+/// execution decides what the step comes to: the walk is carried to the instant the window
+/// closes as soon as the execution is read, and the outcome is already there.
 #[tokio::test]
 async fn a_step_that_outlives_its_timeout_ends_timed_out() {
-    let (router, engine) = router_with_engine();
+    let (router, _engine) = router_with_engine();
 
     // One row per combination the step's flow members admit: the default (critical, aborts),
     // a step the runbook continues past, a step the runbook declares non-critical, and a
@@ -142,21 +149,7 @@ async fn a_step_that_outlives_its_timeout_ends_timed_out() {
         );
         runbook(&router, &name, &waiting_runbook(&flow)).await;
         let id = started(&router, case, &json!({"DocumentName": name})).await;
-        pick_up(&engine);
 
-        // Inside its own window the step is simply running: the timeout is a window, not an
-        // outcome of having been read.
-        let running = read(&router, case, &id).await;
-        assert_eq!(
-            (
-                text(&running, "AutomationExecutionStatus"),
-                text(&step(&running, "outlast"), "StepStatus"),
-            ),
-            ("InProgress".to_string(), "InProgress".to_string()),
-            "case {case:?}: expected the step to be running inside its window, got {running}"
-        );
-
-        close_windows(&engine);
         let execution = at_rest(&router, case, &id).await;
         assert_eq!(
             text(&execution, "AutomationExecutionStatus"),
@@ -180,24 +173,32 @@ async fn a_step_that_outlives_its_timeout_ends_timed_out() {
 
 /// A step that FINISHES inside the window its own `timeoutSeconds` gave it ends `Success`,
 /// and the execution ends `Success` with it — the other side of the rule the suite's first
-/// case pins, so a step is not held to its window by having been read.
+/// case pins, so a step is not timed out by a window it stayed inside.
 ///
 /// The rows differ along the span the step waits out and the window the runbook gives it,
-/// including a wait at the window's own edge; the clock is moved to the instant the wait is
-/// due rather than waited out, so nothing here depends on how fast the host runs.
+/// including a wait of no span at all and a wait longer than the walk's own clock carries
+/// ([`OWN_CLOCK_HORIZON`]), which is the one a client watches: that step is still running
+/// until the instant its wait is due, which the case reaches through the store rather than
+/// by waiting for it, so nothing here depends on how fast the host runs.
 #[tokio::test]
 async fn a_step_that_finishes_inside_its_window_ends_success() {
     let (router, engine) = router_with_engine();
 
-    // (case, the span the step waits out, the window the step declares, whether the step is
-    // still running before the clock reaches the instant the wait is due)
+    // (case, the span the step waits out, the window the step declares, whether a client
+    // watches that wait rather than the execution's own clock carrying it)
     let rows: Vec<(&str, &str, i64, bool)> = vec![
-        ("a wait well inside its window", "PT1S", 10, true),
+        ("a wait well inside its window", "PT1S", 10, false),
         ("a wait of no span at all", "PT0S", 1, false),
-        ("a longer wait inside a longer window", "PT30S", 600, true),
+        ("a longer wait inside a longer window", "PT30S", 600, false),
+        (
+            "a wait longer than the walk's own clock carries",
+            "PT10M",
+            1_200,
+            true,
+        ),
     ];
 
-    for (case, wait, window, still_running) in rows {
+    for (case, wait, window, watched) in rows {
         let name = format!(
             "Inside-{}",
             case.chars()
@@ -224,21 +225,18 @@ async fn a_step_that_finishes_inside_its_window_ends_success() {
             &json!({"DocumentName": name, "Parameters": {"Pause": [wait]}}),
         )
         .await;
-        pick_up(&engine);
 
-        // Inside the window and before the wait is due, the step is simply running; a wait
-        // of no span at all is due at once and has nothing to be read mid-run.
-        if still_running {
+        // A wait a client watches leaves the step running inside its window, and the case
+        // reaches the instant it is due through the store instead of sleeping for it.
+        if watched {
             let running = read(&router, case, &id).await;
             assert_eq!(
                 text(&running, "AutomationExecutionStatus"),
                 "InProgress",
                 "case {case:?}: expected the step to be running inside its window, got {running}"
             );
+            finish_waits(&engine);
         }
-        // The wait keeps the value the runbook asked for, so the case moves the clock to the
-        // instant it is due instead of sleeping for it.
-        finish_waits(&engine);
         let execution = at_rest(&router, case, &id).await;
         let statuses = (
             text(&execution, "AutomationExecutionStatus"),

@@ -22,7 +22,8 @@
 //!    alone.
 //! 4. **The export writes nothing**: the definition, hash and instants a read reports are
 //!    the same before and after, however many times it is exported.
-//! 5. **An ARN naming no revision is 404**: an id nothing minted and a minted id in another
+//! 5. **An ARN naming no revision is 404**: an id this account issued that names no policy
+//!    and a minted id in another
 //!    region are reported as a missing policy, while a version number the policy has not
 //!    cut is reported as the missing version.
 //! 6. **The format token is the service's own, and is not content**: whatever token the
@@ -468,15 +469,19 @@ async fn an_arn_that_names_no_revision_is_refused() {
         .to_string();
 
     // (case, the ARN the export is addressed by, the message it is refused with). Rows: an
-    // id nothing minted names no policy; a version number this
+    // id this account ISSUED that names no policy — the mint ordinal of the policy above
+    // behind another issuing instant — is reported as the policy that is missing; a version
+    // number this
     // policy has not cut names a revision of a policy that IS there, which is reported as
     // the missing version. An ARN of another REGION is not a miss at all — this operation
     // reads the ARN before it resolves anything, so it is refused as an ARN this endpoint
-    // cannot serve (the row below the loop).
+    // cannot serve (the row below the loop) — and an id this account NEVER issued is read as
+    // naming a policy of another account, which is `export_policy_version_ownership.rs`'s
+    // rule.
     let rows: Vec<(&str, String, String)> = vec![
         (
-            "an id nothing minted",
-            format!("{prefix}00000000000z"),
+            "an id this account issued that names no policy",
+            format!("{prefix}{}zzzzzz", &id[..6]),
             POLICY_NOT_FOUND.to_string(),
         ),
         (

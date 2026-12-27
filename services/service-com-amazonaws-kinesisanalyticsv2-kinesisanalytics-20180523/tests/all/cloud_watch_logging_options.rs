@@ -231,11 +231,12 @@ fn id_of(description: &Value, case: &str) -> String {
 #[tokio::test]
 async fn each_added_log_stream_is_described_with_its_own_id_and_mints_one_version() {
     let router = router();
-    // Ids are per-option state, so no two options in one store may share one — across
-    // applications as well as within one.
-    let mut minted: Vec<String> = Vec::new();
     for case in cases() {
         create(&router, case.name, case.runtime).await;
+        // An id addresses one option of ONE application, so no two options of the same
+        // application may share one. Ids are scoped to the application they describe, so two
+        // applications may carry equal ids and the scope asserted here is one application.
+        let mut minted: Vec<String> = Vec::new();
         for (index, arn) in case.streams.iter().enumerate() {
             let label = format!("{}/stream {index}", case.name);
             let (version_before, token_before, before) = stored(&router, &label, case.name).await;
@@ -283,9 +284,16 @@ async fn each_added_log_stream_is_described_with_its_own_id_and_mints_one_versio
                 "case {label}: expected an id of the modelled form (1..50 of \
                  [a-zA-Z0-9_.-]), got {id:?}"
             );
+            assert_eq!(
+                id,
+                format!("{}.{}", version_before + 1, index + 1),
+                "case {label}: expected the id to name the version this attach minted and \
+                 the option's index, got {id:?}"
+            );
             assert!(
                 !minted.contains(&id),
-                "case {label}: id {id:?} was already handed to another option"
+                "case {label}: id {id:?} was already handed to another option of this \
+                 application"
             );
             assert_ne!(
                 id, operation_id,

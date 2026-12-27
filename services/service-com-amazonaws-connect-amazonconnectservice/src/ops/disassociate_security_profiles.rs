@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateSecurityProfiles
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateSecurityProfiles`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateSecurityProfiles::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Takes back the association of security profiles with one ENTITY of an instance — the inverse
+//! of `AssociateSecurityProfiles`, from the same place that wrote it
+//! ([`crate::state::InstanceRecord::disassociate_security_profiles`]), so a profile the last
+//! entity holding it is disassociated from becomes deletable.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +174,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateSecurityProfiles` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateSecurityProfilesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateSecurityProfiles"))
+        let _ = ctx;
+        let profiles = crate::state::associated_security_profile_ids(&input.security_profiles);
+        // The same agreement the association holds a request's two entity members to, judged
+        // before any state is resolved (`crate::state::entity_arn_is_of_type`).
+        if !crate::state::entity_arn_is_of_type(&input.entity_type, &input.entity_arn) {
+            return Err(
+                DisassociateSecurityProfilesErrorModeled::InvalidParameterException(
+                    crate::state::invalid_entity_type(),
+                )
+                .into(),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateSecurityProfilesErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The same two resolutions the association makes, in the same order and with the same
+        // refusals (`crate::ops::associate_security_profiles`): the instance that holds both, the
+        // profiles the request named, then the entity they are held by.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            DisassociateSecurityProfilesErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        if let Some(missing) = profiles
+            .iter()
+            .find(|id| !instance.security_profiles.contains_key(id.as_str()))
+        {
+            return Err(
+                DisassociateSecurityProfilesErrorModeled::ResourceNotFoundException(
+                    crate::state::security_profile_not_found(missing, &input.instance_id),
+                )
+                .into(),
+            );
+        }
+        let resolved = instance.disassociate_security_profiles(
+            &input.entity_type,
+            &input.entity_arn,
+            profiles.iter().map(String::as_str),
+        );
+        if !resolved {
+            return Err(
+                DisassociateSecurityProfilesErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+                .into(),
+            );
+        }
+
+        Ok(DisassociateSecurityProfilesOutput)
     }
 }

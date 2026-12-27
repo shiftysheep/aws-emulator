@@ -37,7 +37,7 @@
 //! this same test binary.
 
 use crate::application_version_processing::zip_of;
-use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status, wait_for_status_in_region, Answer, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, assert_published_cname, TEST_REGION};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -259,7 +259,14 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
             launched.value("CNAME"),
             launched.body
         );
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        wait_for_status_in_region(
+            &emulator,
+            row.region,
+            case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
         let cname = ok_in(
             &emulator,
             case,

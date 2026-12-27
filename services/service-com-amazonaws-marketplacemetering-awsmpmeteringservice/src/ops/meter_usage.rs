@@ -283,14 +283,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // What the request NAMES is read first: the product code has to name a product, and a
-        // member that names none is refused as that member before anything the request is
-        // judged against — the caller's platform below, and the seller's catalog after it
-        // ([`crate::service::required_members`]).
-        if let Some(message) =
-            crate::service::required_members::product_code_refusal(Some(&input.product_code))
-        {
-            return Err(MeterUsageError::validation(message));
+        // What the REQUEST has to carry to be read at all, before anything is resolved from it
+        // and before anything about the caller is judged: this operation REPORTS usage, so the
+        // member naming the metered product must name one. A member carrying no characters
+        // names no product, and is refused with the framework's own clause for the constraint
+        // it broke ([`crate::service::required_members::unnamed_product_clause`]) rather than
+        // carried into the judgements that follow — where the caller is metering from, and
+        // what the seller's catalog holds.
+        if let Some(clause) = crate::service::required_members::unnamed_product_clause(
+            crate::service::required_members::PRODUCT_CODE_MEMBER,
+            Some(input.product_code.as_str()),
+        ) {
+            return Err(MeterUsageError::validation(clause));
         }
 
         // One quantity, in whichever of the two members spelled it. A request that

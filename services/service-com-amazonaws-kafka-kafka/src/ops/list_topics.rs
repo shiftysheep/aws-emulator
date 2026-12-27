@@ -247,11 +247,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let state = state.lock();
+        let now = std::time::SystemTime::now();
 
         // Topics are listed FROM a cluster, so an endpoint that holds no cluster
         // for this ARN has no list to serve — which is a missing resource, not an
         // empty page.
-        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn) else {
+        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn, now) else {
             return Err(
                 ListTopicsErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: None,
@@ -282,7 +283,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no status, so this is a pure read — a topic whose removal the clock
         // already owes is simply not reported, which is what every other reader
         // says about it too.
-        let now = std::time::SystemTime::now();
         // The cluster's own broker node list, which every topic of it reports its
         // replica placement over.
         let broker_ids = state.broker_node_ids(&region, &input.cluster_arn);

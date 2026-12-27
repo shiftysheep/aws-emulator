@@ -632,14 +632,37 @@ fn glue_constraint_refusal(refusal: &Refusal) -> Option<Refused> {
 /// service PUBLISHES it exactly as declared ([`PUBLISHED_AS_DECLARED`]).
 const GLUE_VERSION_PATTERN: &str = r"^((\w+\.)+\w+|auto)$";
 
+/// The expression `AttachmentName` declares, as the model writes it
+/// (`smithy_query(query="shape",shape="AttachmentName")`): the NAME a client gives one
+/// attachment of an asset. Named here because the business-metadata catalog publishes its own
+/// name expressions exactly as declared ([`PUBLISHED_AS_DECLARED`]).
+const ATTACHMENT_NAME_PATTERN: &str = r"^[a-zA-Z][a-zA-Z0-9_]*$";
+
+/// The expression `IterableFormName` declares, as the model writes it
+/// (`smithy_query(query="shape",shape="IterableFormName")`): the NAME a client gives one
+/// iterable form of an asset, optionally qualified by the namespace that defines it. See
+/// [`ATTACHMENT_NAME_PATTERN`].
+const ITERABLE_FORM_NAME_PATTERN: &str = r"^[a-zA-Z][a-zA-Z0-9_]*(::[a-zA-Z][a-zA-Z0-9_]*)?$";
+
 /// The expressions this service publishes as the model writes them, anchoring pair
 /// included, keyed by the EXPRESSION — what is published belongs to the SHAPE, so it holds
 /// for every member targeting it, in any operation.
 ///
-/// Reference data about those shapes rather than something readable off the text: both
-/// forms are spelled `^…$` in the model, and this API's refusals are recorded quoting some
-/// of its expressions as declared and the rest without that pair.
-const PUBLISHED_AS_DECLARED: [&str; 1] = [GLUE_VERSION_PATTERN];
+/// Reference data about those shapes rather than something readable off the text: every form
+/// is spelled `^…$` in the model, and this API's refusals are recorded quoting some of its
+/// expressions as declared and the rest without that pair. The three below are the NAMES a
+/// client chooses on the business-metadata catalog — a metadata form type, an attachment and
+/// an iterable form of an asset — whose recorded clauses quote the expression whole, which is
+/// also the rendering the surface's own check of a form type name states
+/// (`crate::state::malformed_form_type_name_message`); the TEXT expressions that surface shares
+/// with the rest of this service (`HashString` and its siblings, which every idempotency token
+/// and description targets) are recorded without the pair, like the catalog's own.
+const PUBLISHED_AS_DECLARED: [&str; 4] = [
+    ATTACHMENT_NAME_PATTERN,
+    crate::state::FORM_TYPE_NAME_PATTERN,
+    GLUE_VERSION_PATTERN,
+    ITERABLE_FORM_NAME_PATTERN,
+];
 
 /// One `@pattern` requirement as a clause of this service quotes the expression a value had
 /// to satisfy: the expression this service publishes for the member's shape.
@@ -1380,6 +1403,29 @@ const WORKFLOW_NAMES_REQUIRED: &str = "WorkflowNames are required for batchGetWo
 /// requirement of its own, so it keeps the boundary's constraint envelope.
 const PARAMETER_REQUIRED_OPERATIONS: [&str; 1] = ["GetLineageNode"];
 
+/// The MEMBERS whose requirement their own operation states that same way, where the rest of
+/// that operation's members keep the boundary's constraint envelope: the `Identifier` the
+/// business glossary's WRITE and DELETE address a glossary by.
+///
+/// Keyed by MEMBER, as [`UNWORDED_REQUIRED_MEMBERS`] is and for the same reason: a value-less
+/// member NAMING THE RESOURCE the call addresses — which this service resolves before anything
+/// else — is answered in that surface's own words, while another member of the same operation
+/// (the glossary update's idempotency token among them) is recorded carrying the constraint
+/// clause, so the layering cannot be read off the operation.
+const PARAMETER_REQUIRED_MEMBERS: [(&str, &str); 2] =
+    [("DeleteGlossary", "identifier"), ("UpdateGlossary", "identifier")];
+
+/// Whether `operation` states the requirement of the member at `path` as
+/// `<parameter> is required` — for every required member it has
+/// ([`PARAMETER_REQUIRED_OPERATIONS`]), or for that one member alone
+/// ([`PARAMETER_REQUIRED_MEMBERS`]).
+fn states_the_parameter_requirement(operation: &str, path: &str) -> bool {
+    PARAMETER_REQUIRED_OPERATIONS.contains(&operation)
+        || PARAMETER_REQUIRED_MEMBERS
+            .iter()
+            .any(|(named, member)| *named == operation && *member == path)
+}
+
 /// The sentence [`PARAMETER_REQUIRED_OPERATIONS`] state a requirement with: the member the
 /// request supplied no value for, then the requirement.
 ///
@@ -1944,6 +1990,53 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     // seam, which hands back a code and a lowercase message and nothing else.
     register_input_validation::<crate::ops::get_asset_type::GetAssetType<Eng>>(&mut refusals);
     register_input_validation::<crate::ops::get_form_type::GetFormType<Eng>>(&mut refusals);
+    // The REST of the business-metadata catalog, for the same two reasons
+    // ([`METADATA_CATALOG_OPERATIONS`]): every operation of that surface answers a
+    // modelled-constraint violation in its own `InvalidInputException` with the value
+    // withheld, and the glossary write and delete additionally state the requirement of the
+    // `Identifier` they address a glossary by in that surface's own words
+    // ([`PARAMETER_REQUIRED_MEMBERS`]).
+    register_input_validation::<crate::ops::associate_glossary_terms::AssociateGlossaryTerms<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::create_glossary::CreateGlossary<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::create_glossary_term::CreateGlossaryTerm<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::delete_asset::DeleteAsset<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::delete_attachment::DeleteAttachment<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::delete_form_type::DeleteFormType<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::delete_glossary::DeleteGlossary<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::delete_glossary_term::DeleteGlossaryTerm<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<
+        crate::ops::disassociate_glossary_terms::DisassociateGlossaryTerms<Eng>,
+    >(&mut refusals);
+    register_input_validation::<crate::ops::get_asset::GetAsset<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_glossary::GetGlossary<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_glossary_term::GetGlossaryTerm<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::list_asset_types::ListAssetTypes<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::list_form_types::ListFormTypes<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::list_glossaries::ListGlossaries<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::list_glossary_terms::ListGlossaryTerms<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::list_iterable_forms::ListIterableForms<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::put_asset::PutAsset<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::put_attachment::PutAttachment<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::put_form_type::PutFormType<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::update_asset::UpdateAsset<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::update_glossary::UpdateGlossary<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::update_glossary_term::UpdateGlossaryTerm<Eng>>(
+        &mut refusals,
+    );
     // The schema version DIFF, which words a value outside the set of the enumerated type its
     // own member targets ([`enum_value_message`]).
     register_input_validation::<crate::ops::get_schema_versions_diff::GetSchemaVersionsDiff<Eng>>(
@@ -2429,19 +2522,79 @@ const JSON_ENVELOPE_OPERATIONS: [&str; 1] = ["PutDataCatalogExportConfiguration"
 /// value stay the shared renderer's ([`glue_constraint_refusal_of`]), so one constraint reads
 /// alike whichever of the two errors carries it, and an operation added to this set is added
 /// by one line here plus its line in [`glue_input_validation_table`].
-const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 11] = [
-    "BatchGetIterableForms",
+const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
     "CreateDevEndpoint",
     "CreateSecurityConfiguration",
     "DeleteSecurityConfiguration",
-    "GetAssetType",
     "GetDataQualityResultV2",
-    "GetFormType",
     "GetSecurityConfiguration",
     "PutCatalogDiscovery",
     "TagResource",
     "UpdateDevEndpoint",
 ];
+
+/// The operations of this service's BUSINESS-METADATA CATALOG — its assets and their
+/// attachments and iterable forms, its asset types, its metadata form types, its business
+/// glossaries and their terms — whose whole input validation that surface answers in the
+/// operation's own modelled `InvalidInputException` (HTTP 400, the clause in the `Message`
+/// member the model declares), with the clause quoting NO VALUE at all.
+///
+/// RECORDED, per surface, for the reason [`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`] is: which
+/// of the two layers in front of this service answers a constraint violation, and how much of
+/// the refused request its clause quotes, belong to the SURFACE and not to the constraint that
+/// fired or to the error set an operation models — every operation of this API models
+/// `InvalidInputException`, and most of them are still recorded answering the constraint
+/// validator's `ValidationException` envelope. Named as the whole SURFACE rather than as the
+/// operations one recording happens to cover: a request to any of them breaking one of its
+/// members' modelled constraints is the same refusal, and the surface already states a check
+/// it makes itself in exactly this dialect
+/// (`crate::state::malformed_form_type_name_message`).
+///
+/// `SearchAssets` is NOT among them: it is served by the front end that answers in its own
+/// media type ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]), which is read after this layer, so a
+/// refusal worded here would lose that front end's own envelope.
+const METADATA_CATALOG_OPERATIONS: [&str; 26] = [
+    "AssociateGlossaryTerms",
+    "BatchGetIterableForms",
+    "CreateGlossary",
+    "CreateGlossaryTerm",
+    "DeleteAsset",
+    "DeleteAttachment",
+    "DeleteFormType",
+    "DeleteGlossary",
+    "DeleteGlossaryTerm",
+    "DisassociateGlossaryTerms",
+    "GetAsset",
+    "GetAssetType",
+    "GetFormType",
+    "GetGlossary",
+    "GetGlossaryTerm",
+    "ListAssetTypes",
+    "ListFormTypes",
+    "ListGlossaries",
+    "ListGlossaryTerms",
+    "ListIterableForms",
+    "PutAsset",
+    "PutAttachment",
+    "PutFormType",
+    "UpdateAsset",
+    "UpdateGlossary",
+    "UpdateGlossaryTerm",
+];
+
+/// Whether `operation` carries a refusal of a MODELLED CONSTRAINT in its own modelled
+/// `InvalidInputException` rather than in the constraint validator's `ValidationException`.
+fn states_a_constraint_in_its_modelled_error(operation: &str) -> bool {
+    CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS.contains(&operation)
+        || METADATA_CATALOG_OPERATIONS.contains(&operation)
+}
+
+/// Whether a constraint clause of `operation` quotes NO VALUE at all
+/// ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]).
+fn withholds_the_constraint_value(operation: &str) -> bool {
+    CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS.contains(&operation)
+        || METADATA_CATALOG_OPERATIONS.contains(&operation)
+}
 
 /// The operations whose constraint clauses quote NO VALUE at all: the clause names the member
 /// and the requirement, `Value at '<member path>' failed to satisfy constraint: <requirement>`.
@@ -2451,9 +2604,10 @@ const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 11] = [
 /// and not to the constraint that fired or to the member's own shape — the same enumerated
 /// value is quoted by one surface's clause and withheld by another's — so it cannot be read off
 /// the model. Everything else about the clause is untouched
-/// ([`glue_constraint_refusal_of_withholding`]).
-const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 3] =
-    ["GetAssetType", "GetFormType", "PutCatalogDiscovery"];
+/// ([`glue_constraint_refusal_of_withholding`]). Read through
+/// [`withholds_the_constraint_value`], beside the whole surface that withholds it
+/// ([`METADATA_CATALOG_OPERATIONS`]).
+const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 1] = ["PutCatalogDiscovery"];
 
 /// The members whose refusal of a MODELLED CONSTRAINT the reading operation answers with the
 /// error CLASS alone: HTTP 400 `InvalidInputException` and no message at all, so the class is
@@ -2587,9 +2741,9 @@ fn stated_refusal(
         }
         None => {
             // How much of the refused value the clause quotes is the surface's own
-            // ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]); everything else about the
-            // clause is one rendering either way.
-            let stated = if CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS.contains(&operation) {
+            // ([`withholds_the_constraint_value`]); everything else about the clause — the
+            // `@pattern` rendering included — is one rendering either way.
+            let stated = if withholds_the_constraint_value(operation) {
                 glue_constraint_refusal_of_withholding(
                     input_schema,
                     &submitted,
@@ -2606,10 +2760,10 @@ fn stated_refusal(
             };
             // Which ERROR the clause travels in is the surface's own: the operations
             // recorded answering a modelled-constraint violation in Glue's own error class
-            // ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) carry the very same clause in
+            // ([`states_a_constraint_in_its_modelled_error`]) carry the very same clause in
             // that error's `Message`, and every other operation keeps the constraint
             // validator's envelope under the code the shared renderer states for it.
-            if CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS.contains(&operation) {
+            if states_a_constraint_in_its_modelled_error(operation) {
                 return Some(StatedRefusal::Modelled(Some(stated.message)));
             }
             Some(StatedRefusal::Constraint {
@@ -2700,7 +2854,7 @@ fn required_member_message(operation: &str, path: &str) -> Option<String> {
         _ if MEMBER_REQUIRED_OPERATIONS.contains(&operation) => {
             Some(member_required_for(&as_modelled_member(path)?, operation))
         }
-        _ if PARAMETER_REQUIRED_OPERATIONS.contains(&operation) => Some(parameter_required(path)),
+        _ if states_the_parameter_requirement(operation, path) => Some(parameter_required(path)),
         // The CATALOG's own name sentences, which several operations share and which are
         // asked last: an operation stating its own requirement above states that one, and
         // the catalog's `databaseName` is not every surface's `DatabaseName`.

@@ -18,7 +18,10 @@
 //!   declaration that document makes — its workflows, the calls each workflow makes, one level
 //!   deeper, and the tasks the document declares — and, for a definition declaring no input
 //!   parameter at all, the sentence the service answers that with in front of it, on the same
-//!   line, a single space ahead of the document's name.
+//!   line, a single space ahead of the document's name, and after it one DIAGNOSTIC line per
+//!   container image the document's tasks ask for that the create's container registry map
+//!   does not map ([`super::container_registry_map`]), since `statusMessage` is the only
+//!   channel by which a caller learns a task of the workflow will not be served its image.
 //!
 //! The grammar is not read here either: the document is parsed by `wdl-ast`, the same
 //! maintained parser a run's performance is carried out over
@@ -30,10 +33,12 @@
 use std::collections::BTreeMap;
 
 use ::wdl_ast::v1::{
-    CallStatement, LiteralString, MetadataValue, StringPart, WorkflowDefinition, WorkflowItem,
+    CallStatement, Expr, LiteralExpr, LiteralString, MetadataValue, StringPart, TaskDefinition,
+    WorkflowDefinition, WorkflowItem,
 };
 use ::wdl_ast::{Ast, AstNode, AstToken, Document};
 
+use super::container_registry_map::ContainerImageSources;
 use super::workflow_definition::{WorkflowDefinitionArchive, WDL_DOCUMENT_EXTENSION};
 use super::workflow_execution::{single_line, FALLBACK_LANGUAGE_VERSION, PERFORMED_ENGINES};
 use crate::ops::types::WorkflowParameter;
@@ -56,6 +61,13 @@ pub const NO_INPUT_PARAMETERS_STATUS_MESSAGE: &str =
 /// declaring more inputs than a template can carry is read up to that ceiling rather than
 /// building a map no reader of it could report.
 pub const MAX_DERIVED_PARAMETERS: usize = 2000;
+
+/// The most characters of a container image reference read out of a definition.
+///
+/// A mapping states the image it maps as the modelled `Uri` (length 1..750,
+/// `smithy_query(query="shape",shape="ImageMapping")`), so a reference longer than any mapping
+/// could name is read up to that bound.
+pub const MAX_IMAGE_REFERENCE: usize = 750;
 
 /// The most characters a derived parameter description carries.
 ///
@@ -117,7 +129,8 @@ pub struct DefinitionReading {
 }
 
 /// Read the definition `archive` a create carried, entered at the `main` it named, for the
-/// `engine` it declared.
+/// `engine` it declared, against the `images` that create settled its tasks' container images
+/// are pulled from.
 ///
 /// The language this emulator reads is WDL — the grammar it holds a maintained parser for, the
 /// same one a run's performance is carried out over. A definition written for another engine is
@@ -127,6 +140,7 @@ pub fn read_definition(
     engine: Option<&str>,
     archive: &WorkflowDefinitionArchive,
     declared_main: Option<&str>,
+    images: ContainerImageSources<'_>,
 ) -> DefinitionReading {
     let mut reading = DefinitionReading {
         main: declared_main.map(str::to_string),
@@ -175,6 +189,7 @@ pub fn read_definition(
         )));
         return reading;
     };
+    let tasks: Vec<TaskDefinition> = ast.tasks().take(MAX_SUMMARISED_DECLARATIONS).collect();
     let workflows: Vec<WorkflowDefinition> =
         ast.workflows().take(MAX_SUMMARISED_WORKFLOWS).collect();
     // What the entry-point document DECLARES: one line per workflow, each followed by the calls
@@ -190,8 +205,8 @@ pub fn read_definition(
         );
     }
     declared.extend(
-        ast.tasks()
-            .take(MAX_SUMMARISED_DECLARATIONS)
+        tasks
+            .iter()
             .map(|task| (1, format!("task {}", task.name().text()))),
     );
     // A parameter template is the input surface of ONE workflow, so it is derived only from a
@@ -226,8 +241,100 @@ pub fn read_definition(
             }
         }
     }
-    reading.status_message = Some(definition_summary(entry, &declared, inputs.is_empty()));
+    // What the tasks of that document ask to be RUN IN, against what the create said those
+    // images are pulled from: an image neither the account's own private registry holds nor
+    // the map maps is one no task could pull, which is what the diagnostic says.
+    let unmapped: Vec<String> = declared_container_images(&tasks)
+        .into_iter()
+        .filter(|(_task, image)| !images.maps(image))
+        .map(|(task, image)| unmapped_image_diagnostic(&image, &task))
+        .collect();
+    reading.status_message = Some(definition_summary(
+        entry,
+        &declared,
+        inputs.is_empty(),
+        &unmapped,
+    ));
     reading
+}
+
+/// What a workflow reports about one container image its definition asks for that nothing maps.
+///
+/// Fixed text as the service words it for this diagnostic; its variable parts are the image
+/// reference as the definition writes it and the name of the task that asks for it, both read
+/// out of the submitted definition.
+#[must_use]
+pub fn unmapped_image_diagnostic(image: &str, task: &str) -> String {
+    format!(
+        "The image '{image}' used in task '{task}' does not have a pull-through cache mapping \
+         provided in container-registry-map"
+    )
+}
+
+/// Every container image the document's tasks ask to be run in, paired with the task that asks
+/// for it, in the order the document declares them.
+///
+/// A task states that image in its `runtime` section (`docker`, the `version 1.0`/`1.1` form)
+/// or in its `requirements` section (`container`, the `1.2` one); both sections and both keys
+/// name the same thing, so both are read, each as the one reference it is or as the list of
+/// alternatives the language also admits. Only a LITERAL reference is read: one assembled by a
+/// placeholder is not an image the definition names.
+fn declared_container_images(tasks: &[TaskDefinition]) -> Vec<(String, String)> {
+    let mut declared: Vec<(String, String)> = Vec::new();
+    for task in tasks {
+        let name = task.name().text().to_string();
+        let mut items: Vec<(String, Expr)> = Vec::new();
+        if let Some(section) = task.runtime() {
+            for item in section.items() {
+                items.push((item.name().text().to_string(), item.expr()));
+            }
+        }
+        if let Some(section) = task.requirements() {
+            for item in section.items() {
+                items.push((item.name().text().to_string(), item.expr()));
+            }
+        }
+        for (key, expr) in &items {
+            if !matches!(key.as_str(), "docker" | "container") {
+                continue;
+            }
+            for image in literal_strings(expr) {
+                if declared.len() >= MAX_SUMMARISED_DECLARATIONS {
+                    return declared;
+                }
+                // One task asking for one image twice — in both sections, or twice in a list
+                // of alternatives — is one image that task asks for.
+                if !declared
+                    .iter()
+                    .any(|(asked_by, asked_for)| asked_by == &name && asked_for == &image)
+                {
+                    declared.push((name.clone(), image));
+                }
+            }
+        }
+    }
+    declared
+}
+
+/// The references one declaration states: the string it is, or the strings of the list of
+/// alternatives it is. Anything else states no reference this reading can name.
+fn literal_strings(expr: &Expr) -> Vec<String> {
+    match expr {
+        Expr::Literal(LiteralExpr::String(text)) => {
+            literal_text(text, MAX_IMAGE_REFERENCE).into_iter().collect()
+        }
+        Expr::Literal(LiteralExpr::Array(values)) => values
+            .elements()
+            .filter_map(|element| match element {
+                Expr::Literal(LiteralExpr::String(text)) => {
+                    literal_text(&text, MAX_IMAGE_REFERENCE)
+                }
+                _ => None,
+            })
+            .take(MAX_SUMMARISED_DECLARATIONS)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The summary of a definition the read went through, as the service lays one out: the
@@ -240,7 +347,12 @@ pub fn read_definition(
 ///
 /// Structure, never prose about what was parsed, and nothing about the inputs themselves,
 /// which the workflow reports through `parameterTemplate` instead.
-fn definition_summary(entry: &str, declared: &[(usize, String)], no_inputs: bool) -> String {
+fn definition_summary(
+    entry: &str,
+    declared: &[(usize, String)],
+    no_inputs: bool,
+    diagnostics: &[String],
+) -> String {
     let mut summary = String::new();
     if no_inputs {
         summary.push_str(NO_INPUT_PARAMETERS_STATUS_MESSAGE);
@@ -252,6 +364,18 @@ fn definition_summary(entry: &str, declared: &[(usize, String)], no_inputs: bool
         let line = format!("{}{declaration}\n", SUMMARY_INDENT.repeat(*depth));
         // Bounded as a whole, and by whole lines, so what is reported is never half a
         // declaration.
+        if summary.chars().count() + line.chars().count() > MAX_STATUS_MESSAGE {
+            break;
+        }
+        summary.push_str(&line);
+    }
+    // What the read has to SAY about the definition, after the outline of it: each diagnostic
+    // on a line of its own, the first of them one blank line below the outline's last line, so
+    // the whole report is the outline and then what is wrong with it.
+    for diagnostic in diagnostics {
+        // Each on a line of its own; the first lands one blank line below the outline, whose
+        // last line closed with a newline of its own.
+        let line = format!("\n{diagnostic}");
         if summary.chars().count() + line.chars().count() > MAX_STATUS_MESSAGE {
             break;
         }
@@ -318,7 +442,7 @@ fn metadata_text(value: &MetadataValue, depth: usize) -> Option<String> {
         return None;
     }
     match value {
-        MetadataValue::String(text) => literal_text(text),
+        MetadataValue::String(text) => literal_text(text, MAX_PARAMETER_DESCRIPTION),
         MetadataValue::Object(object) => object
             .items()
             .find(|item| item.name().text() == "description")
@@ -327,9 +451,9 @@ fn metadata_text(value: &MetadataValue, depth: usize) -> Option<String> {
     }
 }
 
-/// The text of a string literal the definition states, inside the modelled description
-/// length; `None` for one holding a placeholder, which is an expression rather than text.
-fn literal_text(literal: &LiteralString) -> Option<String> {
+/// The text of a string literal the definition states, inside `bound` characters; `None` for
+/// one holding a placeholder, which is an expression rather than text.
+fn literal_text(literal: &LiteralString, bound: usize) -> Option<String> {
     let mut text = String::new();
     for part in literal.parts() {
         match part {
@@ -337,6 +461,6 @@ fn literal_text(literal: &LiteralString) -> Option<String> {
             StringPart::Placeholder(_) => return None,
         }
     }
-    Some(text.chars().take(MAX_PARAMETER_DESCRIPTION).collect())
+    Some(text.chars().take(bound).collect())
 }
 

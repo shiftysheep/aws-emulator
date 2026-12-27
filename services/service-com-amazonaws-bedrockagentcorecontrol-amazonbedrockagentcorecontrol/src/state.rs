@@ -1653,6 +1653,12 @@ mod resource_workload_identities;
 /// read of that memory reports. Re-exported, so a handler names `crate::state::…` for it
 /// exactly as it did when the record lived in this file.
 mod memory_record;
+/// The customer managed key a memory's data is encrypted under: whether AWS KMS would let
+/// this service encrypt anything under it, and the grant the memory holds on that key.
+/// Re-exported, so a handler names `crate::state::…` for it exactly as it does for the
+/// memory record it is about.
+pub mod memory_encryption_key;
+pub use memory_encryption_key::MemoryKeyGrant;
 pub use memory_record::*;
 pub use gateway_target_record::*;
 pub use harness_default_model::*;
@@ -2537,6 +2543,17 @@ pub struct CodeInterpreterRecord {
 }
 
 impl CodeInterpreterRecord {
+    /// Whether this record is the code interpreter the SERVICE provides rather
+    /// than one this account created.
+    ///
+    /// The reserved id [`SYSTEM_CODE_INTERPRETER_ID`] — the first alternative of
+    /// `CodeInterpreterId`'s pattern, which no create can mint — is what tells
+    /// the service's own tool from the account's, so the two need not be told
+    /// apart by which store a record came out of.
+    pub fn is_service_provided(&self) -> bool {
+        self.code_interpreter_id == SYSTEM_CODE_INTERPRETER_ID
+    }
+
     /// What the create of this code interpreter reports: the four members
     /// `CreateCodeInterpreterResponse` declares, every one of them off the
     /// record just written.
@@ -2643,14 +2660,20 @@ pub const SYSTEM_BROWSER_NAME: &str = "AgentCore Browser Tool";
 /// [`SYSTEM_BROWSER_NAME`].
 pub const SYSTEM_BROWSER_DESCRIPTION: &str = "AWS built-in browser sandbox for secure web browsing";
 
-/// The `name` the service-provided code interpreter reports.
+/// The `name` the service-provided code interpreter reports: the display name
+/// the service publishes for its built-in sandbox, as its inventory reports it.
 ///
-/// The display name the service publishes for its built-in code interpreter is
-/// stated by nothing this crate can read — neither the model nor any served
-/// response of the tool — so the tool is named after the reserved id it answers
-/// to, with that id's separators spelled as `_`, rather than after a value no
-/// source states. The browser's own published name is [`SYSTEM_BROWSER_NAME`].
-pub const SYSTEM_CODE_INTERPRETER_NAME: &str = "aws_codeinterpreter_v1";
+/// A value of the SERVICE's own catalog, on the same rule as
+/// [`SYSTEM_BROWSER_NAME`]: nothing created the tool, so there is no
+/// caller-supplied name to report and none is derived from the id the tool
+/// answers to.
+pub const SYSTEM_CODE_INTERPRETER_NAME: &str = "AgentCore Code Interpreter";
+
+/// The `description` the service-provided code interpreter reports: the
+/// service's own description of the built-in sandbox, from the same catalog as
+/// [`SYSTEM_CODE_INTERPRETER_NAME`].
+pub const SYSTEM_CODE_INTERPRETER_DESCRIPTION: &str =
+    "AWS built-in code interpreter sandbox for secure code execution";
 
 /// `arn:aws:bedrock-agentcore:{region}:aws:browser/{browserId}` — the
 /// service-provided alternative of `BrowserArn`'s pattern: its resource type
@@ -2744,7 +2767,7 @@ impl SystemTools {
             code_interpreter_id: SYSTEM_CODE_INTERPRETER_ID.to_string(),
             code_interpreter_arn: system_code_interpreter_arn(region),
             name: SYSTEM_CODE_INTERPRETER_NAME.to_string(),
-            description: None,
+            description: Some(SYSTEM_CODE_INTERPRETER_DESCRIPTION.to_string()),
             execution_role_arn: None,
             network_configuration: CodeInterpreterNetworkConfiguration {
                 network_mode: CODE_INTERPRETER_NETWORK_MODE_SANDBOX.to_string(),

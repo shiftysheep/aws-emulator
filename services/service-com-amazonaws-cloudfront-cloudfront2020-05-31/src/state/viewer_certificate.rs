@@ -31,7 +31,9 @@
 //! "the Certificate Manager (ACM) certificate" it overrides its distribution's with — and its
 //! viewers terminate TLS under that certificate over the domains the tenant claims, so the
 //! same three things are asked of it over those domains
-//! ([`unusable_customization_certificate`]).
+//! ([`unusable_customization_certificate`]). The same three things answered the other way round
+//! are what ADMITS a domain to a tenant at all ([`customization_certificate_serves`]): a
+//! certificate CloudFront can present for a name is what serves it.
 //!
 //! WHICH certificates the account holds, how each was come by and which names each covers
 //! are the facts of the SERVICES that hold them, so they are read in those services' own
@@ -104,7 +106,9 @@ pub fn unusable_viewer_certificate<Eng: ::std::marker::Send + ::std::marker::Syn
     }
     let certificate = config.viewer_certificate.as_ref()?;
     if let Some(arn) = named_member(certificate.acm_certificate_arn.as_ref()) {
-        if managed_certificate_unusable(engine, aliases, arn, now) {
+        if presented_managed_certificate(engine, aliases, arn, now)
+            == PresentedCertificate::Unpresentable
+        {
             return Some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
         }
     }
@@ -116,6 +120,75 @@ pub fn unusable_viewer_certificate<Eng: ::std::marker::Send + ::std::marker::Syn
     None
 }
 
+/// What the services that hold certificates say about the one a configuration NAMES, for the
+/// names it would be presented over.
+///
+/// The one reading of that question, so the answer that ADMITS a domain and the answer that
+/// REFUSES a certificate cannot drift apart: both call sites interpret these outcomes rather
+/// than each asking the holder for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentedCertificate {
+    /// The holding service resolves nothing for the value, so it says nothing about the
+    /// certificate behind it: evidence of nothing, which refuses nothing and admits nothing.
+    Unknown,
+    /// CloudFront cannot present it: the Region the value names, the status the holder reports
+    /// or the names it covers put it outside what CloudFront will serve.
+    Unpresentable,
+    /// CloudFront can present it for every name asked about.
+    ///
+    /// `domain_validated` says whether the HOLDER established the account's control of those
+    /// names before issuing it: `CertificateDetail$Type` is "`AMAZON_ISSUED`" "for certificates
+    /// provided by ACM", which that service issues only once the domain validation it ran
+    /// succeeded, while `ImportCertificate` "imports a certificate into Certificate Manager" —
+    /// material the account brought itself, over names nothing validated.
+    Presentable { domain_validated: bool },
+}
+
+impl PresentedCertificate {
+    /// Whether CloudFront can present this certificate for the names it was asked about.
+    #[must_use]
+    pub fn is_presentable(self) -> bool {
+        matches!(self, Self::Presentable { .. })
+    }
+
+    /// Whether it is a certificate whose own issuance established the account's control of
+    /// those names.
+    #[must_use]
+    pub fn validates_the_domain(self) -> bool {
+        matches!(
+            self,
+            Self::Presentable {
+                domain_validated: true
+            }
+        )
+    }
+}
+
+/// Whether the Certificate Manager certificate `customizations` names is one CloudFront can
+/// PRESENT for every one of `domains`, as the three outcomes above.
+///
+/// `engine` is the shared engine the calling handler holds, and `now` the instant the write is
+/// judged at; the holding service's own reads materialise what the clock owes its records
+/// first, so this read sees the record `DescribeCertificate` would report at `now`.
+pub fn presented_customization_certificate<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
+    customizations: Option<&Customizations>,
+    domains: &[String],
+    now: SystemTime,
+) -> PresentedCertificate {
+    let Some(certificate) = customizations.and_then(|customizations| {
+        customizations.certificate.as_ref()
+    }) else {
+        return PresentedCertificate::Unknown;
+    };
+    let Some(arn) = named_member(Some(&certificate.arn)) else {
+        return PresentedCertificate::Unknown;
+    };
+    presented_managed_certificate(engine, domains, arn, now)
+}
+
 /// `Some(message)` when the Certificate Manager certificate `customizations` names cannot
 /// serve the domains `domains` — the names the call BINDS to the distribution tenant — and
 /// `None` when it can, when the customizations name no certificate, or when Certificate
@@ -125,12 +198,9 @@ pub fn unusable_viewer_certificate<Eng: ::std::marker::Send + ::std::marker::Syn
 /// certificate" a distribution tenant overrides its distribution's viewer certificate with,
 /// so it is the certificate the tenant's viewers terminate TLS under and the SAME three
 /// things are asked of it as of a distribution's own `ACMCertificateArn`
-/// ([`managed_certificate_unusable`]): the Region the ARN names, the status the holding
+/// ([`presented_managed_certificate`]): the Region the ARN names, the status the holding
 /// service reports and the names it covers. A certificate that fails any of them is one
-/// CloudFront cannot present, which is what [`UNUSABLE_VIEWER_CERTIFICATE_MESSAGE`] states —
-/// and whether CloudFront can present the certificate at all is decided BEFORE the account's
-/// control of the domains is judged, because a domain cannot be served under a certificate
-/// that cannot be presented however well the domain is proven.
+/// CloudFront cannot present, which is what [`UNUSABLE_VIEWER_CERTIFICATE_MESSAGE`] states.
 pub fn unusable_customization_certificate<
     Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
 >(
@@ -139,9 +209,8 @@ pub fn unusable_customization_certificate<
     domains: &[String],
     now: SystemTime,
 ) -> Option<&'static str> {
-    let certificate = customizations?.certificate.as_ref()?;
-    let arn = named_member(Some(&certificate.arn))?;
-    managed_certificate_unusable(engine, domains, arn, now)
+    (presented_customization_certificate(engine, customizations, domains, now)
+        == PresentedCertificate::Unpresentable)
         .then_some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE)
 }
 
@@ -152,15 +221,17 @@ fn named_member(value: Option<&String>) -> Option<&str> {
     value.map(|value| value.trim()).filter(|value| !value.is_empty())
 }
 
-/// Whether the Certificate Manager certificate `certificate_arn` names cannot serve every one
-/// of `aliases`.
+/// What the holder says about the Certificate Manager certificate `certificate_arn` names, for
+/// the names `aliases`.
 ///
 /// Three things about it are read, in the order of what the value alone says and then what the
 /// holding service says: the Region the ARN names has to be the one CloudFront presents a
 /// certificate from ([`VIEWER_CERTIFICATE_REGION`]), a certificate that service holds has to
 /// be one it reports as ISSUED, and it has to cover every name claimed. An ARN of no
 /// Certificate Manager resource at all, and one that service holds nothing under, are evidence
-/// of nothing and report `false`.
+/// of nothing ([`PresentedCertificate::Unknown`]) — they neither refuse a write nor admit a
+/// domain. A call that asks about NO name learns nothing about coverage either, so it is
+/// `Unknown` too.
 ///
 /// WHETHER a certificate is in force is that service's `CertificateDetail$Status` and nothing
 /// derived here: it is the one member that says whether key material exists for the
@@ -170,27 +241,36 @@ fn named_member(value: Option<&String>) -> Option<&str> {
 /// reporting a status ([`acm_store::ComAmazonawsAcmCertificatemanagerState::materialize_due`]),
 /// so that pass is made here too and this read sees the record `DescribeCertificate` would
 /// report at `now` — a validation that has already fallen due has issued the certificate.
-fn managed_certificate_unusable<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+fn presented_managed_certificate<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     aliases: &[String],
     certificate_arn: &str,
     now: SystemTime,
-) -> bool {
+) -> PresentedCertificate {
     if let Some(region) = ::service_common::arn::region_of(certificate_arn, ACM_VENDOR) {
         if region != VIEWER_CERTIFICATE_REGION {
-            return true;
+            return PresentedCertificate::Unpresentable;
         }
     }
     let Some(store) = acm_store::service_state(engine) else {
-        return false;
+        return PresentedCertificate::Unknown;
     };
     let mut certificates = store.lock();
     certificates.materialize_due(now);
     let Some(certificate) = certificates.certificates.get(certificate_arn) else {
-        return false;
+        return PresentedCertificate::Unknown;
     };
-    certificate.status != acm_store::STATUS_ISSUED
+    if certificate.status != acm_store::STATUS_ISSUED
         || !aliases.iter().all(|alias| certificate.covers(alias))
+    {
+        return PresentedCertificate::Unpresentable;
+    }
+    if aliases.is_empty() {
+        return PresentedCertificate::Unknown;
+    }
+    PresentedCertificate::Presentable {
+        domain_validated: certificate.cert_type == acm_store::TYPE_AMAZON_ISSUED,
+    }
 }
 
 /// Whether the certificate the account holds in Identity and Access Management under the id

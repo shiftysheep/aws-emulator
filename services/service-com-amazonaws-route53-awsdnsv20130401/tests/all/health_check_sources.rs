@@ -30,11 +30,13 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::health_check_source::{
-    CREATE_COMPLETED, CREATE_IN_PROGRESS, CREATE_PENDING, DELETE_PENDING, SOURCE_PROVISIONING,
+    CREATE_COMPLETED, CREATE_IN_PROGRESS, CREATE_PENDING, DELETE_PENDING,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::TAG_RESOURCE_TYPE_HEALTH_CHECK_SOURCE;
 
+use crate::hosted_zone_features_envelope::element_blocks;
 use crate::hosted_zone_records::{call, router_holding_vpcs, Reply};
+use crate::resource_tags::element_text;
 
 /// The VPC of the account every source below is created in, the Region it was created in,
 /// and one VPC the account does NOT hold — the pair a VPC-resolution row needs.
@@ -46,9 +48,9 @@ const UNHELD_VPC: &str = "vpc-0f1e2d3c";
 /// and how often it looks.
 ///
 /// GENEROUS on purpose: the CONDITION is what the test waits for, never a span, so a loaded
-/// host only polls more often. The deadline is several times the span a lifecycle phase of a
+/// host only polls more often. The deadline is many times the span a lifecycle phase of a
 /// source lasts, and is here so a status that never arrives fails rather than hangs.
-const DEADLINE: Duration = Duration::from_secs(SOURCE_PROVISIONING.as_secs() * 3);
+const DEADLINE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(25);
 
 /// How many further attempts of one refused call the delete table below makes.
@@ -1088,6 +1090,175 @@ async fn a_source_carries_the_tags_written_on_it() {
         (404, "NoSuchHealthCheckSource"),
         "the tag read of a source nothing created is a not-found; body {}",
         missing.body
+    );
+}
+
+/// The contents of every `<HealthCheckSource>` element in a body, in document order.
+///
+/// Read per SOURCE through the one raw-body reader the sibling hosted-zone suites read a
+/// listed resource with ([`crate::hosted_zone_features_envelope::element_blocks`]): what a
+/// listing reports for a source are the children of THAT source's element, so pairing a
+/// listed source with its own members means reading them inside the element it is projected
+/// as.
+fn source_blocks(body: &str) -> Vec<&str> {
+    element_blocks(body, "HealthCheckSource")
+}
+
+/// The ONE source element a reply projects, for a reply that projects exactly one.
+fn only_source_block<'a>(case: &str, reply: &'a Reply) -> &'a str {
+    let blocks = source_blocks(&reply.body);
+    assert_eq!(
+        blocks.len(),
+        1,
+        "case {case:?}: expected one HealthCheckSource element, got {}; body {}",
+        blocks.len(),
+        reply.body
+    );
+    blocks[0]
+}
+
+/// Every source one page of the listing projects, as `id -> that source's element`.
+fn listed_blocks<'a>(case: &str, page: &'a Reply) -> BTreeMap<String, &'a str> {
+    source_blocks(&page.body)
+        .into_iter()
+        .map(|block| {
+            let id = element_text(block, "HealthCheckSourceId").unwrap_or_else(|| {
+                panic!("case {case:?}: every listed source carries its id; element {block:?}")
+            });
+            (id, block)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn one_client_session_walks_a_source_from_its_create_to_the_id_answering_not_found() {
+    // RULE: "Route 53 creates a health check source asynchronously, and the initial
+    // HealthCheckSourceStatus is CREATE_PENDING. Call GetHealthCheckSource until the status
+    // is CREATE_COMPLETED before you create health checks that use the source", and a
+    // delete moves the source through the same phases until "you can't retrieve a health
+    // check source in this status: GetHealthCheckSource returns NoSuchHealthCheckSource" —
+    // so a source is provisioned in order to be USED and then taken down, and ONE client
+    // session observes that whole progression: create, the terminal create status, the
+    // reads it makes the source usable for, the delete, and the id answering a not-found.
+    // The rows span the configurations a source can be created with; the listing's
+    // agreement with the source's own read is asserted on each of them, at the one status
+    // a source is usable in.
+    let router = router();
+    let mut created: Vec<(String, &SourceRow)> = Vec::new();
+
+    for (at, row) in CONFIGS.iter().enumerate() {
+        let id = create_source_ok(&router, row.case, &format!("session-{at}"), row.subnets).await;
+        created.push((id, row));
+    }
+
+    // The create phase closes on its own, with nobody advancing it, and the source is then
+    // the one status a health check may use it in.
+    for (id, row) in &created {
+        wait_for_status(&router, row.case, id, CREATE_COMPLETED).await;
+    }
+
+    // The listing's entry for a source is that source's own projection: `HealthCheckSource`
+    // is ONE shape, so the entry agrees with the source's own read member for member.
+    let listed = call(&router, "GET", "/2013-04-01/healthchecksource", "").await;
+    assert_eq!(
+        listed.status, 200,
+        "expected 200 from ListHealthCheckSources, got {} with body {}",
+        listed.status, listed.body
+    );
+    let entries = listed_blocks("the listing of the usable sources", &listed);
+    for (id, row) in &created {
+        let read = get_source(&router, id).await;
+        let own = only_source_block(row.case, &read);
+        let entry = entries.get(id).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the listing must report the source {id}; body {}",
+                row.case, listed.body
+            )
+        });
+        assert_eq!(
+            *entry, own,
+            "case {:?}: the listing's entry for {id} must report what the source's own read \
+             reports, member for member; listing {}",
+            row.case, listed.body
+        );
+    }
+
+    // A page holds at most the sources asked for and reports each source of the account
+    // exactly once, so a client walking single-result pages meets every source and no
+    // source twice.
+    let mut paged: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..=CONFIGS.len() {
+        let uri = match &token {
+            Some(at) => format!("/2013-04-01/healthchecksource?maxresults=1&nexttoken={at}"),
+            None => "/2013-04-01/healthchecksource?maxresults=1".to_string(),
+        };
+        let page = call(&router, "GET", &uri, "").await;
+        assert_eq!(
+            page.status, 200,
+            "the single-result listing: expected 200, got {} with body {}",
+            page.status, page.body
+        );
+        let on_page = listed_blocks("a single-result page", &page);
+        assert!(
+            on_page.len() <= 1,
+            "the single-result listing: a page carries at most one source, got {}; body {}",
+            on_page.len(),
+            page.body
+        );
+        paged.extend(on_page.into_keys());
+        token = page.first("NextToken").map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    let mut once: Vec<String> = paged.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(
+        once.len(),
+        paged.len(),
+        "the single-result listing: each source is reported once, got {paged:?}"
+    );
+    let mut wanted: Vec<String> = created.iter().map(|(id, _)| id.clone()).collect();
+    wanted.sort();
+    assert_eq!(
+        once, wanted,
+        "the single-result listing: walking the pages reports every source the account holds"
+    );
+
+    // The delete half of the same session: an accepted delete answers the first deleting
+    // phase, and the source reaches the end of that phase on its own, from which instant
+    // every read of the id is a not-found and no listing reports it.
+    for (id, row) in &created {
+        let accepted = call(
+            &router,
+            "DELETE",
+            &format!("/2013-04-01/healthchecksource/{id}"),
+            "",
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {:?}: expected 200 from DeleteHealthCheckSource, got {} with body {}",
+            row.case, accepted.status, accepted.body
+        );
+        assert_eq!(
+            accepted.first("HealthCheckSourceStatus"),
+            Some(DELETE_PENDING),
+            "case {:?}: an accepted delete answers {DELETE_PENDING}; body {}",
+            row.case,
+            accepted.body
+        );
+    }
+    for (id, row) in &created {
+        wait_until_gone(&router, row.case, id).await;
+    }
+    assert!(
+        listed_sources(&router, "after the deletes", None)
+            .await
+            .is_empty(),
+        "every source the session deleted is reported by no listing"
     );
 }
 

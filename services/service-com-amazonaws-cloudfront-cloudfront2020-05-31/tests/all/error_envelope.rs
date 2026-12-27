@@ -557,8 +557,8 @@ async fn an_absent_payload_is_malformed_xml_naming_the_payload_member() {
                 answer.raw
             );
             // The value the request gave the payload member IS the absent document, so the
-            // clause states it as `null`; a member missing from a document the request DID
-            // carry states no value at all.
+            // clause states it as `null`, exactly as a clause about any other absent member
+            // does.
             let expected = format!(
                 "1 validation error detected: Value null at '{payload}' failed to satisfy \
                  constraint: Member must not be null"
@@ -603,7 +603,7 @@ async fn a_body_that_is_present_but_incomplete_is_not_an_absent_payload() {
         "an incomplete configuration is refused: {}",
         answer.raw
     );
-    let expected = "1 validation error detected: Value at \
+    let expected = "1 validation error detected: Value null at \
                     'distributionConfig.callerReference' failed to satisfy constraint: Member \
                     must not be null";
     assert_eq!(

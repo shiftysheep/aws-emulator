@@ -28,8 +28,9 @@ use service_com_amazonaws_kafka_kafka::state::{
 // requests.
 use super::kafka_harness::{
     assert_configuration_arn_resolves_to_nothing, assert_configuration_state_refusal,
-    configuration_rows, pct, sleep_past_activation, sleep_past_configuration_deletion,
-    ClusterRequest, ConfigurationRequest, Emulator, Reply, ACCOUNT, REGION,
+    configuration_rows, pct, poll_until_deleted, sleep_past_activation,
+    sleep_past_configuration_deletion, ClusterRequest, ConfigurationRequest, Emulator, Reply,
+    ACCOUNT, REGION,
 };
 
 /// The table the suites below walk: the crate's shared configuration table —
@@ -561,6 +562,10 @@ async fn a_configuration_a_cluster_uses_cannot_be_deleted() {
                 "case users={users}: expected DeleteCluster to succeed, got {} {}",
                 removed.status, removed.body
             );
+            // A cluster's delete is asynchronous and the cluster goes on USING the
+            // configuration until its removal is due, so this waits for the cluster
+            // to leave the registry before the next round asks again.
+            poll_until_deleted(&emulator, &cluster, &format!("users={users}")).await;
         }
 
         // No cluster uses it any more, so the same call now succeeds: the

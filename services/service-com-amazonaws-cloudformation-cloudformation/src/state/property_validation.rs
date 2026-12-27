@@ -563,6 +563,14 @@ pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: crate::state::template::AIOPS_INVESTIGATION_GROUP,
         required: &["RoleArn"],
     },
+    // `AWS::SupportAuthZ::SupportPermit`: a permit IS the authorization it carries, signed under
+    // a key — `CreateSupportPermit` declares `permit` and `signingKeyInfo` required beside the
+    // `name` that call also takes, which is the one CloudFormation may generate — so a
+    // declaration stating neither describes an authorization over nothing, signed by nothing.
+    RequiredProperties {
+        resource_type: crate::state::template::SUPPORTAUTHZ_SUPPORT_PERMIT,
+        required: &["Permit", "SigningKeyInfo"],
+    },
 ];
 
 /// One group of properties a resource type's schema admits AT MOST ONE of: the `oneOf` that

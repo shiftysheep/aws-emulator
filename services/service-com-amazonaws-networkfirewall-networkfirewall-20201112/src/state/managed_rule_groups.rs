@@ -148,6 +148,17 @@ pub fn published_at() -> SystemTime {
 pub struct ManagedRuleGroup {
     /// `RuleGroupMetadata$Name`: "the descriptive name of the rule group".
     pub name: &'static str,
+    /// What the protection this rule group carries PROTECTS AGAINST, as the
+    /// published listing states it — `Description` of the metadata read
+    /// ("returns the metadata objects for the specified rule group").
+    ///
+    /// Part of the published row rather than something this service composes:
+    /// the rule groups below are published with a description of the protection
+    /// they carry, the same way they are published with a name and a capacity,
+    /// and the forms of one protection ([`CATALOG`]) share the protection and so
+    /// share its description — what differs between them is the rule ORDER their
+    /// rules are written for, which [`Self::rule_order`] carries.
+    pub description: &'static str,
     /// The `RuleGroupType` it is published as, which `ListRuleGroups$Type`
     /// narrows the listing by and which fixes the resource type of its ARN.
     pub rule_group_type: &'static str,
@@ -211,6 +222,21 @@ impl ManagedRuleGroup {
         MANAGED_RULE_GROUP_CAPACITY
     }
 
+    /// The capacity its own rules CONSUME of that capacity.
+    ///
+    /// A rule group's consumed capacity is what the rules it currently holds
+    /// require of it (the account's own rule groups report
+    /// [`super::required_capacity`] of their stored document). The rules of a
+    /// published rule group are not written through this API — Amazon Web
+    /// Services publishes the protection complete and maintains its rules — so
+    /// the capacity it is published with is the capacity those rules occupy:
+    /// there is no room left over in a published rule group for a caller to
+    /// fill, which is why a policy that references it reserves exactly that much
+    /// ([`Self::capacity`]).
+    pub fn consumed_capacity(&self) -> i32 {
+        self.capacity()
+    }
+
     /// Whether `filter` — what a `ListRuleGroups` request narrows the published
     /// collection to — keeps it.
     fn matches(&self, filter: &RuleGroupFilter) -> bool {
@@ -235,14 +261,77 @@ const fn published_group(
     rule_group_type: &'static str,
     managed_type: &'static str,
     rule_order: Option<&'static str>,
+    description: &'static str,
 ) -> ManagedRuleGroup {
     ManagedRuleGroup {
         name,
+        description,
         rule_group_type,
         managed_type,
         rule_order,
     }
 }
+
+/// The protection each published DOMAIN LIST carries, as the developer guide's
+/// "Domain list rule groups" table states it — one per protection, shared by the
+/// forms it is published in.
+const ABUSED_LEGIT_MALWARE_DOMAINS: &str =
+    "Domains of compromised legitimate hosts that are distributing malware";
+/// See [`ABUSED_LEGIT_MALWARE_DOMAINS`].
+const MALWARE_DOMAINS: &str = "Domains that are known to be distributing malware";
+/// See [`ABUSED_LEGIT_MALWARE_DOMAINS`].
+const ABUSED_LEGIT_BOT_NET_DOMAINS: &str = "Domains of compromised legitimate hosts that are \
+     known to host botnet command and control servers";
+/// See [`ABUSED_LEGIT_MALWARE_DOMAINS`].
+const BOT_NET_DOMAINS: &str =
+    "Domains that are known to host botnet command and control servers";
+
+/// The protection each published THREAT SIGNATURE set carries, as the developer
+/// guide's "Threat signature rule groups" table states it — one per signature
+/// category, shared by the two orders it is published in.
+const SIGNATURES_BOTNET: &str = "Signatures that detect botnet command and control activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_BOTNET_WEB: &str =
+    "Signatures that detect web-based botnet command and control activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_BOTNET_WINDOWS: &str =
+    "Signatures that detect Windows-based botnet command and control activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_DOS: &str = "Signatures that detect denial of service attempts";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_EMERGING_EVENTS: &str = "Signatures that detect threats from emerging events";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_EXPLOITS: &str =
+    "Signatures that detect attempts to exploit software vulnerabilities";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_FUP: &str =
+    "Signatures that detect traffic that commonly breaches an acceptable use policy";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_IOC: &str = "Signatures that detect known indicators of compromise";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_MALWARE: &str = "Signatures that detect malware activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_MALWARE_COINMINING: &str =
+    "Signatures that detect coin mining malware activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_MALWARE_MOBILE: &str =
+    "Signatures that detect malware activity on mobile devices";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_MALWARE_WEB: &str = "Signatures that detect web-based malware activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_PHISHING: &str = "Signatures that detect phishing activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_SCANNERS: &str =
+    "Signatures that detect reconnaissance and scanning activity";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_SUSPECT: &str = "Signatures that detect suspect traffic";
+/// See [`SIGNATURES_BOTNET`].
+const SIGNATURES_WEB_ATTACKS: &str = "Signatures that detect attacks against web applications";
+
+/// The protection the published ACTIVE THREAT DEFENSE rule group carries, as the
+/// developer guide's "Active threat defense rule group" table states it.
+const ATTACK_INFRASTRUCTURE: &str = "Rules that block traffic to and from the infrastructure \
+     that Amazon threat intelligence identifies as active attack infrastructure";
 
 /// The `RuleGroupType` the classic forms of a protection are published as.
 const STATEFUL: &str = PUBLISHED_STATEFUL_TYPE;
@@ -267,53 +356,53 @@ const EITHER: Option<&'static str> = None;
 /// active threat defense protection in their engine form as `IPS` rule groups.
 pub const CATALOG: [ManagedRuleGroup; 45] = [
     // Domain lists.
-    published_group("AbusedLegitMalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
-    published_group("AbusedLegitMalwareDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
-    published_group("AbusedLegitMalwareDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
-    published_group("MalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
-    published_group("MalwareDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
-    published_group("MalwareDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
-    published_group("AbusedLegitBotNetCommandAndControlDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
-    published_group("AbusedLegitBotNetCommandAndControlDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
-    published_group("AbusedLegitBotNetCommandAndControlDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
-    published_group("BotNetCommandAndControlDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
-    published_group("BotNetCommandAndControlDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
-    published_group("BotNetCommandAndControlDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
+    published_group("AbusedLegitMalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER, ABUSED_LEGIT_MALWARE_DOMAINS),
+    published_group("AbusedLegitMalwareDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION, ABUSED_LEGIT_MALWARE_DOMAINS),
+    published_group("AbusedLegitMalwareDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT, ABUSED_LEGIT_MALWARE_DOMAINS),
+    published_group("MalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER, MALWARE_DOMAINS),
+    published_group("MalwareDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION, MALWARE_DOMAINS),
+    published_group("MalwareDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT, MALWARE_DOMAINS),
+    published_group("AbusedLegitBotNetCommandAndControlDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER, ABUSED_LEGIT_BOT_NET_DOMAINS),
+    published_group("AbusedLegitBotNetCommandAndControlDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION, ABUSED_LEGIT_BOT_NET_DOMAINS),
+    published_group("AbusedLegitBotNetCommandAndControlDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT, ABUSED_LEGIT_BOT_NET_DOMAINS),
+    published_group("BotNetCommandAndControlDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER, BOT_NET_DOMAINS),
+    published_group("BotNetCommandAndControlDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION, BOT_NET_DOMAINS),
+    published_group("BotNetCommandAndControlDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT, BOT_NET_DOMAINS),
     // Threat signatures.
-    published_group("ThreatSignaturesBotnetActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesBotnetStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesBotnetWebActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesBotnetWebStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesBotnetWindowsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesBotnetWindowsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesDoSActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesDoSStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesEmergingEventsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesEmergingEventsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesExploitsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesExploitsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesFUPActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesFUPStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesIOCActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesIOCStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesMalwareActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesMalwareStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesMalwareCoinminingActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesMalwareCoinminingStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesMalwareMobileActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesMalwareMobileStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesMalwareWebActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesMalwareWebStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesPhishingActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesPhishingStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesScannersActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesScannersStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesSuspectActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesSuspectStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
-    published_group("ThreatSignaturesWebAttacksActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
-    published_group("ThreatSignaturesWebAttacksStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesBotnetActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_BOTNET),
+    published_group("ThreatSignaturesBotnetStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_BOTNET),
+    published_group("ThreatSignaturesBotnetWebActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_BOTNET_WEB),
+    published_group("ThreatSignaturesBotnetWebStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_BOTNET_WEB),
+    published_group("ThreatSignaturesBotnetWindowsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_BOTNET_WINDOWS),
+    published_group("ThreatSignaturesBotnetWindowsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_BOTNET_WINDOWS),
+    published_group("ThreatSignaturesDoSActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_DOS),
+    published_group("ThreatSignaturesDoSStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_DOS),
+    published_group("ThreatSignaturesEmergingEventsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_EMERGING_EVENTS),
+    published_group("ThreatSignaturesEmergingEventsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_EMERGING_EVENTS),
+    published_group("ThreatSignaturesExploitsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_EXPLOITS),
+    published_group("ThreatSignaturesExploitsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_EXPLOITS),
+    published_group("ThreatSignaturesFUPActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_FUP),
+    published_group("ThreatSignaturesFUPStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_FUP),
+    published_group("ThreatSignaturesIOCActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_IOC),
+    published_group("ThreatSignaturesIOCStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_IOC),
+    published_group("ThreatSignaturesMalwareActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_MALWARE),
+    published_group("ThreatSignaturesMalwareStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_MALWARE),
+    published_group("ThreatSignaturesMalwareCoinminingActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_MALWARE_COINMINING),
+    published_group("ThreatSignaturesMalwareCoinminingStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_MALWARE_COINMINING),
+    published_group("ThreatSignaturesMalwareMobileActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_MALWARE_MOBILE),
+    published_group("ThreatSignaturesMalwareMobileStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_MALWARE_MOBILE),
+    published_group("ThreatSignaturesMalwareWebActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_MALWARE_WEB),
+    published_group("ThreatSignaturesMalwareWebStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_MALWARE_WEB),
+    published_group("ThreatSignaturesPhishingActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_PHISHING),
+    published_group("ThreatSignaturesPhishingStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_PHISHING),
+    published_group("ThreatSignaturesScannersActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_SCANNERS),
+    published_group("ThreatSignaturesScannersStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_SCANNERS),
+    published_group("ThreatSignaturesSuspectActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_SUSPECT),
+    published_group("ThreatSignaturesSuspectStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_SUSPECT),
+    published_group("ThreatSignaturesWebAttacksActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION, SIGNATURES_WEB_ATTACKS),
+    published_group("ThreatSignaturesWebAttacksStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT, SIGNATURES_WEB_ATTACKS),
     // Active threat defense.
-    published_group("AttackInfrastructure", IPS, MANAGED_TYPE_ACTIVE_THREAT_DEFENSE, EITHER),
+    published_group("AttackInfrastructure", IPS, MANAGED_TYPE_ACTIVE_THREAT_DEFENSE, EITHER, ATTACK_INFRASTRUCTURE),
 ];
 
 /// The published rule group `arn` names, or `None` when it names none.
@@ -441,5 +530,56 @@ mod tests {
             "case catalog: expected {total} distinct published names, got {}",
             names.len()
         );
+    }
+
+    /// RULE: every published row describes the protection it carries, within the
+    /// length `Description` declares, and the forms of ONE protection describe it
+    /// the same way — what differs between them is the rule order their rules are
+    /// written for.
+    #[test]
+    fn every_published_rule_group_describes_its_protection() {
+        // `Description`'s declared maximum
+        // (`smithy_query(query="shape",shape="Description")`: @length 0..512).
+        const MAX_DESCRIPTION: usize = 512;
+        for entry in &CATALOG {
+            assert!(
+                !entry.description.is_empty() && entry.description.len() <= MAX_DESCRIPTION,
+                "case {}: expected a description of at most {MAX_DESCRIPTION} characters, got {:?}",
+                entry.name,
+                entry.description
+            );
+        }
+
+        // The forms one protection is published in: its engine form and the two
+        // rule orders, each named by the suffix of the protection's own name.
+        for protection in [
+            "AbusedLegitMalwareDomains",
+            "MalwareDomains",
+            "AbusedLegitBotNetCommandAndControlDomains",
+            "BotNetCommandAndControlDomains",
+        ] {
+            let forms: Vec<&ManagedRuleGroup> = CATALOG
+                .iter()
+                .filter(|entry| {
+                    entry.name == protection
+                        || entry.name == format!("{protection}ActionOrder")
+                        || entry.name == format!("{protection}StrictOrder")
+                })
+                .collect();
+            assert_eq!(
+                forms.len(),
+                3,
+                "case {protection}: expected the engine form and both orders, got {:?}",
+                forms.iter().map(|entry| entry.name).collect::<Vec<_>>()
+            );
+            for entry in &forms {
+                assert_eq!(
+                    entry.description, forms[0].description,
+                    "case {}: expected every form of {protection} to carry its one description \
+                     {:?}, got {:?}",
+                    entry.name, forms[0].description, entry.description
+                );
+            }
+        }
     }
 }

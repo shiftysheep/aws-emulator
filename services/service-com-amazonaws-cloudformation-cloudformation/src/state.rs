@@ -1550,12 +1550,19 @@ pub fn on_refused_resource_deletion(deletion_mode: Option<&str>) -> provisioning
 /// on `CreateStack` (the model's `OnFailure` enum) and `OnStackFailure` on a change set (its
 /// `OnStackFailure` enum), whose values the two models spell alike.
 ///
-/// Only the one value that CHANGES what a later call may do is named here
-/// ([`fix_forward_refusal`]): `ROLLBACK` and `DELETE` leave no failed stack to act on at all.
+/// The two values that decide what a failed deployment DOES are named here: `DO_NOTHING`,
+/// which is also the one value that changes what a later call may do ([`fix_forward_refusal`]),
+/// and `DELETE`. `ROLLBACK` is the default behaviour and is what every other value gets, so
+/// nothing has to name it.
 pub mod on_failure {
     /// "DO_NOTHING - if the stack creation fails, do nothing. This is equivalent to
     /// specifying true for the DisableRollback parameter."
     pub const DO_NOTHING: &str = "DO_NOTHING";
+
+    /// "DELETE - if stack creation fails, delete the stack": the failed create does not stop
+    /// at the rolled-back stack a `ROLLBACK` leaves behind — the stack itself goes, so the
+    /// name resolves to nothing afterwards and only its stack id reaches it.
+    pub const DELETE: &str = "DELETE";
 }
 
 /// `ResourceSignalStatus` values (the model's `ResourceSignalStatus` enum): "The status of
@@ -2097,12 +2104,11 @@ pub struct StoredEvent {
     pub timestamp: SystemTime,
     pub resource_status: String,
     pub resource_status_reason: Option<String>,
-    /// `StackEvent$DetailedStatus`, for an event that reports one: the record that says a
-    /// resource's configuration has been applied carries it
-    /// ([`detailed_status::CONFIGURATION_COMPLETE`]), and so does the failure event of a
-    /// pre-deployment validation — which is marked by [`failed_validation`] rather than here,
-    /// because that stage's verdict is what decides it. [`detailed_status_of`] is the one
-    /// reading of both.
+    /// `StackEvent$DetailedStatus`, for an event that reports one: the failure event of a
+    /// pre-deployment validation carries it — which is marked by [`failed_validation`] rather
+    /// than here, because that stage's verdict is what decides it. A resource transition
+    /// reports no stage of its own, so no record of a provisioning carries one
+    /// ([`detailed_status`]); [`detailed_status_of`] is the one reading of the member.
     ///
     /// [`failed_validation`]: StoredEvent::failed_validation
     pub detailed_status: Option<&'static str>,

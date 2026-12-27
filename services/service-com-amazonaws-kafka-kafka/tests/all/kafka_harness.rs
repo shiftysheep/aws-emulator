@@ -916,19 +916,69 @@ pub fn reported_topic_configs(configs: &Value, case: &str) -> BTreeMap<String, S
     entries
 }
 
-/// Apache Kafka topic-level configuration defaults a topic that sets none of them
-/// runs with, as "Topic-Level Configs" (Apache Kafka documentation) publishes them.
+/// The topic-level configuration a topic that sets none of it runs with: every key the
+/// broker software Amazon MSK runs defines at the topic level, with the default each one
+/// is in force at.
+///
+/// The ONE statement of that configuration for this crate's suites — the keys as well as
+/// the values, so a suite can hold a reader to the whole key set rather than to a subset
+/// of it. It is the published topic-level configuration of the Apache Kafka release MSK
+/// runs ("Topic-Level Configs", Apache Kafka documentation), with the values Amazon MSK's
+/// own default broker configuration decides instead (the Amazon MSK Developer Guide,
+/// "Amazon MSK default configuration") and the key MSK adds for its own brokers beside
+/// Apache's — the same tiered-storage disable policy its broker configuration exposes.
 ///
 /// Written out here rather than read from the service's own table, so an assertion
 /// cannot agree with a table that is wrong.
 pub const PUBLISHED_TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
     ("cleanup.policy", "delete"),
+    ("compression.gzip.level", "-1"),
+    ("compression.lz4.level", "9"),
     ("compression.type", "producer"),
+    ("compression.zstd.level", "3"),
+    ("delete.retention.ms", "86400000"),
+    ("file.delete.delay.ms", "60000"),
+    ("flush.messages", "9223372036854775807"),
+    ("flush.ms", "9223372036854775807"),
+    ("follower.replication.throttled.replicas", ""),
+    ("index.interval.bytes", "4096"),
+    ("leader.replication.throttled.replicas", ""),
+    ("local.retention.bytes", "-2"),
+    ("local.retention.ms", "-2"),
+    ("max.compaction.lag.ms", "9223372036854775807"),
+    ("max.decompressed.message.bytes", "2147483647"),
+    ("max.message.bytes", "1048588"),
+    ("message.downconversion.enable", "true"),
+    ("message.format.version", "3.0-IV1"),
+    ("message.timestamp.after.max.ms", "9223372036854775807"),
+    ("message.timestamp.before.max.ms", "9223372036854775807"),
+    ("message.timestamp.difference.max.ms", "9223372036854775807"),
+    ("message.timestamp.type", "CreateTime"),
     ("min.cleanable.dirty.ratio", "0.5"),
     ("min.compaction.lag.ms", "0"),
+    ("min.insync.replicas", "1"),
+    ("preallocate", "false"),
+    ("remote.log.msk.disable.policy", "Retain"),
+    ("remote.storage.enable", "false"),
+    ("retention.bytes", "-1"),
     ("retention.ms", "604800000"),
     ("segment.bytes", "1073741824"),
+    ("segment.index.bytes", "10485760"),
     ("segment.jitter.ms", "0"),
+    ("segment.ms", "604800000"),
+    ("unclean.leader.election.enable", "true"),
+];
+
+/// Topic-level keys a LATER Apache Kafka release defines that the build Amazon MSK runs
+/// does not, so no reader of a topic of an MSK cluster is answered them: the per-topic
+/// remote-log disablement switches, which MSK's one disable POLICY
+/// (`remote.log.msk.disable.policy`, above) stands in for.
+///
+/// Named here beside the key set for the same reason it is: a key a client reads as
+/// defined is a key it will try to set.
+pub const TOPIC_CONFIG_KEYS_MSK_DOES_NOT_DEFINE: &[&str] = &[
+    "remote.log.copy.disable",
+    "remote.log.delete.on.disable",
 ];
 
 /// Assert that a topic reader reports the topic's EFFECTIVE configuration: every
@@ -1698,6 +1748,38 @@ pub async fn poll_until_active(emulator: &Emulator, arn: &str, case: &str) -> St
         assert!(
             Instant::now() < deadline,
             "case {case}: the cluster never reported ACTIVE, last read {}",
+            described.body
+        );
+        std::thread::sleep(CLUSTER_POLL_INTERVAL);
+    }
+}
+
+/// Poll `DescribeClusterV2` until the cluster `arn` has LEFT this endpoint: the
+/// read answers 404, which is what every cluster reader says once the removal an
+/// accepted `DeleteCluster` left owed has fallen due.
+///
+/// The V2 reader, because it serves a cluster of EITHER kind — a serverless one is
+/// refused by `DescribeCluster` on its kind, which says nothing about whether the
+/// cluster is still held.
+///
+/// A `DeleteCluster` is asynchronous: it answers `DELETING` and the cluster stays
+/// resolvable in that state until the clock owes its removal, so a suite that
+/// needs a cluster this endpoint no longer holds waits for the CONDITION here
+/// rather than for a span — the same deadline and cadence
+/// ([`CLUSTER_ACTIVE_DEADLINE`], [`CLUSTER_POLL_INTERVAL`]) [`poll_until_active`]
+/// waits on, far above every span this service owes, so it says nothing about how
+/// fast the host runs.
+pub async fn poll_until_deleted(emulator: &Emulator, arn: &str, case: &str) {
+    let deadline = Instant::now() + CLUSTER_ACTIVE_DEADLINE;
+    loop {
+        let described = emulator.describe_v2(arn).await;
+        if described.status == 404 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the deleted cluster never left the registry, last read {} {}",
+            described.status,
             described.body
         );
         std::thread::sleep(CLUSTER_POLL_INTERVAL);

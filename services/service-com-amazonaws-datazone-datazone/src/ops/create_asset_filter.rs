@@ -211,22 +211,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
-        // Rules about the request's own SIZE, answered before anything is looked up and
-        // before the store guard is taken: the model bounds neither the nesting of a row
-        // filter, nor the breadth of one `and`/`or` list, nor the length of
-        // `includedColumnNames`, and this emulator walks all three every time it reports
-        // the filter. So a request bigger than it will evaluate is refused here rather
-        // than stored and walked again on every later read — by the same rule
-        // `UpdateAssetFilter` applies, so neither stores a filter the other would refuse.
-        if let Some(refusal) = asset_filter_configuration_refusal(&input.configuration) {
-            return Err(
-                CreateAssetFilterErrorModeled::ValidationException(ValidationException {
-                    message: refusal,
-                })
-                .into(),
-            );
-        }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAssetFilterErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -236,9 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = now_ms();
         store.settle_clock(now);
 
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(CreateAssetFilterErrorModeled::AccessDeniedException(
                 AccessDeniedException {
@@ -246,6 +232,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // Rules about the request's own SIZE, answered before anything is looked up: the
+        // model bounds neither the nesting of a row filter, nor the breadth of one
+        // `and`/`or` list, nor the length of `includedColumnNames`, and this emulator walks
+        // all three every time it reports the filter. So a request bigger than it will
+        // evaluate is refused here rather than stored and walked again on every later read —
+        // by the same rule `UpdateAssetFilter` applies, so neither stores a filter the other
+        // would refuse.
+        if let Some(refusal) = asset_filter_configuration_refusal(&input.configuration) {
+            return Err(
+                CreateAssetFilterErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
+                })
+                .into(),
+            );
         }
 
         // Which of the two is missing is reported by KIND only, never by echoing the

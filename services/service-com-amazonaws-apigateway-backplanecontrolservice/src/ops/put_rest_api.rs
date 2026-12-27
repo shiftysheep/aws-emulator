@@ -609,6 +609,13 @@ pub struct ImportedDefinition {
     /// What the import could not carry over — reported in the response's `warnings`, and
     /// what `failOnWarnings` rolls the update back for.
     pub warnings: Vec<String>,
+    /// What the document declares that the import cannot DO: a record it names outside a
+    /// member's own published range, and every method left unguarded by it.
+    ///
+    /// An ERROR is not a warning: a warning reports what the import left behind and the api is
+    /// still created, while a document earning an error is REFUSED whole
+    /// ([`errors_refusal`]) and nothing of it is stored.
+    pub errors: Vec<String>,
 }
 
 /// The API-LEVEL settings an imported OpenAPI document declares through API Gateway's own
@@ -1497,6 +1504,7 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
         models: Vec::new(),
         authorizers: Vec::new(),
         warnings: Vec::new(),
+        errors: Vec::new(),
         api_level: ApiLevelExtensions::default(),
     };
 
@@ -1528,6 +1536,9 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
     // ...and which of them declare an AUTHORIZER of their own, which the import CREATES and a
     // method naming the scheme is then guarded by ([`imported_authorizer`]).
     let mut authorizer_schemes: BTreeMap<String, String> = BTreeMap::new();
+    // ...and which of them declared an authorizer the import REFUSED to create, so that every
+    // method naming one of those schemes is reported beside it ([`unable_to_put_method`]).
+    let mut refused_schemes: BTreeSet<String> = BTreeSet::new();
     for (name, scheme) in declared_security_schemes(document) {
         let kind = scheme.string_member("type").unwrap_or_default();
         if !IMPORTABLE_SECURITY_SCHEME_TYPES.contains(&kind.as_str()) {
@@ -1550,7 +1561,23 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
                         .insert(name.clone(), authorizer.authorization_type.clone());
                     definition.authorizers.push(authorizer);
                 }
-                Err(reason) => warn(&mut definition.warnings, reason),
+                Err(SchemeProblem::Warned(reason)) => {
+                    warn(&mut definition.warnings, reason);
+                }
+                // The scheme states a value the member does not take, so no authorizer is
+                // created for it and the import is refused: the scheme is still recorded as
+                // the one a method naming it asked for, which is what makes that method's own
+                // error reportable beside this one.
+                Err(SchemeProblem::Refused {
+                    reason,
+                    authorization_type,
+                }) => {
+                    definition
+                        .errors
+                        .push(unable_to_create_authorizer(&name, &reason));
+                    authorizer_schemes.insert(name.clone(), authorization_type);
+                    refused_schemes.insert(name.clone());
+                }
             }
         }
     }
@@ -1619,6 +1646,23 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
             methods,
         });
     }
+    // Every method the document guards with a scheme whose authorizer the import refused to
+    // create: such a method would be put naming an authorizer that does not exist, which is
+    // the second half of what the refusal states.
+    let unguarded: Vec<String> = definition
+        .paths
+        .iter()
+        .flat_map(|imported| {
+            imported.methods.iter().filter_map(|method| {
+                method
+                    .authorizer_id
+                    .as_deref()
+                    .filter(|scheme| refused_schemes.contains(*scheme))
+                    .map(|_| unable_to_put_method(&method.http_method, &imported.path))
+            })
+        })
+        .collect();
+    definition.errors.extend(unguarded);
     Ok(definition)
 }
 
@@ -1867,6 +1911,47 @@ pub fn warnings_refusal(warnings: &[String]) -> String {
         message.push_str(warning);
     }
     message
+}
+
+/// The refusal a definition import answers for a document it cannot CARRY OUT: the errors it
+/// earned, one per line under API Gateway's fixed lead, exactly as a warning refusal lists
+/// what it reported.
+///
+/// The two leads differ because the outcomes do: a warning leaves the api created and the
+/// diagnostic in the response, and an error leaves nothing behind at all.
+///
+/// `pub` for the reason [`warnings_refusal`] is `pub`: `ImportRestApi` reads a definition
+/// through the same reader and refuses it on the same condition.
+pub fn errors_refusal(errors: &[String]) -> String {
+    let mut message = String::from("Errors found during import:");
+    for error in errors {
+        message.push_str("\n\t");
+        message.push_str(error);
+    }
+    message
+}
+
+/// The error an import earns for a security scheme whose `Authorizer` it cannot create: the
+/// scheme's own name, and what about the declaration the authorizer could not be created from.
+///
+/// `reason` is the sentence the MEMBER states, which is the one `CreateAuthorizer` refuses the
+/// same value with — the import states it about the authorizer it could not create rather than
+/// restating the rule itself.
+#[must_use]
+pub fn unable_to_create_authorizer(name: &str, reason: &str) -> String {
+    format!("Unable to create authorizer '{name}': {reason}")
+}
+
+/// The error an import earns for a method whose authorizer was not created: the method's verb
+/// and the path of the resource it sits on, and the sentence a method naming no valid
+/// authorizer is refused with wherever it is written
+/// ([`super::put_method::INVALID_METHOD_AUTHORIZER`]).
+#[must_use]
+pub fn unable_to_put_method(verb: &str, path: &str) -> String {
+    format!(
+        "Unable to put method '{verb}' on resource at path '{path}': {}",
+        super::put_method::INVALID_METHOD_AUTHORIZER
+    )
 }
 
 /// Every diagnostic the DOCUMENT itself earns, in the order an import reports them: one
@@ -2297,6 +2382,29 @@ fn declared_authorizer_type(declared: &str) -> Option<(&'static str, &'static st
     None
 }
 
+/// What a security scheme's own `Authorizer` declaration earned instead of an authorizer, and
+/// WHICH of the two outcomes it is.
+///
+/// A declaration the import cannot carry over is a WARNING — the api is created and the method
+/// that named the scheme is imported open, which is what the warning says — while one that
+/// states a value outside a member's own published range is an ERROR: the import is refused
+/// whole and nothing is created ([`errors_refusal`]). The distinction is the member's, not the
+/// scheme's: the same split `ApiLevelExtensions` reads an api-level extension under.
+#[derive(Debug)]
+enum SchemeProblem {
+    /// Reported in the import's `warnings`; whatever named the scheme is imported without it.
+    Warned(String),
+    /// Refuses the whole import, with the authorization type the scheme would have guarded a
+    /// method with — which is what says that a method naming it is left unguarded
+    /// ([`unable_to_put_method`]).
+    Refused {
+        /// The MEMBER's own sentence for the value the declaration states.
+        reason: String,
+        /// The `authorizationType` a method naming this scheme would have carried.
+        authorization_type: String,
+    },
+}
+
 /// The `Authorizer` the security scheme `name` declares, or what about its declaration an
 /// import reports instead of creating one.
 ///
@@ -2326,14 +2434,14 @@ fn imported_authorizer(
     scheme: &Node,
     declared: &Node,
     scope: &ImportScope,
-) -> Result<ImportedAuthorizer, String> {
+) -> Result<ImportedAuthorizer, SchemeProblem> {
     let kind = declared
         .string_member(AUTHORIZER_TYPE_MEMBER)
         .unwrap_or_default();
     let Some((authorizer_type, authorization_type)) = declared_authorizer_type(&kind) else {
-        return Err(format!(
+        return Err(SchemeProblem::Warned(format!(
             "Unsupported authorizer type '{kind}' for '{name}'. Ignoring."
-        ));
+        )));
     };
     // The header the SCHEME names, as the mapping expression an authorizer reads a presented
     // token by — the inverse of the header the export writes out of that expression.
@@ -2369,11 +2477,16 @@ fn imported_authorizer(
             .map(|credentials| scope.resolved(&credentials)),
         identity_source: declared.string_member("identitySource").or(scheme_header),
         identity_validation_expression: declared.string_member("identityValidationExpression"),
-        authorizer_result_ttl_in_seconds: declared
-            .member("authorizerResultTtlInSeconds")
-            .and_then(Node::text)
-            .and_then(|ttl| ttl.trim().parse::<i32>().ok())
-            .unwrap_or(crate::state::DEFAULT_AUTHORIZER_RESULT_TTL_SECONDS),
+        authorizer_result_ttl_in_seconds: super::create_authorizer::authorizer_result_ttl(
+            declared
+                .member("authorizerResultTtlInSeconds")
+                .and_then(Node::text)
+                .and_then(|ttl| ttl.trim().parse::<i32>().ok()),
+        )
+        .map_err(|reason| SchemeProblem::Refused {
+            reason,
+            authorization_type: authorization_type.to_string(),
+        })?,
         // No security scheme declares the trusted issuers a `JWT` authorizer verifies a token
         // against, and that type is not one this extension names.
         jwt_configuration: None,
@@ -2382,11 +2495,11 @@ fn imported_authorizer(
     super::create_authorizer::require_members_of_type(&entry)
         .and_then(|()| crate::state::user_pool_state::require_provider_user_pools(&entry))
         .map_err(|reason| {
-            format!(
+            SchemeProblem::Warned(format!(
                 "Unable to create the authorizer '{name}' the extension \
                  {SCHEME_AUTHORIZER_EXTENSION} declares: {reason} This method will be not be \
                  secured."
-            )
+            ))
         })?;
     Ok(ImportedAuthorizer {
         name: entry.name,
@@ -3978,6 +4091,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so there is nothing here for that key to change and nothing it could silently
         // drop.
         let _ = &input.parameters;
+
+        // A document the import cannot CARRY OUT is refused whole, whatever `failOnWarnings`
+        // asks: an error is not a warning the caller may accept — the api would be left
+        // carrying a record the document states outside a member's range, and methods guarded
+        // by nothing — so nothing is written and the refusal lists every error it earned.
+        if !definition.errors.is_empty() {
+            return Err(bad_request(errors_refusal(&definition.errors)));
+        }
 
         // `failOnWarnings` is "a query parameter to indicate whether to rollback the API
         // update (true) or not (false) when a warning is encountered": the definition is

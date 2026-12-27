@@ -36,7 +36,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator,
+    Reply, ACCOUNT, REGION,
 };
 
 /// `PUT /v1/clusters/{ClusterArn}/nodes/count` — the route this suite drives.
@@ -572,6 +573,9 @@ async fn an_update_to_a_cluster_this_endpoint_does_not_hold_is_refused() {
         "expected DeleteCluster to return 200, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous, so this waits for the cluster to leave the
+    // registry before asking what an update of an unresolvable ARN answers.
+    poll_until_deleted(&emulator, &deleted_arn, "deleted-cluster").await;
     let other_region_arn = emulator
         .create_ok_in("eu-central-1", &ClusterRequest::named("elsewhere"))
         .await;

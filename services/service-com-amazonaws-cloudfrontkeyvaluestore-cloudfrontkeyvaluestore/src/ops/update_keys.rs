@@ -212,11 +212,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The ONE concurrency check that guards the whole batch, before any write.
         if input.if_match != current_version {
-            return Err(UpdateKeysErrorModeled::ConflictException(ConflictException {
-                message: Some(
-                    "the If-Match version does not match the current version of the Key Value Store"
-                        .to_string(),
-                ),
+            return Err(UpdateKeysErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::PRECONDITION_FAILED_MESSAGE.to_string()),
             })
             .into());
         }

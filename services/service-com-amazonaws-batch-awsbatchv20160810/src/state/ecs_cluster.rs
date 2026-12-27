@@ -74,14 +74,41 @@ pub fn backing_cluster_name(name: &str, uuid: &str) -> String {
     format!("{CLUSTER_NAME_PREFIX}-{name}-{uuid}")
 }
 
+/// The Amazon ECS cluster setting the Batch `ecsSettings.containerInsights` mode is carried on.
+///
+/// `EcsSettings$containerInsights` "specifies the CloudWatch Container Insights mode for the
+/// compute environment", and Container Insights is a setting of the Amazon ECS CLUSTER Batch runs
+/// that environment on (`ClusterSetting$name` is `containerInsights`, and `Cluster$settings`
+/// "indicates whether CloudWatch Container Insights is on or off for a cluster") — so the mode
+/// Batch records is what that cluster's setting is written with.
+const CONTAINER_INSIGHTS_SETTING: &str = "containerInsights";
+
 /// What ONE compute environment's cluster still owes Amazon ECS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClusterCall {
     /// Create the cluster backing the compute environment of this name, and record the ARN
     /// Amazon ECS answers with on that environment.
     Create,
+    /// Write the cluster's settings again, for an environment whose `ecsSettings` an update
+    /// changed.
+    Settings,
     /// Delete the cluster that backed an environment whose removal has fallen due.
     Delete,
+}
+
+/// The value Amazon ECS holds the `containerInsights` setting as, for the Container Insights
+/// mode `settings` records — and `None` for an environment that records none, which leaves the
+/// cluster on whatever the account setting gives it.
+///
+/// The two APIs spell one setting differently: Batch's member is an enum of `ENABLED`,
+/// `ENHANCED` and `DISABLED`, while Amazon ECS holds the cluster setting's value in the spelling
+/// its own documentation uses ("set the `containerInsights` account setting to `enhanced`" /
+/// "to `enabled`"), which is the lower-case one. So the mode is carried across in that spelling,
+/// and a client that reads the cluster finds the setting the compute environment was created
+/// with.
+pub fn cluster_container_insights(settings: Option<&EcsSettings>) -> Option<String> {
+    let mode = settings?.container_insights.as_deref()?;
+    Some(mode.to_lowercase())
 }
 
 /// ONE call this store owes Amazon ECS for a compute environment's backing cluster.
@@ -97,6 +124,10 @@ pub struct PendingClusterCall {
     /// The Region whose Amazon ECS holds it — the Region of the request that created the
     /// environment.
     pub region: String,
+    /// The `containerInsights` value the cluster's setting is written with
+    /// ([`cluster_container_insights`]), for the calls that write the settings (`Create`,
+    /// `Settings`); `None` leaves the setting to the account's own.
+    pub container_insights: Option<String>,
 }
 
 impl ComputeEnvironment {
@@ -120,15 +151,49 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// Called from the ONE place a compute environment is created, so a cluster is queued once
     /// per environment and never once per read. A ring bounded by
     /// [`MAX_PENDING_ECS_CLUSTERS`].
-    pub fn queue_backing_cluster(&mut self, name: &str, uuid: &str, region: &str) -> String {
+    pub fn queue_backing_cluster(
+        &mut self,
+        name: &str,
+        uuid: &str,
+        region: &str,
+        container_insights: Option<String>,
+    ) -> String {
         let cluster_name = backing_cluster_name(name, uuid);
         self.queue_cluster_call(PendingClusterCall {
             call: ClusterCall::Create,
             compute_environment_name: name.to_string(),
             cluster_name: cluster_name.clone(),
             region: region.to_string(),
+            container_insights,
         });
         cluster_name
+    }
+
+    /// Queue the WRITE of the settings of the cluster backing the compute environment `name`,
+    /// whose Container Insights mode an update has just changed. Nothing is queued for an
+    /// environment this service holds no cluster for.
+    ///
+    /// `UpdateComputeEnvironment$ecsSettings` changes the mode the environment records, and the
+    /// setting it names belongs to the cluster — so the cluster's own setting is written again,
+    /// which is what turns Container Insights off for an environment that had it on.
+    pub fn queue_backing_cluster_settings(&mut self, name: &str) {
+        let Some(environment) = self.compute_environments.get(name) else {
+            return;
+        };
+        let Some(cluster_name) = environment.ecs_cluster_name.clone() else {
+            return;
+        };
+        let region = arn_region(&environment.arn)
+            .unwrap_or(DEFAULT_REGION)
+            .to_string();
+        let call = PendingClusterCall {
+            call: ClusterCall::Settings,
+            compute_environment_name: environment.name.clone(),
+            cluster_name,
+            region,
+            container_insights: cluster_container_insights(environment.ecs_settings.as_ref()),
+        };
+        self.queue_cluster_call(call);
     }
 
     /// Queue the deletion of the cluster that backed `environment`, whose removal has just
@@ -145,6 +210,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             compute_environment_name: environment.name.clone(),
             cluster_name,
             region,
+            container_insights: None,
         });
     }
 
@@ -229,6 +295,11 @@ pub(super) async fn settle_backing_clusters(
                 match client
                     .create_cluster()
                     .cluster_name(&pending.cluster_name)
+                    // The Container Insights mode the environment records is a setting of this
+                    // cluster, so the create that provisions it carries it: a cluster created
+                    // for an environment that asked for it reads the setting ON in Amazon ECS
+                    // from the moment it exists ([`cluster_container_insights`]).
+                    .set_settings(cluster_settings(pending.container_insights.as_deref()))
                     .send()
                     .await
                 {
@@ -255,6 +326,29 @@ pub(super) async fn settle_backing_clusters(
                     }
                 }
             }
+            ClusterCall::Settings => {
+                // The mode an update recorded is written onto the cluster itself:
+                // `UpdateClusterSettings` "modifies the settings to use for a cluster", which is
+                // what turns Container Insights on or off for the environment's jobs. An
+                // environment whose update left the mode unstated writes nothing.
+                if let Some(settings) = cluster_settings(pending.container_insights.as_deref()) {
+                    if let Err(error) = client
+                        .update_cluster_settings()
+                        .cluster(&pending.cluster_name)
+                        .set_settings(Some(settings))
+                        .send()
+                        .await
+                    {
+                        ::tracing::warn!(
+                            cluster = %pending.cluster_name,
+                            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                            "the Amazon ECS cluster backing a Batch compute environment could \
+                             not have its settings written, so the Container Insights mode the \
+                             environment records is not the one that cluster holds"
+                        );
+                    }
+                }
+            }
             ClusterCall::Delete => {
                 if let Err(error) = client.delete_cluster().cluster(&pending.cluster_name).send().await
                 {
@@ -272,6 +366,20 @@ pub(super) async fn settle_backing_clusters(
     // holds them ([`super::managed_instances`]). Delivered after the clusters above, so the
     // cluster a machine's agent is configured with already exists when the machine comes up.
     settle_managed_instances(callback, state).await;
+}
+
+/// The `settings` list a cluster call carries for the Container Insights mode `value` names, and
+/// `None` for an environment that records no mode: "if a cluster value is specified, it will
+/// override the `containerInsights` value set with PutAccountSetting or PutAccountSettingDefault"
+/// (`ClusterSetting$value`), so naming nothing leaves the cluster on the account's own setting.
+fn cluster_settings(value: Option<&str>) -> Option<Vec<::aws_sdk_ecs::types::ClusterSetting>> {
+    let value = value?;
+    Some(vec![::aws_sdk_ecs::types::ClusterSetting::builder()
+        .name(::aws_sdk_ecs::types::ClusterSettingName::from(
+            CONTAINER_INSIGHTS_SETTING,
+        ))
+        .value(value)
+        .build()])
 }
 
 /// An Amazon ECS client over the in-process callback into this same emulator.

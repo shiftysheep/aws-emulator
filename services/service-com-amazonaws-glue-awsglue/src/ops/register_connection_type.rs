@@ -227,10 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it will not register, which states the whole grammar of such a name rather than
         // only the rule the value broke
         // ([`crate::state::messages::invalid_custom_connection_type`]).
-        if !input
-            .connection_type
-            .starts_with(crate::state::CUSTOM_CONNECTION_TYPE_PREFIX)
-        {
+        if !crate::state::is_custom_connection_type(&input.connection_type) {
             return Err(RegisterConnectionTypeErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(crate::state::messages::invalid_custom_connection_type(

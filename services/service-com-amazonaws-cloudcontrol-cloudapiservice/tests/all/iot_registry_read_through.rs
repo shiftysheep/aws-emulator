@@ -21,7 +21,14 @@
 //!
 //! The rows differ along what the rule generalises over: which API the resource came into
 //! being through, which type it is of, how many attributes the thing carries (none, one,
-//! several), and which patch operation changes them (`add`, `replace`, `remove`).
+//! several), which patch operation changes them (`add`, `replace`, `remove`), how a job
+//! template names the document it deploys (the document itself, or the S3 link to it) and
+//! how many tags it carries (none, one, several).
+//!
+//! That a resource lives in the owning service's store is asserted through that service's own
+//! ENUMERATION as well as through its single-resource read: a template this API provisioned
+//! is one `iot:ListJobTemplates` reports, and one a `DeleteResource` removed is one it stops
+//! reporting while the templates that delete did not name are still reported.
 //!
 //! `ssm_parameter_read_through`, `sns_topic_read_through` and `native_resource_resolution`
 //! hold the same rule for other owning services, so what is asserted across the suites is
@@ -73,6 +80,29 @@ fn payload(attributes: &[(&str, &str)]) -> Value {
     json!({ "Attributes": Value::Object(named) })
 }
 
+/// How a row names the job document its template deploys: the type's schema declares both
+/// forms and the owning service's own create takes either ("The job document. Required if you
+/// don't specify a value for documentSource" / "An S3 link, or S3 object URL, to the job
+/// document").
+#[derive(Debug, Clone, Copy)]
+enum Document {
+    /// The document itself.
+    Inline(&'static str),
+    /// The S3 link that names it instead.
+    Source(&'static str),
+}
+
+impl Document {
+    /// The resource-model property this form is carried as, the member the owning service's
+    /// own API carries it as, and the value both carry.
+    fn carried_as(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Inline(document) => ("Document", "document", document),
+            Self::Source(source) => ("DocumentSource", "documentSource", source),
+        }
+    }
+}
+
 /// One row of the job-template table: how the template came into being, and what it carries.
 struct TemplateCase {
     /// What this row is about.
@@ -81,10 +111,77 @@ struct TemplateCase {
     through: Through,
     /// What the job document does.
     description: &'static str,
-    /// The job document the template deploys.
-    document: &'static str,
+    /// How the template names the document it deploys.
+    document: Document,
     /// The tags the template carries.
     tags: &'static [(&'static str, &'static str)],
+}
+
+/// The template `template`, created the way `case` says: through the owning service's own
+/// `iot:CreateJobTemplate` or through this service's `CreateResource`, naming the document in
+/// whichever form the row takes and carrying the tags it carries.
+///
+/// The ONE place a row of either table is created, so what the two tables differ in is the
+/// rows rather than how a row is driven.
+async fn given_template(emulator: &Emulator, case: &TemplateCase, template: &str) {
+    let name = case.name;
+    let (property, member, value) = case.document.carried_as();
+    match case.through {
+        Through::OwningApi => {
+            let mut body = json!({ "description": case.description, member: value });
+            if !case.tags.is_empty() {
+                body["tags"] = tag_list(case.tags);
+            }
+            emulator
+                .iot_ok("PUT", &format!("/job-templates/{template}"), Some(&body))
+                .await;
+        }
+        Through::CloudControl => {
+            let mut desired = json!({
+                "JobTemplateId": template,
+                "Description": case.description,
+                property: value,
+            });
+            if !case.tags.is_empty() {
+                desired["Tags"] = tag_list(case.tags);
+            }
+            let identifier = emulator.provision(JOB_TEMPLATE, &desired).await;
+            assert_eq!(
+                identifier, template,
+                "case {name:?}: expected the template's own id to identify it, got {identifier:?}"
+            );
+        }
+    }
+}
+
+/// The tags the owning service's own TAG plane reports for `arn`, required to be answered: a
+/// tag written through either API is one a client reads where it reads every other IoT
+/// resource's tags.
+async fn reported_tags(emulator: &Emulator, case: &str, arn: &str) -> Vec<(String, String)> {
+    let (status, tagged) = emulator
+        .iot("GET", &format!("/tags?resourceArn={arn}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: iot:ListTagsForResource expected HTTP 200 for {arn:?}, got {status} with \
+         body {tagged:?}"
+    );
+    tagged["tags"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|tag| (text(tag, "Key"), text(tag, "Value")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tag set a row carries, as a read of one reports it.
+fn expected_tags(tags: &[(&str, &str)]) -> Vec<(String, String)> {
+    tags.iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
 }
 
 /// The tag set a resource model carries its tags as: one `{ Key, Value }` object per tag, in
@@ -255,52 +352,29 @@ async fn a_job_template_is_one_resource_through_both_apis() {
             name: "provisioned through Cloud Control",
             through: Through::CloudControl,
             description: "the rollout this template deploys",
-            document: "{\"operation\":\"noop\"}",
+            document: Document::Inline("{\"operation\":\"noop\"}"),
             tags: &[("owner", "fleet-team"), ("stage", "prod")],
         },
         TemplateCase {
             name: "created through the owning API",
             through: Through::OwningApi,
             description: "a template the owning service created",
-            document: "{\"operation\":\"reboot\"}",
+            document: Document::Inline("{\"operation\":\"reboot\"}"),
             tags: &[],
         },
     ];
 
-    for (
-        row,
-        TemplateCase {
+    for (row, template_case) in rows.iter().enumerate() {
+        let TemplateCase {
             name: case,
-            through,
             description,
             document,
             tags,
-        },
-    ) in rows.iter().enumerate()
-    {
+            ..
+        } = template_case;
         let template = format!("cc-iot-template-{row}");
-        match through {
-            Through::OwningApi => {
-                let body = json!({ "description": description, "document": document });
-                emulator
-                    .iot_ok("PUT", &format!("/job-templates/{template}"), Some(&body))
-                    .await;
-            }
-            Through::CloudControl => {
-                let desired = json!({
-                    "JobTemplateId": template,
-                    "Description": description,
-                    "Document": document,
-                    "Tags": tag_list(tags),
-                });
-                let identifier = emulator.provision(JOB_TEMPLATE, &desired).await;
-                assert_eq!(
-                    identifier, template,
-                    "case {case:?}: expected the template's own id to identify it, got \
-                     {identifier:?}"
-                );
-            }
-        }
+        let (property, member, value) = document.carried_as();
+        given_template(&emulator, template_case, &template).await;
 
         // The OWNING service holds the template, whichever API created it: its own read
         // reports the description and the document the desired state carried.
@@ -316,9 +390,9 @@ async fn a_job_template_is_one_resource_through_both_apis() {
             (
                 described["jobTemplateId"].as_str(),
                 described["description"].as_str(),
-                described["document"].as_str(),
+                described[member].as_str(),
             ),
-            (Some(template.as_str()), Some(*description), Some(*document)),
+            (Some(template.as_str()), Some(*description), Some(value)),
             "case {case:?}: expected iot:DescribeJobTemplate to report what the create \
              carried, got {described:?}"
         );
@@ -330,7 +404,7 @@ async fn a_job_template_is_one_resource_through_both_apis() {
             "JobTemplateId": template,
             "Arn": described["jobTemplateArn"],
             "Description": description,
-            "Document": document,
+            property: value,
         });
         if !tags.is_empty() {
             expected_model["Tags"] = tag_list(tags);
@@ -340,30 +414,14 @@ async fn a_job_template_is_one_resource_through_both_apis() {
             "case {case:?}: expected GetResource to report {expected_model:?}, got {model:?}"
         );
         // ...including the tags, which the owning service's own TAG plane reports for the
-        // template's ARN: a tag written through this API is one a client reads where it reads
-        // every other IoT resource's tags.
+        // template's ARN.
         let arn = text(&described, "jobTemplateArn");
-        let (status, tagged) = emulator
-            .iot("GET", &format!("/tags?resourceArn={arn}"), None)
-            .await;
-        let reported: Vec<(String, String)> = tagged["tags"]
-            .as_array()
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|tag| (text(tag, "Key"), text(tag, "Value")))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let expected_tags: Vec<(String, String)> = tags
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
+        let reported = reported_tags(&emulator, case, &arn).await;
+        let wanted = expected_tags(tags);
         assert_eq!(
-            (status, reported),
-            (200, expected_tags.clone()),
-            "case {case:?}: expected iot:ListTagsForResource to report {expected_tags:?} for \
-             {arn:?}, got {status} with body {tagged:?}"
+            reported, wanted,
+            "case {case:?}: expected iot:ListTagsForResource to report {wanted:?} for {arn:?}, \
+             got {reported:?}"
         );
         let listed = emulator.list(JOB_TEMPLATE, None, None).await;
         let identifiers: Vec<String> = descriptions(&listed)
@@ -392,6 +450,156 @@ async fn a_job_template_is_one_resource_through_both_apis() {
              not found, got {status} with body {body:?}"
         );
     }
+}
+
+/// The entries `iot:ListJobTemplates` reports, in the order it reports them — the owning
+/// service's OWN enumeration of its job-template store.
+async fn listed_templates(emulator: &Emulator, case: &str) -> Vec<Value> {
+    let (status, body) = emulator.iot("GET", "/job-templates", None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: iot:ListJobTemplates expected HTTP 200, got {status} with body {body:?}"
+    );
+    body["jobTemplates"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The ids those entries name.
+fn listed_ids(entries: &[Value]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| text(entry, "jobTemplateId"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_owning_service_enumerates_the_templates_whichever_api_created_them() {
+    let emulator = Emulator::with_iot();
+    // One row per provenance and per form the document takes, with the tag sets the rule
+    // generalises over (none, one, several) — a template is a record of the OWNING service's
+    // store whichever API created it, so every row has to be one that store enumerates.
+    let rows = [
+        TemplateCase {
+            name: "provisioned through Cloud Control with an inline document and two tags",
+            through: Through::CloudControl,
+            description: "the rollout this template deploys",
+            document: Document::Inline("{\"operation\":\"noop\"}"),
+            tags: &[("owner", "fleet-team"), ("stage", "prod")],
+        },
+        TemplateCase {
+            name: "provisioned through Cloud Control naming an S3 document source",
+            through: Through::CloudControl,
+            description: "a template whose document lives in Amazon S3",
+            document: Document::Source("https://s3.amazonaws.com/documents/reboot.json"),
+            tags: &[("owner", "fleet-team")],
+        },
+        TemplateCase {
+            name: "created through the owning API with an inline document and no tags",
+            through: Through::OwningApi,
+            description: "a template the owning service created",
+            document: Document::Inline("{\"operation\":\"reboot\"}"),
+            tags: &[],
+        },
+        TemplateCase {
+            name: "created through the owning API naming an S3 document source, one tag",
+            through: Through::OwningApi,
+            description: "a second template of that provenance",
+            document: Document::Source("https://s3.amazonaws.com/documents/inspect.json"),
+            tags: &[("stage", "dev")],
+        },
+    ];
+
+    // Every row's template, with the id it answers to and the API it came into being
+    // through, so the deletes below can act on the Cloud Control ones alone.
+    let mut provisioned: Vec<(String, &TemplateCase)> = Vec::new();
+    for (row, case) in rows.iter().enumerate() {
+        let template = format!("cc-iot-inventory-{row}");
+        given_template(&emulator, case, &template).await;
+        provisioned.push((template, case));
+    }
+
+    // The owning service's OWN enumeration reports every one of them, in the id order its
+    // store keys them by, and each entry carries what the create left in that store: the ARN
+    // that service mints for the id and the description the model carried.
+    let entries = listed_templates(&emulator, "the whole inventory").await;
+    let listed = listed_ids(&entries);
+    let mut expected: Vec<String> = provisioned
+        .iter()
+        .map(|(template, _)| template.clone())
+        .collect();
+    expected.sort();
+    assert_eq!(
+        listed, expected,
+        "case \"the whole inventory\": expected iot:ListJobTemplates to report {expected:?} in \
+         id order, got {entries:?}"
+    );
+    for (template, case) in &provisioned {
+        let name = case.name;
+        let entry = entries
+            .iter()
+            .find(|entry| text(entry, "jobTemplateId") == *template)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let described = emulator
+            .iot_ok("GET", &format!("/job-templates/{template}"), None)
+            .await;
+        let arn = text(&described, "jobTemplateArn");
+        assert!(
+            arn.ends_with(&format!(":jobtemplate/{template}")),
+            "case {name:?}: expected the owning service to hold an ARN naming the template, got \
+             {arn:?}"
+        );
+        assert_eq!(
+            (
+                text(&entry, "jobTemplateArn"),
+                text(&entry, "description"),
+            ),
+            (arn.clone(), case.description.to_string()),
+            "case {name:?}: expected the listed entry to carry what the store holds for the \
+             template, got {entry:?} against {described:?}"
+        );
+        // ...and the tags the row carries are the ones that service's own tag plane reports
+        // for that ARN, whichever API wrote them.
+        let reported = reported_tags(&emulator, name, &arn).await;
+        let wanted = expected_tags(case.tags);
+        assert_eq!(
+            reported, wanted,
+            "case {name:?}: expected iot:ListTagsForResource to report {wanted:?} for {arn:?}, \
+             got {reported:?}"
+        );
+    }
+
+    // ...and a Cloud Control delete removes the template from THAT store, so the owning
+    // service's own enumeration stops reporting it while every template this delete did not
+    // name is still reported.
+    for (template, case) in provisioned
+        .iter()
+        .filter(|(_, case)| case.through == Through::CloudControl)
+    {
+        let name = case.name;
+        emulator.delete_and_settle(JOB_TEMPLATE, template).await;
+        let entries = listed_templates(&emulator, name).await;
+        assert!(
+            !listed_ids(&entries).contains(template),
+            "case {name:?}: expected iot:ListJobTemplates to stop reporting the deleted \
+             template {template:?}, got {entries:?}"
+        );
+    }
+    let entries = listed_templates(&emulator, "what the deletes left").await;
+    let mut remaining: Vec<String> = provisioned
+        .iter()
+        .filter(|(_, case)| case.through == Through::OwningApi)
+        .map(|(template, _)| template.clone())
+        .collect();
+    remaining.sort();
+    assert_eq!(
+        listed_ids(&entries),
+        remaining,
+        "case \"what the deletes left\": expected iot:ListJobTemplates to report {remaining:?}, \
+         got {entries:?}"
+    );
 }
 
 #[tokio::test]

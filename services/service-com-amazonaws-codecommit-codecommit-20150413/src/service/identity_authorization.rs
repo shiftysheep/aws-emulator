@@ -39,6 +39,14 @@
 //!
 //! ## The condition context a call publishes
 //!
+//! The TAGS the repository a call addresses carries at request time, published as
+//! `aws:ResourceTag/<key>` and as that family ([`super::condition_context`], where both
+//! faces of this service build one context): a grant conditioned on a tag therefore admits
+//! the call exactly while the repository it addresses carries that pair, and the tags are
+//! read per request rather than cached, which is what makes removing one revoke the grant
+//! it conditioned and putting it back restore it. A repository this service holds no record
+//! of publishes no tag set at all, so a clause over the family stays undecided there.
+//!
 //! A SIGNED CALL of this API carries no value for the service's own
 //! `codecommit:References` key ([`super::git_authorization::REFERENCES_KEY`]): that key is
 //! published by the git transport's per-reference authorization alone
@@ -166,6 +174,30 @@ const RESOURCE_ARN_MEMBER: &str = "resourceArn";
 const PULL_REQUEST_ID_MEMBER: &str = "pullRequestId";
 const COMMENT_ID_MEMBERS: [&str; 2] = ["commentId", "inReplyTo"];
 
+/// The most repositories one request of this service can make this decision walk.
+///
+/// It is the largest of the per-operation maxima the batch operations themselves enforce,
+/// read from those operations rather than written a second time here: a request naming
+/// MORE repositories than any operation of this service accepts is refused by that
+/// operation's own batch rule — before anything is read or written — whatever this
+/// decision says, so the names past this bound change no answer. Bounding them here is
+/// what keeps the work one request can ask of this gate proportional to what the service
+/// will serve, rather than to the length of an array the caller chose.
+const MOST_REPOSITORIES_A_REQUEST_MAY_NAME: usize = {
+    let associated =
+        crate::ops::batch_associate_approval_rule_template_with_repositories::MAX_REPOSITORY_NAMES;
+    let disassociated = crate::ops::batch_disassociate_approval_rule_template_from_repositories::MAX_REPOSITORY_NAMES;
+    let read = crate::ops::batch_get_repositories::MAX_REPOSITORY_NAMES;
+    let mut most = associated;
+    if disassociated > most {
+        most = disassociated;
+    }
+    if read > most {
+        most = read;
+    }
+    most
+};
+
 /// The wire error code of an authorization refusal, as the AWS "Common Errors" table
 /// names it — what a client branches on for "not permitted". This service's model
 /// declares no shape of its own for it: authorization belongs to the layer ahead of the
@@ -222,6 +254,40 @@ impl SerializableStruct for AccessDeniedException {
 /// How the audit line words a request this gate turned away.
 const REFUSED_OUTCOME: &str = "refused_access_denied";
 
+/// One resource a request ADDRESSES, with everything about that resource the decision is
+/// made from.
+///
+/// The tags are BORROWED from the store read the gate takes, so a request naming several
+/// repositories copies no tag map: what the decision materialises is the `(key, value)`
+/// pairs of the ONE resource it is deciding, and it stops at the first resource the
+/// policies do not cover.
+#[derive(Debug, Clone, Copy)]
+pub struct Addressed<'store> {
+    /// The ARN the request is judged against, spelled as the request names it.
+    pub arn: &'store str,
+    /// The tags the repository that ARN names carries RIGHT NOW, or `None` where this
+    /// service holds no record of it and the tag set is therefore not known — which is not
+    /// the same as known to be empty (see [`super::condition_context`]).
+    pub tags: Option<&'store ::std::collections::BTreeMap<String, String>>,
+}
+
+impl<'store> Addressed<'store> {
+    /// A resource whose tag set this service does not know: IAM's own wildcard, and a
+    /// repository this account holds no record of.
+    #[must_use]
+    pub fn of_unknown_tags(arn: &'store str) -> Self {
+        Self { arn, tags: None }
+    }
+
+    /// The repository `repository`, with the tags it carries at this instant.
+    fn of_repository(repository: &'store crate::state::Repository) -> Self {
+        Self {
+            arn: &repository.arn,
+            tags: Some(&repository.tags),
+        }
+    }
+}
+
 /// The principal a request speaks for, with everything the decision is made from: a
 /// snapshot, so the IAM store is read once per request and the resources a batch names
 /// are decided without reaching a store again.
@@ -238,21 +304,14 @@ impl Caller {
     /// Whether the policies in force let this caller perform `action` on `resource`, and
     /// WHICH of IAM's rules refused it when they do not.
     ///
-    /// The request carries NO value for [`super::git_authorization::REFERENCES_KEY`] and
-    /// DECLARES that key as one it models, which is the whole of this service's condition
-    /// context for a signed call (see the module docs): absence means the call carries no
-    /// reference rather than that this emulator does not know the key, so IAM's `Null` and
-    /// `IfExists` readings of it are decided here instead of leaving the statement
-    /// undecided.
-    fn decide(&self, action: &str, resource: &str) -> Result<(), String> {
-        let published = [super::git_authorization::REFERENCES_KEY];
-        // An identity-based document states no `Principal` element, so the decision
-        // rests on the action, the resource and the condition context; this service
-        // publishes no resource-based policy of its own (the model declares no policy
-        // operation and no policy member), so the identity-based decision is the whole
-        // decision.
-        let request = iam::Request::new(action, resource, &[]).with_published_keys(&published);
-        self.policies.decide(action, &request)
+    /// The condition context the decision reads is this service's one context
+    /// ([`super::condition_context`]): the tags the addressed repository carries at request
+    /// time, and [`super::git_authorization::REFERENCES_KEY`] declared with no value,
+    /// because a signed call is about no reference (see the module docs).
+    fn decide(&self, action: &str, resource: &Addressed<'_>) -> Result<(), String> {
+        let context = super::condition_context::ConditionContext::new(resource.tags, None);
+        self.policies
+            .decide(action, &context.request(action, resource.arn))
     }
 }
 
@@ -277,21 +336,22 @@ pub fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'
 /// ADDRESSES, in the order it names them: the first resource the policies do not cover
 /// is the one the refusal names, which for a batch is the repository that made the call
 /// exceed its caller's grant.
-pub fn refusal(caller: &Caller, operation: &str, resources: &[String]) -> Option<String> {
+pub fn refusal(caller: &Caller, operation: &str, resources: &[Addressed<'_>]) -> Option<String> {
     let action = iam::iam_action(ACTION_NAMESPACE, operation);
     for resource in resources {
         if let Err(reason) = caller.decide(&action, resource) {
             // The audit record of the refusal: the acting principal, what it asked for
-            // and the decision. The policy documents themselves are never logged.
+            // and the decision. Neither the policy documents nor the resource's tags are
+            // ever logged.
             ::tracing::info!(
                 audit = true,
                 outcome = REFUSED_OUTCOME,
                 principal = %caller.arn,
                 action = %action,
-                resource = %resource,
+                resource = %resource.arn,
                 "the policies in force on the caller do not permit this request"
             );
-            return Some(not_authorized(&caller.arn, &action, resource, &reason));
+            return Some(not_authorized(&caller.arn, &action, resource.arn, &reason));
         }
     }
     None
@@ -316,46 +376,92 @@ fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -
     iam::not_authorized_by_identity_policy(principal, action, resource, reason)
 }
 
-/// The resources this request addresses, in the order it names them (see the module
-/// docs). Never empty: a request naming no repository addresses [`ANY_RESOURCE`].
+/// The message this request is refused with, or `None` for one IAM permits: the decision
+/// taken over the resources it addresses, in the order it names them (see the module docs).
 ///
-/// Read off the request's own body, which on this protocol is the operation's input as
-/// JSON; a body that is not a JSON document names no repository, so such a request is
-/// judged exactly as one that named none. A request addressed by the ID of a pull
-/// request or a comment is resolved to the repository HOLDING it, which is a READ of
-/// this service's store and the one part of the decision the request does not carry
+/// What the request addresses is read off its own body, which on this protocol is the
+/// operation's input as JSON; a body that is not a JSON document names no repository, so
+/// such a request is judged exactly as one that named none. A request addressed by the ID
+/// of a pull request or a comment is resolved to the repository HOLDING it, which is a READ
+/// of this service's store and the one part of the decision the request does not carry
 /// itself.
-fn addressed_resources<Eng: Send + Sync + 'static>(
+///
+/// The store guard is taken, read and dropped HERE, around the decision and before the
+/// request is served: ONE read for the whole request, from which each resource borrows the
+/// tag set its own repository carries rather than copying one, and the walk stops at the
+/// first resource the policies do not cover. The operation this gate admits takes that
+/// guard itself, and nothing of the store changes on the way to the decision.
+fn refusal_for<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     req: &RtRequest,
-) -> Vec<String> {
+    caller: &Caller,
+    operation: &str,
+) -> Option<String> {
     let submitted: Option<::serde_json::Value> = req
         .body()
         .bytes()
         .and_then(|body| ::serde_json::from_slice(body).ok());
     let named = addressed_in(submitted.as_ref(), &crate::state::region_of(ctx.parts()));
-    if named != vec![ANY_RESOURCE.to_string()] {
-        return named;
-    }
-    // Nothing in the request names a repository: the record its id addresses may still
-    // live in one.
-    holding_repository(engine, submitted.as_ref())
-        .map(|resource| vec![resource])
-        .unwrap_or(named)
+    let names_no_repository = named == vec![ANY_RESOURCE.to_string()];
+    let unknown = || {
+        named
+            .iter()
+            .map(|arn| Addressed::of_unknown_tags(arn.as_str()))
+            .collect::<Vec<Addressed<'_>>>()
+    };
+    // No store on this engine: no repository of it could carry a tag, so no tag set is
+    // known for anything the request names.
+    let Some(state) = crate::state::service_state(engine) else {
+        return refusal(caller, operation, &unknown());
+    };
+    let store = state.lock();
+    let addressed: Vec<Addressed<'_>> = if names_no_repository {
+        // Nothing in the request names a repository: the record its id addresses may
+        // still live in one, whose tags are then the ones the call is judged under.
+        match holding_repository(&store, submitted.as_ref()) {
+            Some(repository) => vec![Addressed::of_repository(repository)],
+            None => unknown(),
+        }
+    } else {
+        named
+            .iter()
+            .map(|arn| Addressed {
+                // The ARN as the request names it: a statement's `Resource` names a
+                // repository in exactly the spelling the caller asked about, and the
+                // refusal names what was asked about. Only the TAGS come from the record
+                // it resolves to.
+                arn: arn.as_str(),
+                tags: addressed_repository(&store, arn).map(|repository| &repository.tags),
+            })
+            .collect()
+    };
+    refusal(caller, operation, &addressed)
 }
 
-/// The ARN of the repository HOLDING the record this request is addressed by — the pull
+/// The repository the ARN `arn` names, or `None` where this account holds no record of
+/// it.
+///
+/// The ARN is read by this service's own reading of a CodeCommit resource ARN
+/// ([`crate::state::repository_name_of_resource_arn`]), which is how every tagging
+/// operation of this service resolves one, so the tags a decision reads are the tags
+/// those operations write and `ListTagsForResource` reports.
+fn addressed_repository<'store>(
+    store: &'store crate::state::ComAmazonawsCodecommitCodecommit20150413State,
+    arn: &str,
+) -> Option<&'store crate::state::Repository> {
+    let name = crate::state::repository_name_of_resource_arn(arn).ok()?;
+    store.repositories.get(name)
+}
+
+/// The repository HOLDING the record this request is addressed by — the pull
 /// request its `pullRequestId` names, or the comment its `commentId` / `inReplyTo` names
 /// — or `None` when the request names no such id, or names one this account holds no
 /// record of.
-///
-/// The store guard is taken, read and dropped here, before the request is served: the
-/// operation this gate admits takes that guard itself.
-fn holding_repository<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+fn holding_repository<'store>(
+    store: &'store crate::state::ComAmazonawsCodecommitCodecommit20150413State,
     submitted: Option<&::serde_json::Value>,
-) -> Option<String> {
+) -> Option<&'store crate::state::Repository> {
     let member = |name: &str| {
         submitted
             .and_then(|body| body.get(name))
@@ -365,19 +471,10 @@ fn holding_repository<Eng: Send + Sync + 'static>(
     let comment = COMMENT_ID_MEMBERS.iter().find_map(|name| member(name));
     let pull_request = member(PULL_REQUEST_ID_MEMBER)
         .and_then(|id| crate::state::normalize_pull_request_id(id).ok());
-    if comment.is_none() && pull_request.is_none() {
-        return None;
-    }
-    let state = crate::state::service_state(engine)?;
-    let store = state.lock();
     if let Some(comment_id) = comment {
-        return store
-            .repository_of_comment(comment_id)
-            .map(|repository| repository.arn.clone());
+        return store.repository_of_comment(comment_id);
     }
-    store
-        .repository_of_pull_request(pull_request?)
-        .map(|repository| repository.arn.clone())
+    store.repository_of_pull_request(pull_request?)
 }
 
 /// The resources the submitted input `submitted` addresses, in `region`.
@@ -385,6 +482,11 @@ fn holding_repository<Eng: Send + Sync + 'static>(
 /// A member that is absent, is not of the form it names a repository in, or carries no
 /// text names no repository, so such a request is judged exactly as one that named
 /// none at all.
+///
+/// A batch member is read up to [`MOST_REPOSITORIES_A_REQUEST_MAY_NAME`], which bounds
+/// what one request can make this decision walk: a request naming more than any operation
+/// of this service accepts is refused by that operation's own batch rule whatever is
+/// decided here, so judging the names past the bound would add work and no answer.
 fn addressed_in(submitted: Option<&::serde_json::Value>, region: &str) -> Vec<String> {
     let member = |name: &str| {
         submitted
@@ -409,6 +511,7 @@ fn addressed_in(submitted: Option<&::serde_json::Value>, region: &str) -> Vec<St
                 .iter()
                 .filter_map(::serde_json::Value::as_str)
                 .filter(|name| !name.is_empty())
+                .take(MOST_REPOSITORIES_A_REQUEST_MAY_NAME)
                 .map(|name| repository_resource(region, name))
                 .collect()
         })
@@ -494,9 +597,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for IamAuthorized<Eng> {
                 // is the operation's own shape name, so the action asked about cannot
                 // drift from the operation served.
                 let refused = key.and_then(|operation| {
-                    let resources = addressed_resources(&*self.engine, ctx, req);
                     let caller = caller(&*self.engine, ctx);
-                    refusal(&caller, operation, &resources)
+                    refusal_for(&*self.engine, ctx, req, &caller, operation)
                         .and_then(|message| Self::denied_response(protocol, &message))
                         // A request IAM admits is still one that has to be addressed to
                         // the Region holding the repository it names: the second
@@ -637,6 +739,29 @@ mod tests {
             "case \"a body that is not a JSON document\": expected IAM's wildcard, got \
              {unreadable:?}"
         );
+        // A batch naming more repositories than any operation of this service accepts is
+        // judged over the bound and no further: the operation's own batch rule refuses
+        // such a request whatever is decided here.
+        let past_the_bound: Vec<String> = (0..MOST_REPOSITORIES_A_REQUEST_MAY_NAME * 2)
+            .map(|index| format!("ledger-{index}"))
+            .collect();
+        let judged = addressed_in(
+            Some(&json!({ "repositoryNames": past_the_bound })),
+            REGION,
+        );
+        assert_eq!(
+            judged.len(),
+            MOST_REPOSITORIES_A_REQUEST_MAY_NAME,
+            "case \"a batch past the bound\": expected at most \
+             {MOST_REPOSITORIES_A_REQUEST_MAY_NAME} resources judged, got {}",
+            judged.len()
+        );
+        assert_eq!(
+            judged.first().map(String::as_str),
+            Some(repository("ledger-0").as_str()),
+            "case \"a batch past the bound\": expected the names it judges to be the ones \
+             the request lists first, got {judged:?}"
+        );
     }
 
     /// RULE: the action asked about is the operation's own name under this service's
@@ -726,7 +851,11 @@ mod tests {
             ),
         ];
         for (case, operation, resources, expected) in rows {
-            let said = refusal(&caller, operation, &resources);
+            let addressed: Vec<Addressed<'_>> = resources
+                .iter()
+                .map(|arn| Addressed::of_unknown_tags(arn.as_str()))
+                .collect();
+            let said = refusal(&caller, operation, &addressed);
             match expected {
                 None => assert!(
                     said.is_none(),
@@ -777,7 +906,12 @@ mod tests {
             policies: IdentityPolicies::of_documents(documents),
         };
         let action = iam::iam_action(ACTION_NAMESPACE, "DeleteRepository");
-        let said = refusal(&caller, "DeleteRepository", &[repository("ledger")]);
+        let deleted = repository("ledger");
+        let said = refusal(
+            &caller,
+            "DeleteRepository",
+            &[Addressed::of_unknown_tags(&deleted)],
+        );
         assert_eq!(
             said.clone().unwrap_or_default(),
             format!(
@@ -789,8 +923,120 @@ mod tests {
         );
         // The same principal's other calls are still served.
         assert!(
-            refusal(&caller, "GetRepository", &[repository("ledger")]).is_none(),
+            refusal(
+                &caller,
+                "GetRepository",
+                &[Addressed::of_unknown_tags(&deleted)]
+            )
+            .is_none(),
             "case \"a call the deny does not name\": expected it to be permitted"
         );
+    }
+
+    /// RULE: a grant conditioned on a tag of the resource is decided against the tags the
+    /// ADDRESSED repository carries, resource by resource — so one call of a batch is
+    /// admitted on a repository carrying the pair and refused on one that does not, and a
+    /// repository whose tag set is not known admits nothing.
+    ///
+    /// The rows span what the rule generalises over: a repository carrying the pair, one
+    /// carrying another value for the key, one carrying no tag at all, one whose tag set is
+    /// not known, and a batch mixing two of them — the refusal naming the first repository
+    /// the grant does not cover.
+    #[test]
+    fn a_grant_conditioned_on_a_tag_is_decided_against_the_addressed_repositorys_tags() {
+        let principal = format!(
+            "arn:aws:iam::{}:user/Mary_Major",
+            ::engine::emulator_account_id()
+        );
+        let document = r#"{"Statement":[{"Effect":"Allow","Action":"codecommit:GetFile","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/access-team":"platform"}}}]}"#;
+        let caller = Caller {
+            arn: principal.clone(),
+            policies: IdentityPolicies::of_documents(vec![document.to_string()]),
+        };
+        /// The tags one repository of a row carries, or `None` where its tag set is not
+        /// known.
+        type Carried = Option<&'static [(&'static str, &'static str)]>;
+        /// One row: the repositories the request addresses, each named with the tags it
+        /// carries, and which of them the refusal must name.
+        struct Row {
+            case: &'static str,
+            addressed: &'static [(&'static str, Carried)],
+            refused_on: Option<&'static str>,
+        }
+        let rows: &[Row] = &[
+            Row {
+                case: "a repository carrying the pair the grant names",
+                addressed: &[("ledger", Some(&[("access-team", "platform")]))],
+                refused_on: None,
+            },
+            Row {
+                case: "a repository carrying another value for that key",
+                addressed: &[("payments", Some(&[("access-team", "payments")]))],
+                refused_on: Some("payments"),
+            },
+            Row {
+                case: "a repository carrying no tag at all",
+                addressed: &[("archive", Some(&[]))],
+                refused_on: Some("archive"),
+            },
+            Row {
+                case: "a repository whose tag set is not known",
+                addressed: &[("elsewhere", None)],
+                refused_on: Some("elsewhere"),
+            },
+            Row {
+                case: "a batch whose second repository lost the tag",
+                addressed: &[
+                    ("ledger", Some(&[("access-team", "platform")])),
+                    ("payments", Some(&[("tier", "gold")])),
+                ],
+                refused_on: Some("payments"),
+            },
+        ];
+        let action = iam::iam_action(ACTION_NAMESPACE, "GetFile");
+        for row in rows {
+            // The resources the request addresses, held for the decision that borrows
+            // them: the gate borrows each tag set from the store rather than copying one.
+            let held: Vec<(String, Option<::std::collections::BTreeMap<String, String>>)> = row
+                .addressed
+                .iter()
+                .map(|(name, tags)| {
+                    let carried = tags.map(|pairs| {
+                        pairs
+                            .iter()
+                            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                            .collect()
+                    });
+                    (repository(name), carried)
+                })
+                .collect();
+            let addressed: Vec<Addressed<'_>> = held
+                .iter()
+                .map(|(arn, tags)| Addressed {
+                    arn,
+                    tags: tags.as_ref(),
+                })
+                .collect();
+            let said = refusal(&caller, "GetFile", &addressed);
+            let case = row.case;
+            match row.refused_on {
+                None => assert!(
+                    said.is_none(),
+                    "case {case:?}: expected the call to be admitted, got {said:?}"
+                ),
+                Some(name) => {
+                    let resource = repository(name);
+                    assert_eq!(
+                        said.clone().unwrap_or_default(),
+                        format!(
+                            "User: {principal} is not authorized to perform: {action} on \
+                             resource: {resource} because no identity-based policy allows the \
+                             {action} action"
+                        ),
+                        "case {case:?}: expected IAM's wording, got {said:?}"
+                    );
+                }
+            }
+        }
     }
 }

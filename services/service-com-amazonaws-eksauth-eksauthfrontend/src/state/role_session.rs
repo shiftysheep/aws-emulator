@@ -156,7 +156,7 @@ pub struct VendedSession {
 /// Why no session could be vended for an exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRefusal {
-    /// Nothing could be minted at all: a `roleArn` that is not an ARN, or a bounded
+    /// Nothing could be minted at all: a `roleArn` that names no IAM role, or a bounded
     /// session registry with no room left.
     Unvendable,
     /// The association names a TARGET role its own role may not assume: the account holds
@@ -369,22 +369,22 @@ struct ResolvedRole {
 /// minted from ([`ResolvedRole::iam_role_id`]), since the account holds no role that could
 /// later be taken away from the pod.
 ///
-/// `None` only for a value that is not an ARN at all, which names no role in any account.
+/// `None` only for a value that does not name an IAM role, which names no role in any
+/// account.
 fn resolved_role<Eng: Send + Sync + 'static>(
     engine: &Eng,
     role_arn: &str,
     fallback_role_id: &str,
 ) -> Option<ResolvedRole> {
-    let parsed = ::service_common::arn::parse(role_arn)?;
-    // An IAM role's resource is `role/<path><name>`, so a value whose resource names no
-    // role names no role in any account either. The role NAME the session's own ARN
-    // carries is read off this same ARN by the shared shaping, which addresses the role by
-    // its name, so the path it sits under is not part of it.
-    if parsed
-        .resource
-        .strip_prefix("role/")
-        .is_none_or(str::is_empty)
-    {
+    // What an ARN of an IAM role IS comes from the crate's one reading of that value
+    // (`super::parse_role_arn`) — the same reading the eligibility gate that decides
+    // whether the association may be recorded at all asks — so a value whose resource names
+    // no role names no role in any account here either, and the two cannot come to disagree
+    // about it. The role NAME the session's own ARN carries is read off this same ARN by
+    // the shared shaping, which addresses the role by its name, so the path it sits under
+    // is not part of it.
+    let (parsed, path_and_name) = super::parse_role_arn(role_arn)?;
+    if path_and_name.is_empty() {
         return None;
     }
     let held = sts_store::iam_state(engine).and_then(|iam| {

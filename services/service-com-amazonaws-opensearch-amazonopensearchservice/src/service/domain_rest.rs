@@ -757,16 +757,22 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
 
 /// Whether `domain` is SERVED at the whole authority `authority` — the `host:port` of the
 /// listener this emulator opened for it ([`crate::state::domain_plane`]), which is where the
-/// name `DomainStatus$Endpoint` publishes is answered.
+/// name `DomainStatus$Endpoint` publishes is answered, and the same address written at the other
+/// family of its own interface ([`crate::state::other_family_authority`]), which is where the
+/// version 2 endpoint of a `dualstack` domain is answered.
 ///
 /// Matched as a whole and case-insensitively, because the port is part of what identifies the
 /// listener: another port of the same host is another domain's plane, or this emulator's own
 /// endpoint.
 fn publishes_authority(domain: &Domain, authority: &str) -> bool {
-    domain
-        .plane_authority
-        .as_ref()
-        .is_some_and(|published| published.eq_ignore_ascii_case(authority))
+    let Some(published) = domain.plane_authority.as_deref() else {
+        return false;
+    };
+    if published.eq_ignore_ascii_case(authority) {
+        return true;
+    }
+    state::other_family_authority(published)
+        .is_some_and(|other| other.eq_ignore_ascii_case(authority))
 }
 
 /// Whether `domain` answers at `host`: the NAME this emulator ANNOUNCES for its public

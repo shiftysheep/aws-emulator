@@ -36,14 +36,16 @@
 //!
 //! The file is named the way the delivery names one — `<account-id>_vpcflowlogs_<region>_<flow
 //! log id>_<YYYYMMDDTHHmmZ>_<unique>.log.gz` (same guide) — and its bytes are the gzipped log
-//! file of its records, one per line, written through the workspace's ONE vended-logs object
-//! write ([`::service_common::vended_logs::delivered_object_over`]), so a flow log's objects and
+//! file of its records: a HEADER LINE naming the columns of the flow log's own `LogFormat`
+//! ([`super::flow_log_record_header`]) and then one record per line, written through the
+//! workspace's ONE vended-logs object write
+//! ([`::service_common::vended_logs::delivered_object_over`]), so a flow log's objects and
 //! every other vended log's cannot be framed differently.
 //!
-//! "The default is `plain-text`" (`DestinationOptionsRequest$FileFormat`) and that is the format
-//! published here. A flow log that asked for Apache Parquet instead asks for a file of that
-//! format, which this path does not write: no object is delivered for it rather than a text file
-//! under a name claiming to be Parquet, which no reader of that format could read.
+//! "The default is `plain-text`" (`DestinationOptionsRequest$FileFormat`) and that is the file
+//! above. A flow log that asked for Apache Parquet instead delivers the SAME records as a file
+//! of that format ([`super::flow_log_parquet`]), named `.log.parquet` and carrying no header
+//! line — the columns of a columnar file are its own schema.
 //!
 //! Split out of the [`crate::state`] module root so each file holds one concern, and
 //! re-exported from it, so a handler reaches these as `crate::state::<item>` like every other
@@ -67,16 +69,19 @@ const HIVE_DAY_PARTITION_KEY: &str = "day";
 const HIVE_HOUR_PARTITION_KEY: &str = "hour";
 
 /// What a delivered log file's name ends with: the plain-text log file of a flow log's records,
-/// gzipped (Amazon VPC User Guide, "Flow log files").
+/// gzipped (Amazon VPC User Guide, "Flow log files"), and the Apache Parquet file a flow log
+/// whose `FileFormat` names that format delivers instead (same guide).
 const DELIVERED_OBJECT_SUFFIX: &str = ".log.gz";
+const DELIVERED_PARQUET_OBJECT_SUFFIX: &str = ".log.parquet";
 
 /// How many hex characters the unique field of a file's name carries — the field that keeps two
 /// objects of the same flow log and the same minute two objects.
 const UNIQUE_FIELD_LEN: usize = 8;
 
-/// The file format whose objects this path publishes: "The default is `plain-text`"
-/// (`DestinationOptionsRequest$FileFormat`).
-const PLAIN_TEXT_FILE_FORMAT: &str = "plain-text";
+/// The other `DestinationFileFormat` member, beside the documented default
+/// ([`DEFAULT_FLOW_LOG_FILE_FORMAT`], whose file is the gzipped text lines): the columnar file
+/// ([`super::flow_log_parquet_file`]).
+const PARQUET_FILE_FORMAT: &str = "parquet";
 
 /// ONE object a flow log owes its destination bucket: where it goes and what it holds.
 #[derive(Debug, Clone)]
@@ -93,11 +98,15 @@ pub(super) struct DueObject {
     /// The records it holds — every captured interface's records of that one window, in the
     /// order the interfaces are captured.
     pub(super) records: Vec<String>,
+    /// The `LogFormat` those records are laid out under, which is what names the columns of the
+    /// file: its header line, or the schema of its columnar form.
+    pub(super) log_format: String,
+    /// The `FileFormat` the flow log's destination options ask the file to be written in.
+    pub(super) file_format: String,
 }
 
 /// Whether this flow log publishes log file objects into an Amazon S3 bucket right now: an
-/// ACTIVE flow log whose destination type is that one, whose `LogDestination` names a bucket,
-/// and whose file format is the one this path writes.
+/// ACTIVE flow log whose destination type is that one and whose `LogDestination` names a bucket.
 #[must_use]
 pub(super) fn publishes_into_bucket(view: &FlowLog) -> bool {
     view.flow_log_status.as_deref() == Some(FLOW_LOG_STATUS_ACTIVE)
@@ -106,7 +115,6 @@ pub(super) fn publishes_into_bucket(view: &FlowLog) -> bool {
             .log_destination
             .as_deref()
             .is_some_and(|destination| flow_log_s3_destination(destination).is_some())
-        && delivered_file_format(view) == PLAIN_TEXT_FILE_FORMAT
 }
 
 /// The file format this flow log's objects are delivered in, defaulted the one way this crate
@@ -129,6 +137,7 @@ pub(super) fn due_object(
     view: &FlowLog,
     flow_log_id: &str,
     region: &str,
+    log_format: &str,
     window_end: SystemTime,
     records: Vec<String>,
 ) -> Option<DueObject> {
@@ -138,6 +147,7 @@ pub(super) fn due_object(
     let destination = flow_log_s3_destination(view.log_destination.as_deref()?)?;
     let (_, hive_compatible_partitions, per_hour_partition) =
         flow_log_destination_options_in_force(view.destination_options.as_ref());
+    let file_format = delivered_file_format(view);
     let key = delivered_object_key(
         &destination,
         ::engine::emulator_account_id(),
@@ -147,6 +157,7 @@ pub(super) fn due_object(
         hive_compatible_partitions,
         per_hour_partition,
         &unique_field(),
+        &file_format,
     );
     Some(DueObject {
         flow_log_id: flow_log_id.to_string(),
@@ -154,8 +165,37 @@ pub(super) fn due_object(
         bucket: destination.bucket,
         key,
         records,
+        log_format: log_format.to_string(),
+        file_format,
     })
 }
+
+/// The BYTES one due object is written as: the file the flow log's own `FileFormat` names,
+/// holding that window's records — and `None` when the file could not be framed at all, which
+/// delivers no object rather than one a reader of that format could not read.
+///
+/// The plain-text file is the gzipped log file a reader of a bucket of vended logs fetches: a
+/// header line naming the columns ([`super::flow_log_record_header`]) and then one record per
+/// line, framed by the workspace's one vended-logs framing
+/// ([`::service_common::vended_logs::gzipped`]). The columnar one is the Apache Parquet file of
+/// the same records ([`super::flow_log_parquet_file`]), which carries its columns in its own
+/// schema and so opens with no header line.
+fn delivered_object_body(object: &DueObject) -> Option<(Vec<u8>, Option<&'static str>)> {
+    if object.file_format == PARQUET_FILE_FORMAT {
+        return super::flow_log_parquet_file(&object.log_format, &object.records)
+            // The media type of a Parquet file is the store's own default for an object whose
+            // write declared none: the format publishes no media type of its own.
+            .map(|body| (body, None));
+    }
+    let mut lines = Vec::with_capacity(object.records.len().saturating_add(1));
+    lines.push(super::flow_log_record_header(&object.log_format));
+    lines.extend(object.records.iter().cloned());
+    ::service_common::vended_logs::gzipped(&lines).map(|body| (body, Some(GZIP_MEDIA_TYPE)))
+}
+
+/// The media type the gzipped plain-text log file declares, which is what the shared vended-logs
+/// write declares for one.
+const GZIP_MEDIA_TYPE: &str = "application/x-gzip";
 
 /// Write every object `due` holds into its destination bucket.
 ///
@@ -171,14 +211,20 @@ pub(super) async fn deliver_objects(
     due: Vec<DueObject>,
 ) {
     for object in due {
-        let delivered = ::service_common::vended_logs::delivered_object_over(
-            callback,
-            &object.region,
-            &object.bucket,
-            &object.key,
-            &object.records,
-        )
-        .await;
+        let delivered = match delivered_object_body(&object) {
+            Some((body, content_type)) => {
+                ::service_common::vended_logs::delivered_object_body_over(
+                    callback,
+                    &object.region,
+                    &object.bucket,
+                    &object.key,
+                    body,
+                    content_type,
+                )
+                .await
+            }
+            None => false,
+        };
         if !delivered {
             ::tracing::warn!(
                 flow_log_id = %object.flow_log_id,
@@ -203,6 +249,7 @@ fn delivered_object_key(
     hive_compatible_partitions: bool,
     per_hour_partition: bool,
     unique: &str,
+    file_format: &str,
 ) -> String {
     format!(
         "{prefix}{calendar}{name}",
@@ -213,7 +260,7 @@ fn delivered_object_key(
             hive_compatible_partitions
         ),
         calendar = calendar_segments(window_end, hive_compatible_partitions, per_hour_partition),
-        name = delivered_object_name(account, region, flow_log_id, window_end, unique),
+        name = delivered_object_name(account, region, flow_log_id, window_end, unique, file_format),
     )
 }
 
@@ -277,18 +324,26 @@ fn calendar_segments(
 
 /// The NAME one delivered log file carries: `<account-id>_vpcflowlogs_<region>_<flow log
 /// id>_<YYYYMMDDTHHmmZ>_<unique>.log.gz` (Amazon VPC User Guide, "Flow log files"), stamped
-/// with the end of the window the file reports.
+/// with the end of the window the file reports — and ending in the suffix of the FORMAT the
+/// file is written in ([`DELIVERED_PARQUET_OBJECT_SUFFIX`] for the columnar one), so the name
+/// says what a reader has to read it as.
 fn delivered_object_name(
     account: &str,
     region: &str,
     flow_log_id: &str,
     window_end: SystemTime,
     unique: &str,
+    file_format: &str,
 ) -> String {
     let minute = ::chrono::DateTime::<::chrono::Utc>::from(window_end).format("%Y%m%dT%H%MZ");
+    let suffix = if file_format == PARQUET_FILE_FORMAT {
+        DELIVERED_PARQUET_OBJECT_SUFFIX
+    } else {
+        DELIVERED_OBJECT_SUFFIX
+    };
     format!(
         "{account}_{DELIVERED_OBJECT_SERVICE_SEGMENT}_{region}_{flow_log_id}_{minute}_\
-         {unique}{DELIVERED_OBJECT_SUFFIX}"
+         {unique}{suffix}"
     )
 }
 
@@ -402,10 +457,39 @@ mod tests {
                 hive_compatible,
                 per_hour,
                 "abcdef01",
+                DEFAULT_FLOW_LOG_FILE_FORMAT,
             );
             assert_eq!(
                 key, expected,
                 "case {case:?}: expected the key {expected:?}, got {key:?}"
+            );
+        }
+    }
+
+    /// RULE: the file's name ends in the suffix of the FORMAT it is written in, whatever the
+    /// layout of the key above.
+    #[test]
+    fn the_file_name_ends_in_the_suffix_of_its_format() {
+        // (case, the file format in force, the suffix the name ends in)
+        let cases: [(&str, &str, &str); 3] = [
+            ("the documented default", DEFAULT_FLOW_LOG_FILE_FORMAT, ".log.gz"),
+            ("Apache Parquet", PARQUET_FILE_FORMAT, ".log.parquet"),
+            // A format the destination options could not have carried: the delivery writes the
+            // documented default rather than inventing a suffix for it.
+            ("no format this member takes", "", ".log.gz"),
+        ];
+        for (case, file_format, suffix) in cases {
+            let name = delivered_object_name(
+                "000000000000",
+                "us-west-2",
+                "fl-0123456789abcdef0",
+                at(),
+                "abcdef01",
+                file_format,
+            );
+            assert!(
+                name.ends_with(suffix),
+                "case {case:?}: expected a name ending in {suffix:?}, got {name:?}"
             );
         }
     }
@@ -442,10 +526,10 @@ mod tests {
     );
 
     /// RULE: a flow log publishes log file objects only while it is ACTIVE, its destination
-    /// type is Amazon S3, its `LogDestination` names a bucket, and its file format is the
-    /// plain-text one these objects are written in.
+    /// type is Amazon S3 and its `LogDestination` names a bucket — whichever file format its
+    /// destination options ask those objects to be written in.
     #[test]
-    fn only_an_active_plain_text_s3_flow_log_publishes_objects() {
+    fn only_an_active_s3_flow_log_publishes_objects() {
         let rows: [PublishingRow<'_>; 7] = [
             (
                 "an active flow log naming a bucket",
@@ -460,7 +544,7 @@ mod tests {
                 Some(FLOW_LOG_STATUS_ACTIVE),
                 Some(LOG_DESTINATION_TYPE_S3),
                 Some("arn:aws:s3:::flow-logs/vpc/"),
-                Some(PLAIN_TEXT_FILE_FORMAT),
+                Some(DEFAULT_FLOW_LOG_FILE_FORMAT),
                 true,
             ),
             (
@@ -468,8 +552,8 @@ mod tests {
                 Some(FLOW_LOG_STATUS_ACTIVE),
                 Some(LOG_DESTINATION_TYPE_S3),
                 Some("arn:aws:s3:::flow-logs"),
-                Some("parquet"),
-                false,
+                Some(PARQUET_FILE_FORMAT),
+                true,
             ),
             (
                 "a CloudWatch Logs flow log",
@@ -554,11 +638,81 @@ mod tests {
             ),
         ];
         for (case, records, owed) in cases {
-            let due = due_object(&view, "fl-0123456789abcdef0", "us-west-2", at(), records);
+            let due = due_object(
+                &view,
+                "fl-0123456789abcdef0",
+                "us-west-2",
+                DEFAULT_FLOW_LOG_FORMAT,
+                at(),
+                records,
+            );
             assert_eq!(
                 due.is_some(),
                 owed,
                 "case {case:?}: expected a file owed={owed}, got {due:?}"
+            );
+        }
+    }
+
+    /// RULE: the plain-text file a window is delivered as OPENS with a header line naming the
+    /// columns of the flow log's own format, and carries one record per line under it; the
+    /// columnar file carries its columns in its own schema instead.
+    #[test]
+    fn the_delivered_file_names_its_columns() {
+        use ::std::io::Read as _;
+
+        let records = vec![
+            "2 000000000000 eni-0123456789abcdef0 10.0.1.5 10.0.2.9 49152 80 6 1 40 1 2 ACCEPT OK"
+                .to_string(),
+        ];
+        // (case, the file format in force, the first line the file holds)
+        for (case, file_format) in [
+            ("the documented default", DEFAULT_FLOW_LOG_FILE_FORMAT),
+            ("Apache Parquet", PARQUET_FILE_FORMAT),
+        ] {
+            let view = FlowLog {
+                flow_log_status: Some(FLOW_LOG_STATUS_ACTIVE.to_string()),
+                log_destination_type: Some(LOG_DESTINATION_TYPE_S3.to_string()),
+                log_destination: Some("arn:aws:s3:::flow-logs".to_string()),
+                destination_options: Some(DestinationOptionsResponse {
+                    file_format: Some(file_format.to_string()),
+                    ..DestinationOptionsResponse::default()
+                }),
+                ..FlowLog::default()
+            };
+            let due = due_object(
+                &view,
+                "fl-0123456789abcdef0",
+                "us-west-2",
+                DEFAULT_FLOW_LOG_FORMAT,
+                at(),
+                records.clone(),
+            )
+            .unwrap_or_else(|| panic!("case {case:?}: the window owes a file"));
+            let (body, _) = delivered_object_body(&due)
+                .unwrap_or_else(|| panic!("case {case:?}: the file must have bytes"));
+            if file_format == PARQUET_FILE_FORMAT {
+                assert_eq!(
+                    body.get(..4),
+                    Some(b"PAR1".as_slice()),
+                    "case {case:?}: expected a Parquet file, got {:?}",
+                    body.get(..4)
+                );
+                continue;
+            }
+            let mut decoded = String::new();
+            ::flate2::read::GzDecoder::new(body.as_slice())
+                .read_to_string(&mut decoded)
+                .unwrap_or_else(|error| panic!("case {case:?}: not a gzip stream: {error}"));
+            let lines: Vec<&str> = decoded.lines().collect();
+            let expected = vec![
+                "version account-id interface-id srcaddr dstaddr srcport dstport protocol \
+                 packets bytes start end action log-status",
+                records[0].as_str(),
+            ];
+            assert_eq!(
+                lines, expected,
+                "case {case:?}: expected the header line and then the records, got {decoded:?}"
             );
         }
     }

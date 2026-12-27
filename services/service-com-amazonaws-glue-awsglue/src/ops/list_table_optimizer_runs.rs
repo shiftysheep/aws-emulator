@@ -257,23 +257,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its runs are work performed over that table's own data files, so what it did is
         // reported to a principal that may describe the table and to no other — which is also
         // why a principal holding no grant is told it was denied rather than whether an
-        // optimizer of that type is registered. Asked with no store guard held.
-        // Boxed: the decision's own state machine is large, and holding it inside this
-        // handler's would put another copy of it in every binary that links this crate.
-        let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
+        // optimizer of that type is registered. ONE decision, shared with the writes that
+        // register, configure and remove an optimizer
+        // (`crate::state::lake_formation::table_describe_refusal`), asked with no store guard
+        // held and worded with the STORED table's name, the name every other member of this
+        // answer is taken from.
+        if let Some(message) = crate::state::lake_formation::table_describe_refusal(
             &*self.engine,
             ctx,
             &region,
             &catalog_id,
-        ))
-        .await;
-        if permissions
-            .as_ref()
-            .is_some_and(|held| !held.may_describe_table(&database_name, &table_name))
+            &database_name,
+            &table_name,
+        )
+        .await
         {
-            return Err(access_denied(
-                crate::state::messages::insufficient_lake_formation_describe_table(&table_name),
-            ));
+            return Err(access_denied(message));
         }
 
         // Whether the table can carry an optimizer at all is a question about the REQUEST,

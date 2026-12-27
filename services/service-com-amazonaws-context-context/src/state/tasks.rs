@@ -458,20 +458,20 @@ impl ComAmazonawsContextContextState {
         &mut self,
         identifier: &str,
         task_id: &str,
-        region: &str,
         now: SystemTime,
     ) -> Result<ReportedTask, TaskCancelRejection> {
         self.settle_tasks(now);
-        let Some(agent_context) = self.settled_agent_context(identifier, now) else {
-            return Err(TaskCancelRejection::NotFound(agent_context_not_found(
-                region, identifier,
-            )));
-        };
-        let agent_context_id = agent_context.id.clone();
+        // The resource this request addresses is the TASK, so a miss is refused about
+        // the task the request named, whether the store misses the task itself or the
+        // agent context it would be held under: an agent context this account does not
+        // hold holds no task either.
+        let agent_context_id = self
+            .settled_agent_context(identifier, now)
+            .map(|agent_context| agent_context.id.clone());
         // A task is held under the agent context it imports into, so one addressed
         // under any other agent context is a task this request names nothing of.
         let stopping = match self.tasks.get_mut(task_id) {
-            Some(task) if task.agent_context_id == agent_context_id => {
+            Some(task) if Some(&task.agent_context_id) == agent_context_id.as_ref() => {
                 match task.status.as_str() {
                     // "Cancels a task that is PENDING or IN_PROGRESS. The task moves
                     // to CANCELLING, and then to CANCELLED when it stops."

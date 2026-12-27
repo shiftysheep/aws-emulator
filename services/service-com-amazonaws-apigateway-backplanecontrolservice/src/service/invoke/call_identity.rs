@@ -35,6 +35,11 @@ const CLIENT_REQUEST_ID_HEADER: &str = "x-amzn-requestid";
 /// The response header API Gateway reports the EXTENDED request id in: the id of the request
 /// as the ENDPOINT named it, which is why it is reported separately from the one above — a
 /// client reads a call's unambiguous id off this header whatever it stated for itself.
+///
+/// The value is the endpoint's own TRACE TOKEN rather than a request id of the form every
+/// other AWS answer carries, and the two are told apart by their form: a short base64 word
+/// ([`minted_extended_request_id`]) beside the 8-4-4-4-12 id under
+/// [`CLIENT_REQUEST_ID_HEADER`].
 const EXTENDED_REQUEST_ID_HEADER: &str = "x-amz-apigw-id";
 
 /// Emulator resource guard, NOT an AWS quota: the longest id a request may state for itself.
@@ -43,6 +48,27 @@ const EXTENDED_REQUEST_ID_HEADER: &str = "x-amz-apigw-id";
 /// header the answer carries, so a caller-chosen value is bounded before it is carried
 /// anywhere — a request that states a longer one is named by a minted id instead.
 const MAX_STATED_REQUEST_ID_CHARS: usize = 256;
+
+/// How many bytes the EXTENDED request id is drawn as before it is written out.
+///
+/// API Gateway's own extended id is a SHORT token rather than a UUID: it is written in the
+/// URL-safe base64 alphabet, sixteen characters long, the last of them the one padding
+/// character a group of eleven bytes leaves (eleven bytes are fifteen base64 characters plus
+/// one pad). The width is the HEADER's published form rather than one run's value, so it is
+/// drawn at exactly that many bytes — 88 bits, far more than enough that no two calls of this
+/// process are named alike.
+const EXTENDED_REQUEST_ID_BYTES: usize = 11;
+
+/// One id of the form [`EXTENDED_REQUEST_ID_HEADER`] carries, drawn for this call alone.
+///
+/// Drawn rather than derived: nothing the request carried, and nothing about the records it
+/// reached, decides which call this is — that is what makes it the id a caller can quote back
+/// about one invoke.
+fn minted_extended_request_id() -> String {
+    let mut drawn = [0u8; EXTENDED_REQUEST_ID_BYTES];
+    ::rand::Rng::fill(&mut ::rand::rng(), &mut drawn[..]);
+    ::base64::Engine::encode(&::base64::engine::general_purpose::URL_SAFE, drawn)
+}
 
 /// The two ids one invoke of this plane is named by: see the module docs.
 #[derive(Debug, Clone)]
@@ -65,7 +91,7 @@ impl CallIds {
         Self {
             request_id: stated_request_id(req)
                 .unwrap_or_else(::service_common::query_error_envelope::new_request_id),
-            extended_request_id: ::service_common::query_error_envelope::new_request_id(),
+            extended_request_id: minted_extended_request_id(),
         }
     }
 }
@@ -119,6 +145,43 @@ mod tests {
                 .expect("the test's own header value is one a request can carry");
         }
         req
+    }
+
+    /// Whether `id` is written as the trace token the extended-id header carries: the
+    /// sixteen URL-safe base64 characters a group of eleven bytes is written as, the last of
+    /// them that group's one padding character.
+    fn is_extended_request_id(id: &str) -> bool {
+        id.len() == 16
+            && id.ends_with('=')
+            && id[..15]
+                .bytes()
+                .all(|glyph| glyph.is_ascii_alphanumeric() || glyph == b'-' || glyph == b'_')
+    }
+
+    /// RULE: the extended id is the endpoint's own TRACE TOKEN — a short base64 word rather
+    /// than a request id's 8-4-4-4-12 form — and no two calls are named by one.
+    #[test]
+    fn the_extended_id_is_a_short_base64_token() {
+        let mut seen = std::collections::BTreeSet::new();
+        for repeat in 1..=64 {
+            let minted = CallIds::of_request(&request(None)).extended_request_id;
+            assert!(
+                is_extended_request_id(&minted),
+                "case \"repeat {repeat}\": expected a sixteen-character base64 token, got \
+                 {minted:?} of {} characters",
+                minted.len()
+            );
+            assert!(
+                !::service_common::query_error_envelope::is_request_id(&minted),
+                "case \"repeat {repeat}\": expected a token told apart from a request id, got \
+                 {minted:?}"
+            );
+            assert!(
+                seen.insert(minted.clone()),
+                "case \"repeat {repeat}\": expected a token no earlier call was named by, got \
+                 {minted:?}"
+            );
+        }
     }
 
     /// RULE: the request id is the one the REQUEST stated, where it stated one a header, a
@@ -184,9 +247,7 @@ mod tests {
             }
             // Whatever the request stated, the EXTENDED id is the endpoint's own.
             assert!(
-                ::service_common::query_error_envelope::is_request_id(
-                    &ids.extended_request_id
-                ),
+                is_extended_request_id(&ids.extended_request_id),
                 "case {case:?}: expected a minted extended request id, got {:?}",
                 ids.extended_request_id
             );

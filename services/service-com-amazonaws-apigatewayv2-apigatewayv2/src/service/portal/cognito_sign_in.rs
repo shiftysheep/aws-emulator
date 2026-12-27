@@ -118,11 +118,15 @@ pub(super) fn admit<Eng: Send + Sync + 'static>(
     let Some(cognito) = portal.authorization.cognito_config.clone() else {
         return Admission::Admitted;
     };
-    // The portal's own https URL: the address this emulator announces the portal's site at
-    // ([`Portal::site_base`], the base every URL-typed member that sends a client to the
-    // site is built on), so the grant comes back to the address the visitor is already
-    // using.
-    let portal_url = format!("https://{}", portal.site_base);
+    // The portal's own https URL: the DOMAIN this service generated for the portal
+    // (`EndpointConfigurationResponse$PortalDefaultDomainName`, held on the record's endpoint
+    // configuration), which is the one address a consumer of the portal is handed and the
+    // callback an account registers on the pool's app client — so the grant comes back to the
+    // portal's own domain, which this plane answers for.
+    let portal_url = format!(
+        "https://{}",
+        portal.endpoint_configuration.portal_default_domain_name
+    );
     let parameters = query_parameters(req.uri());
     if parameters.contains_key(ERROR_PARAMETER) {
         // "the authorization server informs the client by adding the `error` parameter to

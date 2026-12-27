@@ -90,8 +90,15 @@ impl QueueDelivery {
 
     /// Whether a visibility change to `asked` at `now` would take the record's TOTAL time in
     /// flight past the longest one delivery may hold it ([`MAX_VISIBILITY_TIMEOUT_SECONDS`]):
-    /// the span is counted from the delivery the record is in flight for, so an extension is
-    /// bounded by what is left of that record's budget rather than by its own value alone.
+    /// the limit bounds the WHOLE invisibility of one flight rather than one request's
+    /// extension, so an extension is bounded by what is left of that record's budget rather
+    /// than by its own value alone.
+    ///
+    /// What the flight has already spent of that budget is the span from the instant it began to
+    /// the later of `now` and the instant the record is currently due to become visible: a
+    /// receive that took the record for a long span has that span spent against the budget from
+    /// the moment it was granted, because the record is hidden for it, and a delivery whose span
+    /// has run out counts the time it actually held the record.
     ///
     /// Whole seconds, which is the unit the member carries and the one the refusal names; a
     /// record no delivery is outstanding for has its whole budget left.
@@ -99,11 +106,13 @@ impl QueueDelivery {
         let Some(delivered_at) = self.delivered_at else {
             return false;
         };
-        let in_flight_for = now
+        let spent = self
+            .visible_at
+            .max(now)
             .duration_since(delivered_at)
             .unwrap_or_default()
             .as_secs();
-        in_flight_for.saturating_add(asked.as_secs())
+        spent.saturating_add(asked.as_secs())
             > u64::try_from(MAX_VISIBILITY_TIMEOUT_SECONDS).unwrap_or_default()
     }
 

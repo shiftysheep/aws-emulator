@@ -134,9 +134,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetSupportPermitErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: format!(
-                            "No support permit matches '{}'.",
-                            input.support_permit_identifier
+                        message: crate::state::permit_not_found_message(
+                            &input.support_permit_identifier,
                         ),
                         resource_id: input.support_permit_identifier.clone(),
                         resource_type: crate::state::SUPPORT_PERMIT_RESOURCE_TYPE.to_string(),

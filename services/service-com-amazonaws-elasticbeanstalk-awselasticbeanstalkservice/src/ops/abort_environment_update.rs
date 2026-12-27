@@ -204,6 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::running_environment`.
         let environment_id = store
             .running_environment_id_for(
+                &region,
                 input.environment_id.as_deref(),
                 input.environment_name.as_deref(),
             )

@@ -234,14 +234,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // The tag an identifier names is held to the grammar this registry admits a tag from
-        // (`crate::state::image_tag`), the same rule wherever a tag arrives: one outside it
-        // names a parameter the API does not take, so it is refused before the repository
-        // is resolved and nothing is written for it.
-        if let Some(message) = crate::state::image_tag::identifier_refusal(&input.image_id) {
-            return Err(invalid_parameter(message));
-        }
-
         // `deprecationPeriodDays` is "required when you set status to DEPRECATED. Don't
         // specify it when you set status to ACTIVE", so the member and the status are
         // read as one pair: each status admits exactly one of the two, and the modelled
@@ -308,6 +300,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // currently points to, and the status is set on that image": the identifier is
         // resolved against what the repository holds, and the digest it resolves to is
         // what the status is written on.
+        //
+        // The TAG this identifier carries is judged by the modelled constraints alone, which
+        // were applied before this handler ran: nothing takes the single `imageId` structure
+        // apart ahead of the validating walk, so a tag outside `ImageTag`'s `@length` was
+        // already refused as that constraint, and a tag inside it is resolved here whatever
+        // characters it is built from — one no stored image carries is this lookup's miss, not
+        // a parameter refusal. The character set this registry admits a tag from
+        // (`crate::state::image_tag`) states the tags that validation is handed as values of
+        // their own (a push's tag parameter, the entries of an identifier list), not a member
+        // of this structure.
         let digest = match repository.resolve_identifier(&input.image_id) {
             Ok(image) => image.digest.clone(),
             Err(crate::state::IdentifierProblem::MissingDigestAndTag) => {

@@ -302,10 +302,9 @@ async fn assert_served(router: &MultiServiceRouter, row: &WireRow, network: &Net
         "case {case:?}: expected the scheme {expected_scheme:?} to be reported, got {}",
         read.body
     );
-    // What the load balancer publishes is the NAME its family and scheme give it where every
-    // client of it is one inside the emulated network, and the address this emulator serves it at
-    // otherwise: `Scheme` decides which clients may reach it in a real network, which prefix its
-    // name carries and which of the two values a client is handed. Both reads — the create's own
+    // What the load balancer publishes is the address this emulator serves it at, whatever its
+    // scheme: `Scheme` decides which clients may reach it in a real network and which prefix its
+    // name carries, not which kind of value a client is handed. Both reads — the create's own
     // answer and the later describe — report that one value. The whole table of published forms
     // is `load_balancer_dns_name_form.rs`.
     let mut published_values: Vec<(&str, String)> = Vec::new();
@@ -313,9 +312,7 @@ async fn assert_served(router: &MultiServiceRouter, row: &WireRow, network: &Net
         let published = body
             .text("DNSName")
             .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", body.body));
-        if row.lb_type != "gateway"
-            && !crate::load_balancer_dns_name_form::publishes_its_name(row.scheme)
-        {
+        if row.lb_type != "gateway" {
             assert!(
                 crate::load_balancer_dns_name_form::is_reachable_authority(&published),
                 "case {case:?}: {source} published {published:?}, which is no address a client \

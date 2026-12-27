@@ -304,9 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // runs nothing, so it has no deployed configuration to report.
             ConfigurationSet::Environment(environment_name) => {
                 let Some(environment) = store
-                    .environment_name_index
-                    .get(environment_name)
-                    .and_then(|environment_id| store.environments.get(environment_id))
+                    .environment_named(&region, environment_name)
                     .filter(|environment| {
                         !environment.is_terminated()
                             && environment.application_name == input.application_name

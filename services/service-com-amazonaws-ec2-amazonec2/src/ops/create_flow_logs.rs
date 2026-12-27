@@ -290,13 +290,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "This parameter is not supported for transit gateway resource types. It is
-        // required for the other resource types" (`$TrafficType`).
+        // required for the other resource types" (`$TrafficType`) — a rule about the two
+        // members TOGETHER, which the member's own absence says nothing about: whether it has
+        // to be there is decided by `ResourceType`, so a request that left it out is refused
+        // as the pair that cannot be honoured
+        // ([`state::flow_log_traffic_type_required`]) rather than as a parameter the request
+        // forgot.
         match (monitors_transit_gateway, input.traffic_type.as_deref()) {
-            (false, None) => {
-                return Err(state::missing_parameter(
-                    "The request must contain the parameter TrafficType",
-                ))
-            }
+            (false, None) => return Err(state::flow_log_traffic_type_required()),
             (true, Some(_)) => {
                 return Err(state::invalid_parameter_combination(format!(
                     "TrafficType is not supported for the resource type {resource_type}",
@@ -482,14 +483,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::DEFAULT_MAX_AGGREGATION_INTERVAL
             });
         // Both clauses ask the ONE question of whether the interval the request asked for is
-        // one this flow log may have, so they are one refusal: a value outside the documented
-        // pair, and a value the resource type does not admit.
+        // one this flow log may have, so they are one refusal — worded for the clause that
+        // withheld it: a value outside the documented pair, and a value the resource type does
+        // not admit ([`state::invalid_flow_log_aggregation_interval`]).
         let interval_is_allowed = state::FLOW_LOG_AGGREGATION_INTERVALS
             .contains(&max_aggregation_interval)
             && (!monitors_transit_gateway
                 || max_aggregation_interval == state::TRANSIT_GATEWAY_MAX_AGGREGATION_INTERVAL);
         if !interval_is_allowed {
-            return Err(state::invalid_flow_log_aggregation_interval());
+            return Err(state::invalid_flow_log_aggregation_interval(
+                monitors_transit_gateway
+                    && state::FLOW_LOG_AGGREGATION_INTERVALS
+                        .contains(&max_aggregation_interval),
+            ));
         }
 
         // "If you specify this parameter, you must include at least one field. … Specify

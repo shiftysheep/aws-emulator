@@ -30,8 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::images::{
-    catalog as published_catalog, describe, image_arn, published_image_arn, walk,
-    SAMPLE_IMAGE_NAME,
+    catalog as published_catalog, describe, image_arn, published_display_name,
+    published_image_arn, walk, SAMPLE_IMAGE_NAME,
 };
 use crate::refusal_messages::{not_found_sentence, refusal};
 use crate::stack_fleet_lifecycle::Emulator;
@@ -182,13 +182,15 @@ async fn the_catalog_carries_a_published_image_for_every_platform_and_instance_f
                     || ['_', '.', '-'].contains(&letter)),
             "case {case:?}: the name must be one a fleet can name"
         );
-        // AWS publishes an image under its own name, so its name to display is that name —
-        // the sample image's publications included, which are published under a name of
-        // their own and displayed under it, date and all.
+        // A published image is displayed under the text the catalog publishes for it: AWS
+        // publishes an operating-system base image under its own name and displays it by
+        // that name, and publishes the image that ships applications under a display text
+        // of its own ([`SAMPLE_IMAGE_DISPLAY_NAME`]).
+        let displayed = published_display_name(name);
         assert_eq!(
             image["DisplayName"].as_str(),
-            Some(name.as_str()),
-            "case {case:?}: expected DisplayName {name:?}, got {image}"
+            Some(displayed.as_str()),
+            "case {case:?}: expected DisplayName {displayed:?}, got {image}"
         );
         assert_eq!(
             image["Visibility"].as_str(),

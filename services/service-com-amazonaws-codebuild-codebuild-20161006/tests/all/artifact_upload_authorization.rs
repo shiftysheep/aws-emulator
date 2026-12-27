@@ -67,9 +67,10 @@ const OTHER_ACCOUNT: &str = "123456789012";
 
 /// One emulator carrying IAM, CloudWatch Logs, Amazon S3 and CodeBuild over ONE shared engine.
 ///
-/// `pub(crate)`: the suite that pins WHERE a build's output objects land
-/// (`super::build_artifact_namespace`) needs the same four services over one engine, so it
-/// shares this harness rather than growing a second copy of it.
+/// `pub(crate)`: two sibling suites need the same four services over one engine, so they drive
+/// this assembly rather than growing a second copy of it — the one that pins WHERE a build's
+/// output objects land (`super::build_artifact_namespace`), and the one that pins WHICH PROJECT
+/// a grant on the build's role resolves to (`super::project_arn_policy_variable_grant`).
 pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();

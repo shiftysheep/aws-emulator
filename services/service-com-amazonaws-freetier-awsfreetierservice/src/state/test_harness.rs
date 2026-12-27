@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use ::serde_json::Value;
+use ::serde_json::{json, Value};
 use ::smithy_server_runtime::MultiServiceRouter;
 
 /// The `X-Amz-Target` prefix: the service shape's name,
@@ -30,6 +30,21 @@ pub(super) fn harness() -> (MultiServiceRouter, Arc<::engine::InMemoryEngine>) {
 
 /// Send one awsJson1_0 request, requiring success, and answer its body.
 pub(super) async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+    let (status, payload) = call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {operation} {body}: expected HTTP 200, got {status} with {payload}"
+    );
+    payload
+}
+
+/// Send one awsJson1_0 request and answer its status and body, whatever they are — the
+/// request a module about a REFUSAL drives, built and dispatched exactly as [`ok`]'s is.
+pub(super) async fn call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = ::http::Request::builder()
         .method("POST")
         .uri("/")
@@ -54,9 +69,47 @@ pub(super) async fn ok(router: &MultiServiceRouter, operation: &str, body: &Valu
     } else {
         ::serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
+    (status, payload)
+}
+
+/// The `message` of one request refused `400 ValidationException` — the refusal every module
+/// about this service's clause wording reads, so none of them spells that reading twice.
+pub(super) async fn refusal_message(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> String {
+    let (status, payload) = call(router, operation, body).await;
     assert_eq!(
-        status, 200,
-        "case {operation} {body}: expected HTTP 200, got {status} with {payload}"
+        status, 400,
+        "case {case}: expected HTTP 400 from {operation}, got {status} with {payload}"
     );
-    payload
+    let code = payload["__type"]
+        .as_str()
+        .unwrap_or_default()
+        .rsplit(['#', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        code, "ValidationException",
+        "case {case}: expected a ValidationException from {operation}, got {payload}"
+    );
+    payload["message"].as_str().unwrap_or_default().to_string()
+}
+
+/// One stored activity's id, read off the listing, so a module probing a member of the detail
+/// reader carries an id satisfying `activityId`'s own constraints.
+pub(super) async fn one_activity_id(router: &MultiServiceRouter) -> String {
+    let listing = ok(router, "ListAccountActivities", &json!({"maxResults": 1})).await;
+    listing["activities"][0]["activityId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case harness: the account holds activities, got {listing}"))
+        .to_string()
+}
+
+/// One `Dimensions` comparison as a `GetFreeTierUsage` filter expression.
+pub(super) fn comparison(key: &str, values: &[&str], match_options: &[&str]) -> Value {
+    json!({"Dimensions": {"Key": key, "Values": values, "MatchOptions": match_options}})
 }

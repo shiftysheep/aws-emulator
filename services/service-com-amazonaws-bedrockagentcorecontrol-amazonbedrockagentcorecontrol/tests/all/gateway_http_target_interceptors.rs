@@ -309,7 +309,7 @@ pub(crate) async fn create_function(router: &MultiServiceRouter, name: &str, sou
 ///
 /// A function URL reaches the function only where the function's own resource policy admits
 /// the call, so the grant that makes this one public is part of standing it up.
-async fn create_function_url(router: &MultiServiceRouter, function: &str) -> String {
+pub(crate) async fn create_function_url(router: &MultiServiceRouter, function: &str) -> String {
     let created = call(
         router,
         "lambda",
@@ -362,6 +362,23 @@ pub(crate) async fn create_gateway(
     if exclude_response_body {
         input["payloadFilter"] = json!({"exclude": [{"field": "RESPONSE_BODY"}]});
     }
+    create_gateway_configured(router, name, interceptor_arn, points, input).await
+}
+
+/// Create a gateway carrying one interceptor configuration whose `inputConfiguration` is
+/// `input_configuration`, and answer `(gatewayId, gatewayUrl)` once it is READY to take a
+/// target.
+///
+/// The whole input configuration is the caller's, because what it states — whether the request
+/// headers are passed, and which payload field the filter excludes — is a dimension the rules
+/// about the interceptor's input generalise over.
+pub(crate) async fn create_gateway_configured(
+    router: &MultiServiceRouter,
+    name: &str,
+    interceptor_arn: &str,
+    points: Value,
+    input_configuration: Value,
+) -> (String, String) {
     let created = call(
         router,
         "bedrock-agentcore",
@@ -375,7 +392,7 @@ pub(crate) async fn create_gateway(
             "interceptorConfigurations": [{
                 "interceptor": {"lambda": {"arn": interceptor_arn}},
                 "interceptionPoints": points,
-                "inputConfiguration": input,
+                "inputConfiguration": input_configuration,
             }],
         }),
     )
@@ -391,7 +408,12 @@ pub(crate) async fn create_gateway(
 }
 
 /// Add the passthrough target the rows address, forwarding to `endpoint`.
-async fn create_target(router: &MultiServiceRouter, gateway_id: &str, name: &str, endpoint: &str) {
+pub(crate) async fn create_target(
+    router: &MultiServiceRouter,
+    gateway_id: &str,
+    name: &str,
+    endpoint: &str,
+) {
     let created = call(
         router,
         "bedrock-agentcore",

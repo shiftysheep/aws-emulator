@@ -55,7 +55,8 @@
 
 use service_com_amazonaws_s3_amazons3::state::{
     overlapping_prefixes_message, rule_id_length_message, AND_OPERATOR_ONE_PREFIX_MESSAGE,
-    DELETE_MARKERS_WITH_TAG_FILTER_MESSAGE, EMPTY_TAG_KEY_MESSAGE, EVENT_THRESHOLD_REQUIRED_MESSAGE,
+    DELETE_MARKERS_WITH_TAG_FILTER_MESSAGE, EMPTY_TAG_KEY_MESSAGE,
+    EVENT_THRESHOLD_REQUIRED_MESSAGE, EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE,
     FOREIGN_DESTINATION_OWNER_MESSAGE, INVALID_ARGUMENT_CODE, INVALID_DESTINATION_ACCOUNT_MESSAGE,
     INVALID_EVENT_THRESHOLD_MINUTES_MESSAGE, INVALID_REQUEST_CODE, INVALID_TIME_MINUTES_MESSAGE,
     MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE, MAX_REPLICATION_DOCUMENT_DEPTH,
@@ -528,14 +529,36 @@ fn rows() -> Vec<Case> {
             outcome: Outcome::malformed_xml(),
         },
         Case {
+            // The other side of the pairing, which the sentence states both ways to satisfy: the
+            // control is measured and reported by metrics, so one named with no `Metrics` block at
+            // all asks for a control nothing measures.
+            case: "the time control with no metrics beside it",
+            rules: vec![Rule::identified("rtc-no-metrics").with_destination_members(
+                &replication_time(ENABLED, "<Minutes>15</Minutes>"),
+            )],
+            outcome: Outcome::invalid_request(REPLICATION_TIME_AND_METRICS_MESSAGE),
+        },
+        Case {
             // The threshold is the TIME CONTROL's: a block stating one where the destination
-            // states no control states a threshold nothing is measured against — while metrics on
-            // their own, with no threshold, are a setting of their own and are stored (the row
-            // below).
+            // states no ENABLED control states a threshold nothing is measured against, which is
+            // a value that member may not carry there — while metrics on their own, with no
+            // threshold, are a setting of their own and are stored (the row below).
             case: "replication metrics with an event threshold and no time control",
             rules: vec![Rule::identified("metrics-alone")
                 .with_destination_members(&metrics(ENABLED, threshold))],
-            outcome: Outcome::invalid_request(REPLICATION_TIME_AND_METRICS_MESSAGE),
+            outcome: Outcome::invalid_argument(EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE),
+        },
+        Case {
+            // The same rule over the other way a destination states no enabled control: one that
+            // is there and DISABLED measures nothing either.
+            case: "replication metrics with an event threshold beside a disabled time control",
+            rules: vec![Rule::identified("metrics-threshold-control-disabled")
+                .with_destination_members(&format!(
+                    "{}{}",
+                    replication_time("Disabled", "<Minutes>15</Minutes>"),
+                    metrics(ENABLED, threshold)
+                ))],
+            outcome: Outcome::invalid_argument(EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE),
         },
         Case {
             case: "replication metrics on their own, enabling metrics without the time control",

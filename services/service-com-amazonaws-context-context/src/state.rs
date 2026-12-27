@@ -771,12 +771,20 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsContextContextState>)
 }
 
-/// A stored instant as the modelled `Timestamp`.
+/// A stored instant as the modelled `Timestamp`, at the resolution this service
+/// reports an instant in: WHOLE epoch seconds.
+///
+/// Every `Timestamp` member of this model is a second-resolution instant — the date and
+/// time something happened — so the value a response carries is the whole second it
+/// happened in, encoded as the protocol's epoch timestamp rather than as a number
+/// carrying a sub-second fraction this API publishes no resolution for. A client that
+/// reads the member as an integer epoch, or compares, hashes or round-trips it, then
+/// reads back exactly the instant the store holds.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    ::aws_smithy_types::DateTime::from_secs(i64::try_from(since_epoch.as_secs()).unwrap_or(0))
 }
 
 /// The region this request was signed for, defaulting to [`DEFAULT_REGION`].

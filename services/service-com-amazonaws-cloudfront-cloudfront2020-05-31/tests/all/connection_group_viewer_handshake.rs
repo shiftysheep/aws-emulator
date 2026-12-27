@@ -39,8 +39,8 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, create_distribution, edge_listener_authority, emulator, emulator_with_engine, Answer,
-    API_VERSION, POLL_INTERVAL, READY_DEADLINE,
+    call, connection_group_listener_authority, create_distribution, edge_listener_authority,
+    emulator_with_engine, Answer, API_VERSION, POLL_INTERVAL, READY_DEADLINE,
 };
 use crate::distribution_tenant_lifecycle::{
     create_distribution_tenant, encode_label, escape, managed_certificate_request,
@@ -192,9 +192,9 @@ async fn awaited_routable_domain(router: &MultiServiceRouter, domain: &str) {
 /// viewer is ever handed a session for a name the edge presents no certificate for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_routing_endpoint_serves_the_tls_of_the_tenant_domains_it_routes_and_no_other_name() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let distribution = multi_tenant_distribution(&router, "ref-handshake-serves").await;
-    let (routing_group, routed_endpoint, _) = created_group(
+    let (routing_group, _, _) = created_group(
         &router,
         &Create {
             case: "the group the tenants are routed through",
@@ -203,7 +203,7 @@ async fn a_routing_endpoint_serves_the_tls_of_the_tenant_domains_it_routes_and_n
         },
     )
     .await;
-    let (other_group, _other_endpoint, _) = created_group(
+    let (other_group, _, _) = created_group(
         &router,
         &Create {
             case: "another group, routing a tenant of its own",
@@ -212,6 +212,14 @@ async fn a_routing_endpoint_serves_the_tls_of_the_tenant_domains_it_routes_and_n
         },
     )
     .await;
+    // The address the group's tenants are SERVED at, which is what a viewer dials: the group's
+    // own published value is the DNS name its tenants' domains are pointed at, and where that
+    // name is served is no modelled member ([`crate::published_routing_endpoint`]).
+    let routed_endpoint = connection_group_listener_authority(
+        &engine,
+        "the group the tenants are routed through",
+        &routing_group,
+    );
 
     // Two tenants of the group under test, each claiming a domain of its own: the address holds
     // a certificate for both, so neither is a single-name special case. The rows differ in the
@@ -279,7 +287,7 @@ async fn a_routing_endpoint_serves_the_tls_of_the_tenant_domains_it_routes_and_n
 
     for (case, asked_for) in [
         (
-            "the routing endpoint itself, asking for no name",
+            "the address the group is served at itself, asking for no name",
             format!("https://{routed_endpoint}{}", viewer_path()),
         ),
         (
@@ -312,9 +320,9 @@ async fn a_routing_endpoint_serves_the_tls_of_the_tenant_domains_it_routes_and_n
 /// HTTP by nothing of a distribution.
 #[tokio::test]
 async fn the_clear_text_half_of_a_routing_endpoint_still_answers_over_http() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let distribution = multi_tenant_distribution(&router, "ref-handshake-clear").await;
-    let (routing_group, routed_endpoint, _) = created_group(
+    let (routing_group, _, _) = created_group(
         &router,
         &Create {
             case: "the group the tenant is routed through",
@@ -323,6 +331,11 @@ async fn the_clear_text_half_of_a_routing_endpoint_still_answers_over_http() {
         },
     )
     .await;
+    let routed_endpoint = connection_group_listener_authority(
+        &engine,
+        "the group the tenant is routed through",
+        &routing_group,
+    );
     let domain = "clear.handshake.example";
     tenant_claiming(
         &router,
@@ -346,7 +359,7 @@ async fn the_clear_text_half_of_a_routing_endpoint_still_answers_over_http() {
          {served:?}"
     );
 
-    // The routing endpoint addressed in the clear is still answered by the address itself: no
+    // The address addressed in the clear is still answered by the address itself: no
     // certificate is presented and no name is asked for on that half, so there is no handshake
     // to refuse and the answer is the one this address gives a host it routes nowhere.
     let unrouted = dial_as(&routed_endpoint, "GET", &viewer_path(), &routed_endpoint).await;

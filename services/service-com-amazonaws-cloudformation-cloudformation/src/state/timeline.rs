@@ -100,9 +100,8 @@ pub struct PlannedEvent {
     pub status: String,
     /// `StackEvent$ResourceStatusReason`.
     pub reason: Option<String>,
-    /// `StackEvent$DetailedStatus`, which only the record that reports a resource's
-    /// configuration applied carries ([`super::detailed_status`]); every other record of a
-    /// walk reports none.
+    /// `StackEvent$DetailedStatus`, which no record of a walk carries: a resource transition
+    /// reports no stage of its own ([`super::detailed_status`]).
     pub detailed_status: Option<&'static str>,
     /// `StackEvent$ResourceProperties`.
     pub resource_properties: Option<String>,

@@ -25,6 +25,9 @@ use super::*;
 ///   `SecondaryAddresses` reports "all secondary addresses that are associated
 ///   with a main address" and `MainAddress` the other way round, which only a
 ///   building the data holds several addresses of can answer.
+/// * Street CROSSINGS on streets the catalog addresses places along, because
+///   `Intersections` reports "all Intersections that are near the provided
+///   address" and only a record of the crossing itself can answer that.
 /// * SEVERAL places per business chain and per category inside one area, so a page
 ///   of N results and a category search have something to fill them with.
 /// * Places at VARIED distances around each anchor position, so a `QueryRadius`
@@ -727,6 +730,59 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             PLACE_TYPE_SECONDARY_ADDRESS,
             [-122.336_570, 47.608_560],
             suite("Ste", "2500"),
+        )
+        .in_time_zone(pacific),
+    ]);
+
+    // --- The street CROSSINGS the catalog holds, each a place of its own.
+    //
+    // "All Intersections that are near the provided address"
+    // (`GeocodeResultItem$Intersections`) are places, each with its own handle,
+    // title, address and position, so the data holds a record per crossing —
+    // addressed by the streets that cross there rather than by a street and a
+    // number ([`AddressRecord::intersection`]) — and a result reports the ones
+    // near it ([`ComAmazonawsGeoplacesPlacesserviceState::intersections_of`]).
+    //
+    // They stand on streets the catalog already holds addresses on, at the
+    // crossings those streets really make, so the crossings reported near an
+    // address are the ones a traveller to that address would cross: two along
+    // Pennsylvania Avenue either side of the Washington addresses, and one where
+    // Broad Street crosses Fifth Avenue beside the Seattle ones.
+    places.extend([
+        PlaceRecord::new(
+            "Pennsylvania Ave NW & 17th St NW",
+            PLACE_TYPE_INTERSECTION,
+            [-77.038_700, 38.898_300],
+            crossing_in(
+                &washington,
+                &["Pennsylvania Ave NW", "17th St NW"],
+                "20006",
+                None,
+            ),
+        )
+        .in_time_zone(eastern),
+        PlaceRecord::new(
+            "Pennsylvania Ave NW & 15th St NW",
+            PLACE_TYPE_INTERSECTION,
+            [-77.033_400, 38.897_500],
+            crossing_in(
+                &washington,
+                &["Pennsylvania Ave NW", "15th St NW"],
+                "20005",
+                None,
+            ),
+        )
+        .in_time_zone(eastern),
+        PlaceRecord::new(
+            "Broad St & 5th Ave N",
+            PLACE_TYPE_INTERSECTION,
+            [-122.348_600, 47.620_000],
+            crossing_in(
+                &seattle,
+                &["Broad St", "5th Ave N"],
+                "98109",
+                Some("Lower Queen Anne"),
+            ),
         )
         .in_time_zone(pacific),
     ]);

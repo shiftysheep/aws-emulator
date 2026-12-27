@@ -38,7 +38,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::kafka_harness::{pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION};
+use crate::kafka_harness::{
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+};
 
 /// The whole message Amazon MSK answers a reference it resolves no resource for with
 /// (the apostrophe is U+2019, as the service writes it). Written out here rather than
@@ -248,6 +250,10 @@ async fn an_absent_cluster_of_this_account_is_reported_absent_by_every_operation
         "case \"deleted\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous: the cluster stays resolvable in `DELETING` until
+    // the clock owes its removal, so the absence the rows below are about is
+    // waited for rather than assumed.
+    poll_until_deleted(&emulator, &deleted, "deleted").await;
 
     // Every way this endpoint holds no cluster under a well-formed cluster ARN of the
     // caller's own account, as `(case, ARN, the endpoint's Region)`.

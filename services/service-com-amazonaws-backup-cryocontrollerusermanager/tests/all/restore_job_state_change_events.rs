@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::job_state_change_events::{
     delivered, given_queue, given_rule, of_type, BACKUP_JOB_STATE_CHANGE, COMPLETED, EVENT_SOURCE,
 };
-use crate::recovery_point_deletion::start_point;
+use crate::recovery_point_deletion::completed_point;
 use crate::restore_job::{drop_table, source_table};
 use crate::vault_and_backup_job::{call, create_vault, string_at, ACCOUNT, REGION};
 
@@ -63,10 +63,6 @@ const VAULT: &str = "restore-events-source";
 /// Backup event can match.
 const MATCHING_RULE: &str = "restore-job-events";
 const OTHER_RULE: &str = "unrelated-events";
-
-/// Longer than a backup job's settle span, so the recovery point a restore reads is one
-/// whose backup has finished.
-const PAST_BACKUP_SETTLE: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// Longer than a restore job's settle span, so the terminal status the clock owes a started
 /// restore has already fallen due — and the in-process clock pump has had the chance to
@@ -195,9 +191,9 @@ async fn settled_point(router: &MultiServiceRouter, case: &str, table_arn: &str)
         status, 200,
         "case {case:?}: CreateBackupVault answered {status} {created:?}"
     );
-    let point = start_point(router, VAULT, table_arn, None).await;
-    ::tokio::time::sleep(PAST_BACKUP_SETTLE).await;
-    point
+    // The point a restore reads is one whose backup has finished, so it is looked at again
+    // until it reports the completion the clock owes it.
+    completed_point(router, VAULT, table_arn).await
 }
 
 /// One row of the pattern table: the rule's pattern, and whether a restore job's move is

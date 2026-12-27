@@ -10,10 +10,12 @@
 //! `LocationUri`, and a request that names none takes the file system's root directory,
 //! which `Subdirectory`'s own documentation states is the default.
 //!
-//! Nothing is stored before the file system the request references is resolved against the
-//! service that OWNS file systems ([`crate::state::fsx_file_system`]): a reference Amazon FSx
-//! reports it does not hold is refused with the one modelled client error, because a location
-//! on a file system nobody created could never be read or written by a transfer.
+//! Nothing is stored before the resources the request references are resolved against the
+//! services that OWN them: a file system Amazon FSx reports it does not hold
+//! ([`crate::state::fsx_file_system`]), or a security group Amazon EC2 reports it does not hold
+//! ([`crate::state::security_groups`]), is refused with the one modelled client error, because
+//! a location on a file system nobody created, or reached only through a group that is gone,
+//! could never be read or written by a transfer.
 //!
 //! ## Shape of an operation
 //!
@@ -198,6 +200,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
             .into());
+        }
+
+        // The same pre-flight for the OTHER resource the request references: the groups
+        // `SecurityGroupArns` names are resources of Amazon EC2 — "security groups that provide
+        // access to your FSx for Lustre file system" — so a group that service reports it does
+        // not hold is one no transfer could ever connect through, and the create is refused
+        // before anything is stored
+        // ([`crate::state::security_groups::absent_security_group`]). An answer Amazon EC2 did
+        // not give establishes nothing.
+        if let Some(refusal) = crate::state::security_groups::absent_security_group(
+            ctx.callback(),
+            &region,
+            &input.security_group_arns,
+        )
+        .await
+        {
+            return Err(
+                CreateLocationFsxLustreErrorModeled::InvalidRequestException(refusal).into(),
+            );
         }
 
         // The mount path in force: the one the request asked for, or the file system's

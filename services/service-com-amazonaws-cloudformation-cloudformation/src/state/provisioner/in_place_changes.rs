@@ -117,12 +117,24 @@ impl Provisioner {
             Self::SsmDocument => update_ssm_document(ctx, region, resource, declared)
                 .await
                 .map(Some),
-            // `UpdateMaintenanceWindowTask` changes a registered task where it stands,
-            // addressed by the window and the id the register minted, so a changed declaration
-            // reaches that service as a change to the same task.
-            Self::SsmMaintenanceWindowTask => {
-                ssm_maintenance_windows::update_ssm_maintenance_window_task(
-                    ctx, region, resource, declared,
+            // Each of the three maintenance-window types has a call of that service's own that
+            // changes the resource where it stands — `UpdateMaintenanceWindow`,
+            // `UpdateMaintenanceWindowTarget` and `UpdateMaintenanceWindowTask` — so a changed
+            // declaration of one reaches that service as a change to the SAME window, target or
+            // task, which keeps the id the stack published and leaves everything registered with
+            // a window registered. One arm for the three: the three changes are one shape, so
+            // one call is made of them
+            // ([`ssm_maintenance_windows::update_ssm_maintenance_window_resource`]), BOXED for
+            // the reason the create's own arms are — that call's future is the owning service's
+            // whole handler, and holding it inline in this match's future is what grows the
+            // deployment walk that awaits it.
+            Self::SsmMaintenanceWindow
+            | Self::SsmMaintenanceWindowTarget
+            | Self::SsmMaintenanceWindowTask => {
+                Box::pin(
+                    ssm_maintenance_windows::update_ssm_maintenance_window_resource(
+                        ctx, region, self, resource, declared,
+                    ),
                 )
                 .await
                 .map(Some)
@@ -139,6 +151,15 @@ impl Provisioner {
             // policy the id already names, under the hash of the version in force.
             Self::SsmResourcePolicy => {
                 ssm_resource_policies::update_ssm_resource_policy(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            // `PutLoggingConfiguration` "completely replaces any mutable specifications that
+            // you already have for a logging configuration with the ones that you provide to
+            // this call", so it is this type's update as well as its create, addressed by the
+            // web ACL the configuration is in front of.
+            Self::Wafv2LoggingConfiguration => {
+                wafv2_logging::update_wafv2_logging_configuration(ctx, region, resource, declared)
                     .await
                     .map(Some)
             }
@@ -2325,6 +2346,14 @@ impl Provisioner {
             // reconciled.
             Self::AiOpsInvestigationGroup => {
                 retag_investigation_group(ctx, region, resource, declared, propagated).await
+            }
+            // A support permit's tags are AWS Support Authorization's own `TagResource` and
+            // `UntagResource`: `CreateSupportPermit`'s `tags` map applies to the permit that
+            // call creates, and that service publishes no update of a permit at all, so this is
+            // where the set a carried-forward permit is to end up carrying is reconciled — by
+            // the ARN it is stored under, which is the resource's physical id.
+            Self::SupportAuthZSupportPermit => {
+                retag_support_permit(ctx, region, resource, declared, propagated).await
             }
             // Either Amazon VPC Lattice resource's tags are that service's own `TagResource`
             // and `UntagResource`: each create's `tags` map applies to the resource that call

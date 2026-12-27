@@ -382,9 +382,7 @@ async fn a_publication_is_admitted_only_by_the_current_revision() {
         let (status, code, message) =
             publish_refusal(&wire, case, &publish_input(&created.id, &revision, None)).await;
         let expected = format!(
-            "The revisionId {revision} doesn't match the current revision of curation \
-             policy {}. Read the curation policy to get its current revisionId, and then \
-             retry the request.",
+            "Revision conflict on policy {} (expected revisionId={revision})",
             created.id
         );
         assert_eq!(

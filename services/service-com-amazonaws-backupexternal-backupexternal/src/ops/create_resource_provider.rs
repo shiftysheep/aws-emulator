@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateResourceProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateResourceProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateResourceProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints the RESOURCE PROVIDER a request asks for on the appliance its `ApplianceArn` names,
+//! and persists it ([`crate::state::ResourceProvider`]), so `GetResourceProvider` and
+//! `StartResourceProviderSync` answer out of the same record this create wrote. The provider
+//! is created `SYNCING`: creating one starts the synchronisation of its resource targets, and
+//! the clock owes it `SYNC_COMPLETED` a span later.
+//!
+//! An `ApplianceArn` this emulator holds no appliance for is REFUSED (404
+//! `ResourceNotFoundException`), an appliance on its way out is refused (409
+//! `ConflictException`), a `ProviderConfiguration` that is not the configuration of the
+//! requested `ProviderType` is refused (400 `ValidationException`), and a create past this
+//! emulator's provider ceiling is refused (402 `ServiceQuotaExceededException`) — each with
+//! nothing stored.
 //!
 //! ## Shape of an operation
 //!
@@ -104,10 +108,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `CreateResourceProviderError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#CreateResourceProvider")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#CreateResourceProvider",
+    extra_errors = [
+        "ResourceNotFoundException",
+        "ConflictException",
+        "ValidationException",
+        "InternalServerException"
+    ]
+)]
 #[derive(Debug)]
 pub enum CreateResourceProviderErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -161,18 +177,200 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateResourceProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateResourceProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateResourceProvider"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateResourceProviderError::from(
+                CreateResourceProviderErrorModeled::InternalServerException(store_unavailable()),
+            )
+        })?;
+        // The provider belongs to the Region this request was signed for: that is the Region
+        // its ARN names, the Region the appliance it is created on belongs to, and the only
+        // scope its `ClientToken` resolves in.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+        let now_at = ::std::time::SystemTime::now();
+
+        // A tag key identifies at most one tag, so both tag maps a create carries are stored
+        // keyed by key: a request naming one key twice asks for one tag holding its last
+        // value.
+        let tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+        let target_tags_on_create: ::std::collections::BTreeMap<String, String> = input
+            .target_tags_on_create
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        // A tag KEY is the one constrained leaf the validating walk in front of this handler
+        // reports nothing about, so `TagKey`'s own constraints are applied here for EVERY map
+        // of them this request carries, before anything is minted
+        // ([`crate::state::tag_key_refusal`]). Each map's own `@length` and its VALUES'
+        // constraints are the walk's, so nothing of them is re-applied.
+        for (member_path, map) in [
+            (crate::state::TAGS_MEMBER_PATH, &tags),
+            (TARGET_TAGS_ON_CREATE_MEMBER_PATH, &target_tags_on_create),
+        ] {
+            if let Some(refusal) = crate::state::tag_key_refusal(member_path, map) {
+                return Err(CreateResourceProviderErrorModeled::ValidationException(refusal).into());
+            }
+        }
+
+        // The tag set the provider would hold is bounded by the per-resource user-tag quota as
+        // well as by the map's own `@length`, and that quota is the stricter of the two.
+        if let Some(refusal) = crate::state::user_tag_quota_refusal(tags.len()) {
+            return Err(CreateResourceProviderErrorModeled::ValidationException(refusal).into());
+        }
+
+        // "The configuration for a resource provider, ACCORDING TO ITS TYPE": the union member
+        // a request sets has to be the one the requested `ProviderType` names, because the two
+        // describe one system. The model cannot state that agreement, so it is applied here.
+        if !configuration_is_for_type(&input.provider_configuration, &input.provider_type) {
+            return Err(CreateResourceProviderErrorModeled::ValidationException(
+                invalid_parameter(
+                    "ProviderConfiguration is",
+                    &format!(
+                        "not the configuration of a {} resource provider",
+                        input.provider_type
+                    ),
+                ),
+            )
+            .into());
+        }
+
+        // What this request asked for, which is what tells a REPEAT under one `ClientToken`
+        // from a REUSE of that token with other parameters, and what the provider is built
+        // from.
+        let requested = crate::state::ProviderCreateFingerprint {
+            appliance_arn: input.appliance_arn.clone(),
+            name: input.name.clone(),
+            provider_type: input.provider_type.clone(),
+            provider_configuration: input.provider_configuration.clone(),
+            secret_configuration_arn: input.secret_configuration_arn.clone(),
+            target_configuration: input.target_configuration.clone(),
+            target_tags_on_create,
+            target_tag_keys_to_sync: input.target_tag_keys_to_sync.clone().unwrap_or_default(),
+            auto_delete_not_found_targets_after_days: input.auto_delete_not_found_targets_after_days,
+            tags,
+        };
+
+        let mut store = state.lock();
+        // Transitions the clock already owes are materialised first, so the appliance this
+        // create names is judged in the status it really stands in.
+        store.settle_all(now);
+
+        // "A unique, case-sensitive identifier that you provide to ensure that the request is
+        // idempotent": a repeat of THIS request under a token this Region has already answered
+        // under is answered with the provider that call minted, read out of the store rather
+        // than minted again, while the same token presented with OTHER parameters is not a
+        // repeat of anything and is refused with nothing written.
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if let Some(token) = client_token.as_deref() {
+            match store.resource_provider_for_client_token(&region, token, &requested) {
+                crate::state::ProviderTokenAnswer::Replay(provider) => {
+                    return Ok(CreateResourceProviderOutput {
+                        arn: provider.arn.clone(),
+                    })
+                }
+                crate::state::ProviderTokenAnswer::Reused => {
+                    return Err(CreateResourceProviderErrorModeled::ValidationException(
+                        crate::state::client_token_reused_with_other_parameters(),
+                    )
+                    .into())
+                }
+                crate::state::ProviderTokenAnswer::Unused => {}
+            }
+        }
+
+        // "Creates a resource provider ON THE SPECIFIED APPLIANCE": a provider cannot be
+        // created on an appliance this emulator does not hold in the Region the request was
+        // signed for, and one on its way out holds nothing a create could be added to.
+        let Some(appliance) = store.appliance(&region, &requested.appliance_arn) else {
+            return Err(CreateResourceProviderErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&requested.appliance_arn),
+            )
+            .into());
+        };
+        if appliance.is_leaving() {
+            return Err(CreateResourceProviderErrorModeled::ConflictException(
+                appliance_state_conflict(
+                    "create a resource provider on",
+                    &appliance.arn,
+                    &appliance.management_status,
+                    NO_REQUIRED_STATUS,
+                ),
+            )
+            .into());
+        }
+
+        // A provider this emulator has no room for is refused with the modelled quota error
+        // and nothing is stored. Checked after the idempotency lookup above, so a repeated
+        // token still gets its provider back.
+        if store.resource_provider_count() >= crate::state::MAX_RESOURCE_PROVIDERS {
+            return Err(
+                CreateResourceProviderErrorModeled::ServiceQuotaExceededException(
+                    resource_provider_quota_exceeded(crate::state::MAX_RESOURCE_PROVIDERS),
+                )
+                .into(),
+            );
+        }
+
+        // The identifier is drawn from the system's random generator; one that cannot be read
+        // is a server fault, never a predictable value.
+        let Some(provider_id) = crate::state::mint_resource_provider_id() else {
+            return Err(
+                CreateResourceProviderErrorModeled::InternalServerException(store_unavailable())
+                    .into(),
+            );
+        };
+        let arn = crate::state::resource_provider_arn(&region, &requested.provider_type, &provider_id);
+
+        store.insert_resource_provider(crate::state::ResourceProvider::new(
+            arn.clone(),
+            requested,
+            client_token,
+            now,
+            now_at,
+        ));
+
+        // Answered out of the STORED record, so this create and every later read of the
+        // provider agree about its ARN.
+        let Some(provider) = store.resource_provider(&region, &arn) else {
+            return Err(
+                CreateResourceProviderErrorModeled::InternalServerException(store_unavailable())
+                    .into(),
+            );
+        };
+        Ok(CreateResourceProviderOutput {
+            arn: provider.arn.clone(),
+        })
     }
+}
+
+/// The member path a clause about the `TargetTagsOnCreate` member names: the lowerCamel
+/// spelling the validating walk reports a violation of a top-level member at, the way
+/// [`crate::state::TAGS_MEMBER_PATH`] spells the `Tags` member.
+const TARGET_TAGS_ON_CREATE_MEMBER_PATH: &str = "targetTagsOnCreate";
+
+/// Whether `configuration` is the configuration of a provider of type `provider_type`.
+///
+/// `ResourceProviderConfiguration` is "the configuration for a resource provider, according to
+/// its type", and each of its union members is named for the `ResourceProviderType` value it
+/// configures, so the two agree exactly when the member set is the one that type names.
+fn configuration_is_for_type(
+    configuration: &ResourceProviderConfiguration,
+    provider_type: &str,
+) -> bool {
+    let configured = match configuration {
+        ResourceProviderConfiguration::MssqlServer(_) => "MSSQL_SERVER",
+        ResourceProviderConfiguration::NasShare(_) => "NAS_SHARE",
+        ResourceProviderConfiguration::OracledbServer(_) => "ORACLEDB_SERVER",
+        ResourceProviderConfiguration::OracledbCluster(_) => "ORACLEDB_CLUSTER",
+        ResourceProviderConfiguration::ServerHost(_) => "SERVER_HOST",
+        ResourceProviderConfiguration::VmwareEsxi(_) => "VMWARE_ESXI",
+        ResourceProviderConfiguration::VmwareVcenter(_) => "VMWARE_VCENTER",
+    };
+    configured == provider_type
 }

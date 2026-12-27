@@ -405,8 +405,17 @@ async fn withheld_log_delivery(
     let principal =
         super::role_session_arn(role_arn, build_id).unwrap_or_else(|| role_arn.to_string());
     for action in LOG_DELIVERY_ACTIONS {
-        let Some(withheld) =
-            super::build_tools::role_withholds(callback, region, role_arn, action, stream_arn).await
+        let Some(withheld) = super::build_tools::role_withholds(
+            callback,
+            region,
+            role_arn,
+            // The project this build belongs to, which the delivery carries as its condition
+            // context: a grant on the role scoped to that project is decided against it.
+            &super::build_tools::build_project_arn(region, build_id),
+            action,
+            stream_arn,
+        )
+        .await
         else {
             continue;
         };
@@ -754,6 +763,10 @@ async fn perform<Eng: Send + Sync + 'static>(
             role_arn: role_arn.to_string(),
             principal: super::role_session_arn(role_arn, build_id)
                 .unwrap_or_else(|| role_arn.to_string()),
+            // The project this build belongs to, which the write states in its condition
+            // context: a grant on the role scoped to that project is decided against it
+            // (`super::build_tools::BuildPrincipal`).
+            project_arn: super::project_arn(region, project_name),
         });
 
     // The primary destination, and then each secondary one: the same upload, each taking

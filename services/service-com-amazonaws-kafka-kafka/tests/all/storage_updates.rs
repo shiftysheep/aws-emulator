@@ -26,7 +26,8 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_kafka_kafka::state::OPERATION_STATE_IN_PROGRESS;
 
 use crate::kafka_harness::{
-    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator,
+    Reply, ACCOUNT, REGION,
 };
 
 /// The wire values this suite expects, written out rather than imported from the
@@ -905,6 +906,9 @@ async fn each_update_records_its_own_operation() {
         "expected DeleteCluster to return 200, got {} {}",
         deleted.status, deleted.body
     );
+    // The cluster's history leaves WITH the cluster, which leaves the registry
+    // once the clock owes the removal the delete accepted.
+    poll_until_deleted(&emulator, &arn, "operation-history").await;
     for (size, operation_arn) in &operations {
         let reply = describe_operation(&emulator, operation_arn).await;
         assert_eq!(

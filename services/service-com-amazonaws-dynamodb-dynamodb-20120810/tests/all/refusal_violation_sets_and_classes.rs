@@ -3,11 +3,11 @@
 //! WHICH violation a refusal of this service names, and which error CLASS it takes — the six
 //! rules this suite drives, each over a table of requests rather than one:
 //!
-//! 1. a paged read refuses an `ExclusiveStartKey` that STATES a key element the schema being
-//!    paged does not match — one naming an attribute that schema declares no key for, one SHORT
-//!    of an element it declares, one stating a declared element in another type — with the key
-//!    schema's own mismatch clause BEHIND the invalid-token sentence on the read that details a
-//!    mismatch (`Scan`), while a token that states no element at all keeps that sentence alone;
+//! 1. a paged read refuses an `ExclusiveStartKey` that is no key of the schema being
+//!    paged — one naming an attribute that schema declares no key for, one SHORT
+//!    of an element it declares, one stating a declared element in another type — with the
+//!    one fixed invalid-token sentence, whichever read carries it and however the token differs
+//!    from that schema — a shape that states no element of it at all included;
 //! 2. a `BatchWriteItem` whose per-table write-request list runs past the 25 its shape declares
 //!    is refused by naming the MAP that list is a value of — the lowerCamel member path the
 //!    request validator builds, the map quoted, and the value shape's whole declared set;
@@ -35,7 +35,6 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::coral_value_rendering::attribute_value;
 use crate::emulator::{
     call, describe_when_active, emulator, error_code, error_type, message, ok, ACCOUNT, REGION,
 };
@@ -43,9 +42,9 @@ use crate::emulator::{
 /// The invalid-token sentence every refusal of an unusable resume token opens with.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// Those two halves, joined — the whole message such a read states.
-const START_KEY_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// The clause a read states for a `Key` member that is not the table's primary key, which a
+/// refused resume token never carries: a cursor earns the sentence above and nothing after it.
+const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The envelope that counts ONE clause.
 const ONE_CLAUSE: &str = "1 validation error detected: ";
@@ -150,9 +149,6 @@ struct Cursor {
     /// The partition a `Query`'s key condition selects, named for the schema being paged.
     partition: (&'static str, Value),
     token: Value,
-    /// Whether the token states such an element, which is what the read that details a
-    /// mismatch tells behind the invalid-token sentence.
-    states_a_mismatched_element: bool,
 }
 
 /// The rows of rule 1: every shape a cursor can take against the schema it is read through.
@@ -167,7 +163,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: solo_partition.clone(),
             token: json!({"pk": {"N": "1"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a single-key schema, an attribute it declares no key for",
@@ -175,7 +170,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: solo_partition.clone(),
             token: json!({"other": {"S": "one"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a single-key schema, a spare attribute beside the key",
@@ -183,7 +177,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: solo_partition.clone(),
             token: json!({"pk": {"S": "one"}, "spare": {"S": "x"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a single-key schema, no attribute at all",
@@ -191,7 +184,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: solo_partition,
             token: json!({}),
-            states_a_mismatched_element: false,
         },
         Cursor {
             case: "a composite schema, the sort key declared N carried as a string",
@@ -199,7 +191,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a composite schema, the sort key carried as a number set",
@@ -207,7 +198,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"NS": ["1"]}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a composite schema, the sort key left out",
@@ -215,7 +205,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"pk": {"S": "one"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a composite schema, the partition key left out",
@@ -223,7 +212,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"sk": {"N": "1"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a composite schema, a third attribute beside both keys",
@@ -231,7 +219,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: pair_partition.clone(),
             token: json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            states_a_mismatched_element: true,
         },
         Cursor {
             case: "a composite schema, no attribute at all",
@@ -239,7 +226,6 @@ fn cursors() -> Vec<Cursor> {
             index: None,
             partition: pair_partition,
             token: json!({}),
-            states_a_mismatched_element: false,
         },
         // An INDEX cursor carries both schemas' key attributes, so one short of an element is
         // no cursor of that index at all — the one shape that keeps the sentence alone on
@@ -250,7 +236,6 @@ fn cursors() -> Vec<Cursor> {
             index: Some(INDEX),
             partition: index_partition.clone(),
             token: json!({"gpk": {"S": "g"}, "gsk": {"N": "2"}, "pk": {"S": "one"}}),
-            states_a_mismatched_element: false,
         },
         Cursor {
             case: "an index cursor carrying an attribute neither schema declares",
@@ -259,13 +244,12 @@ fn cursors() -> Vec<Cursor> {
             partition: index_partition,
             token: json!({"gpk": {"S": "g"}, "gsk": {"N": "2"}, "pk": {"S": "one"},
                           "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            states_a_mismatched_element: true,
         },
     ]
 }
 
-/// RULE 1: the mismatch clause stands behind the sentence exactly for a token that states an
-/// element the schema does not match, on the read that details one.
+/// RULE 1: every token that is no key of the schema being paged earns the one fixed sentence,
+/// whichever read carries it and however the token differs from that schema.
 #[tokio::test]
 async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned_it_down() {
     let router = seeded().await;
@@ -285,16 +269,19 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 request["KeyConditionExpression"] = json!(format!("{attribute} = :p"));
                 request["ExpressionAttributeValues"] = json!({":p": value.clone()});
             }
-            // The read that DETAILS a mismatch states the clause behind the sentence; the read
-            // that states every token it cannot place invalid keeps the sentence alone.
-            let expected = match row.states_a_mismatched_element && operation == "Scan" {
-                true => START_KEY_DETAILED,
-                false => START_KEY_INVALID,
-            };
+            // Every read states the one invalid-token sentence for every token it cannot place
+            // in the schema it pages: the key schema's own mismatch clause belongs to a `Key`
+            // member and never behind this sentence.
+            let expected = START_KEY_INVALID;
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
+            );
+            assert!(
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} belongs to a `Key` member \
+                 rather than behind the invalid-token sentence, got {stated:?}"
             );
             // Whichever half it states, the message is fixed text: nothing the token named
             // reaches it.
@@ -336,15 +323,15 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
 /// gives a value of `WriteRequests`, itself `@length{min:1,max:25}`).
 const MAX_WRITE_REQUESTS: usize = 25;
 
-/// RULE 2: a per-table list outside that bound is refused by quoting the map at the member the
-/// bound belongs to.
+/// RULE 2: a per-table list PAST that bound is refused against that entry's own list, naming
+/// the path down to it and echoing nothing.
 #[tokio::test]
-async fn a_batch_write_list_past_its_bound_states_the_map_member_and_quotes_the_map() {
+async fn a_batch_write_list_past_its_bound_states_the_entry_and_echoes_nothing() {
     let router = seeded().await;
 
     // Each row: how many write requests the list carries, whether they are puts or deletes, and
-    // the key form the map holds the entry under — the clause quotes the map whichever form the
-    // key took and whatever the list holds.
+    // the key form the map holds the entry under — the clause names that entry whichever form
+    // the key took and whatever the list holds.
     let rows: [(&str, usize, bool); 4] = [
         ("one request past the bound, deletes", MAX_WRITE_REQUESTS + 1, false),
         ("one request past the bound, puts", MAX_WRITE_REQUESTS + 1, true),
@@ -368,34 +355,9 @@ async fn a_batch_write_list_past_its_bound_states_the_map_member_and_quotes_the_
             json!({"RequestItems": {PAIR: requests}}),
         )
         .await;
-        // The map as the clause quotes it: the one entry, its requests in the order the
-        // request listed them, each attribute value over the whole frame of the service's own
-        // attribute value object ([`crate::coral_value_rendering`]).
-        let rendered: Vec<String> = (0..count)
-            .map(|at| {
-                let key = format!(
-                    "{{pk={}, sk={}}}",
-                    attribute_value(&json!({"S": format!("k{at}")})),
-                    attribute_value(&json!({"N": at.to_string()}))
-                );
-                match puts {
-                    true => format!(
-                        "WriteRequest(putRequest=PutRequest(item={key}, \
-                         workloadProfileName=null), deleteRequest=null)"
-                    ),
-                    false => format!(
-                        "WriteRequest(putRequest=null, \
-                         deleteRequest=DeleteRequest(key={key}, workloadProfileName=null))"
-                    ),
-                }
-            })
-            .collect();
         let expected = format!(
-            "{ONE_CLAUSE}Value '{{{PAIR}=[{}]}}' at 'requestItems' failed to satisfy \
-             constraint: Map value must satisfy constraint: [Member must have length less \
-             than or equal to {MAX_WRITE_REQUESTS}, Member must have length greater than or \
-             equal to 1]",
-            rendered.join(", ")
+            "{ONE_CLAUSE}Value at 'RequestItems.{PAIR}.member' failed to satisfy constraint: \
+             Member must have length less than or equal to {MAX_WRITE_REQUESTS}"
         );
         assert_eq!(
             stated, expected,
@@ -502,18 +464,19 @@ async fn an_update_item_lists_its_violations_in_the_order_the_service_states_the
     .await;
 }
 
-/// RULE 4: the export of a table that does not exist is told THAT, whatever else the request
-/// got wrong.
+/// RULE 4: the export of a table that does not exist is told THAT for every fault only the
+/// criteria's own LANGUAGES can find — and the SIZE of an entry of its substitution map, which
+/// is settled by reading the entry, is told whichever table the request named.
 #[tokio::test]
 async fn an_export_of_a_table_that_is_not_there_is_refused_before_its_filter_is_read() {
     let router = seeded().await;
     let absent = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/NoSuchExportTable");
 
     // Each row: a `FilterSpecification` the operation would otherwise refuse — an attribute name
-    // of no characters, a substituted value map keyed by no characters, a key past the length a
-    // substitution token may carry, and a key condition over an attribute the schema declares no
-    // key for — so the rule holds whichever language the criteria were stated in.
-    let filters: [(&str, Value); 4] = [
+    // of no characters, a substituted value map keyed by no characters, and a key condition over
+    // an attribute the schema declares no key for — so the rule holds whichever language the
+    // criteria were stated in.
+    let filters: [(&str, Value); 3] = [
         (
             "a projection naming an attribute of no characters",
             json!({"ExpressionAttributeNames": {"": "pk"}}),
@@ -521,13 +484,6 @@ async fn an_export_of_a_table_that_is_not_there_is_refused_before_its_filter_is_
         (
             "a filter expression whose value map is keyed by no characters",
             json!({"FilterExpression": "pk = :p", "ExpressionAttributeValues": {"": {"S": "x"}}}),
-        ),
-        (
-            // 255 bytes is the most a substitution token may carry, the prefix included, so a
-            // token of 256 is one byte past it.
-            "a filter expression whose value map key is past the token length",
-            json!({"FilterExpression": "pk = :p",
-                   "ExpressionAttributeValues": {format!(":{}", "v".repeat(255)): {"S": "x"}}}),
         ),
         (
             "a key condition over an attribute the schema keys nothing on",
@@ -559,6 +515,42 @@ async fn an_export_of_a_table_that_is_not_there_is_refused_before_its_filter_is_
             error_type(&body),
             "com.amazonaws.dynamodb.v20120810#TableNotFoundException",
             "case {case:?}: expected the modelled error's own type, got {body}"
+        );
+    }
+
+    // THE OTHER HALF of the line: an ENTRY of the substitution map past the length a token may
+    // carry (255 bytes, the prefix included, so a token of 256 is one byte past it) is a fault
+    // of the request alone, so the same absent table earns that refusal instead of the miss.
+    for (case, filter) in [
+        (
+            "a names map key past the token length",
+            json!({"FilterExpression": format!("#{} = :p", "n".repeat(255)),
+                   "ExpressionAttributeNames": {format!("#{}", "n".repeat(255)): "pk"},
+                   "ExpressionAttributeValues": {":p": {"S": "x"}}}),
+        ),
+        (
+            "a values map key past the token length",
+            json!({"FilterExpression": format!("pk = :{}", "v".repeat(255)),
+                   "ExpressionAttributeValues": {format!(":{}", "v".repeat(255)): {"S": "x"}}}),
+        ),
+    ] {
+        let (status, body) = call(
+            &router,
+            "ExportTableToPointInTime",
+            json!({"TableArn": absent, "S3Bucket": "a-bucket",
+                   "ClientToken": format!("entry-{}", case.len()),
+                   "FilterSpecification": filter}),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str(), message(&body).as_str()),
+            (
+                400,
+                "ValidationException",
+                "Invalid Request: The expression attribute map contains a key that is too long"
+            ),
+            "case {case:?}: expected the entry-length refusal for the absent table too, got \
+             {status} with {body}"
         );
     }
 

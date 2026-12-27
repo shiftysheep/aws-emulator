@@ -38,6 +38,7 @@ pub fn mapped(
     method: Option<&MethodEntry>,
     call: &MethodRequest,
     answer: &IntegrationAnswer,
+    stated_by_the_request: &mapping_template::StatedOverrides,
 ) -> Result<IntegratedResponse, UnservedIntegration> {
     match &answer.mapping {
         // Nothing maps it: "the integration response is passed through", so the status,
@@ -63,7 +64,14 @@ pub fn mapped(
                 });
             };
             mapped_onto_a_method_response(method, selected)?;
-            rendered(method, selected, call, answer, Untemplated::TheAnswer)
+            rendered(
+                method,
+                selected,
+                call,
+                answer,
+                Untemplated::TheAnswer,
+                stated_by_the_request,
+            )
         }
         AnswerMapping::FunctionError(error) => {
             let integration = mapping_integration(method)?;
@@ -81,7 +89,14 @@ pub fn mapped(
                 });
             };
             mapped_onto_a_method_response(method, selected)?;
-            rendered(method, selected, call, answer, Untemplated::TheAnswer)
+            rendered(
+                method,
+                selected,
+                call,
+                answer,
+                Untemplated::TheAnswer,
+                stated_by_the_request,
+            )
         }
         AnswerMapping::Mock(code) => {
             let integration = mapping_integration(method)?;
@@ -115,7 +130,14 @@ pub fn mapped(
                         .to_string(),
                 });
             };
-            rendered(method, selected, call, answer, Untemplated::Nothing)
+            rendered(
+                method,
+                selected,
+                call,
+                answer,
+                Untemplated::Nothing,
+                stated_by_the_request,
+            )
         }
     }
 }
@@ -190,6 +212,7 @@ fn rendered(
     call: &MethodRequest,
     answer: &IntegrationAnswer,
     untemplated: Untemplated,
+    stated_by_the_request: &mapping_template::StatedOverrides,
 ) -> Result<IntegratedResponse, UnservedIntegration> {
     let Some(status) = selected
         .status_code
@@ -212,7 +235,11 @@ fn rendered(
     // response template may name a header and the status as well as the body
     // ([`mapping_template::Overrides`]). Rendered before the headers are read off the
     // mappings, so an override of one of them has the last word.
-    let mut stated = mapping_template::Overrides::default();
+    //
+    // What the REQUEST template of the same call stated about this response is already in
+    // hand, and it was stated FIRST: the first statement about a parameter is the one kept,
+    // so a response template restating one does not displace it.
+    let mut stated = stated_by_the_request.response.clone();
     let rendered_body = if templated || matches!(untemplated, Untemplated::Nothing) {
         // The template is rendered against THIS call, with the payload it reads being the
         // one the INTEGRATION answered rather than the one the client sent — in the form a
@@ -229,6 +256,17 @@ fn rendered(
                 &call.proxy.binary_media_types,
                 content_handling::THE_METHOD_RESPONSE,
             )?),
+            // An override an earlier template of this call stated is READ BACK here under the
+            // same member path it was stated under, which is what lets a response template
+            // build its document from a value the request template put there.
+            context: {
+                let mut context = call.inputs.context.clone();
+                context.extend(mapping_template::override_context(
+                    &stated_by_the_request.request,
+                    &stated_by_the_request.response,
+                ));
+                context
+            },
             ..call.inputs.clone()
         };
         let (body, overrides) =
@@ -248,7 +286,7 @@ fn rendered(
                     reason: super::UNABLE_TO_TRANSFORM_RESPONSE.to_string(),
                 }
             })?;
-        stated = overrides;
+        stated.absorb(overrides);
         Some(body)
     } else {
         None

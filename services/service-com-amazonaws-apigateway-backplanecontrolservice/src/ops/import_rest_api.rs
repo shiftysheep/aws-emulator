@@ -142,7 +142,8 @@ use crate::state::{ResourceEntry, RestApiEntry};
 
 use super::create_rest_api::{API_STATUS_AVAILABLE, ROOT_RESOURCE_PATH};
 use super::put_rest_api::{
-    bound_definition, materialise_definition, parse_definition, plan_resources, warnings_refusal,
+    bound_definition, errors_refusal, materialise_definition, parse_definition, plan_resources,
+    warnings_refusal,
     ImportScope, ImportedDefinition, ReservedIds,
 };
 
@@ -480,6 +481,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .filter(|title| !title.is_empty())
             .ok_or_else(|| bad_request(NO_API_NAME.to_string()))?;
+
+        // A document the import cannot CARRY OUT is refused whole, whatever `failOnWarnings`
+        // asks: no API is created for it, and the refusal lists every error it earned.
+        if !definition.errors.is_empty() {
+            return Err(bad_request(errors_refusal(&definition.errors)));
+        }
 
         // `failOnWarnings` is "a query parameter to indicate whether to rollback the API
         // creation (true) or not (false) when a warning is encountered": the definition

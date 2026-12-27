@@ -111,17 +111,20 @@ pub fn cannot_delete_running_crawler(name: &str) -> String {
 /// already running, returns a `CrawlerRunningException`" (the operation's own
 /// documentation).
 ///
-/// RECORDED constant, and the whole message: the start states the CONDITION it found — that
-/// a crawl of the crawler is already under way — in fixed words and echoes back nothing of
-/// the request, not even the `Name` it was asked to start, so a client recognises the state
-/// by the sentence alone whichever crawler it asked about. It carries a terminal period, as
-/// recorded.
+/// RECORDED template: the start states the CONDITION it found — that a crawl of the crawler
+/// is already under way — around the crawler it was asked to start, so a client fanning
+/// starts out over many crawlers reads WHICH one the refusal is about. The fixed text is
+/// "Crawler with name " and " has already started", with no terminal period; the single
+/// variable part is the request's `Name`, echoed exactly as sent, as the other calls on the
+/// crawl echo it ([`crawl_crawler_not_found`], [`crawler_not_running`]).
 ///
 /// It is the START's own sentence and not [`crawler_running`]'s: each operation words the
 /// refusal a crawl in progress earns itself, which is why the DELETE's runs the requested
 /// name straight into its own fixed text ([`cannot_delete_running_crawler`]) where this one
-/// names no crawler at all.
-pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
+/// states that the crawl has already started.
+pub fn crawler_already_running(name: &str) -> String {
+    format!("Crawler with name {name} has already started")
+}
 
 /// `StopCrawler` for a crawler that has no crawl under way: "if the specified crawler is
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
@@ -1374,6 +1377,25 @@ pub fn no_such_bucket() -> String {
         DIAGNOSTIC_SERVICE_OBJECT_STORE,
         DIAGNOSTIC_STATUS_NOT_FOUND,
         DIAGNOSTIC_CODE_NO_SUCH_BUCKET,
+    )
+}
+
+/// The object store's OWN answer to a call it refused, as that store's SDK renders it: the
+/// sentence the store stated, followed by the diagnostic clause naming the store as the
+/// component, the status it answered with and the error code it named
+/// ([`with_diagnostic`]).
+///
+/// Worded by the SAME rule as the answer this service quotes for a bucket the store holds none of
+/// ([`no_such_bucket`]), and used wherever the store's answer is quoted as the reason a write
+/// could not be made ([`iceberg_metadata_not_written`]) — so a client matching on the `Error
+/// Code` fragment reads the classification the store itself gave, whatever it refused the call
+/// for.
+pub fn object_store_refusal(sentence: &str, status_code: u16, error_code: &str) -> String {
+    with_diagnostic(
+        sentence,
+        DIAGNOSTIC_SERVICE_OBJECT_STORE,
+        status_code,
+        error_code,
     )
 }
 

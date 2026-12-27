@@ -9,9 +9,9 @@
 //!
 //! * accelerated recovery lets a caller "update DNS records in your public hosted zone even
 //!   when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), so only a
-//!   PUBLIC zone is in a state of it — the status an accepted update left, and the off
-//!   status for a zone nothing configured, which is every row of the table below — and a
-//!   private zone reports none;
+//!   PUBLIC zone can be in a state of it — the status an accepted update left, and NO status
+//!   at all for a zone nothing configured, which is every row of the table below — and a
+//!   private zone reports none either;
 //! * public DNS fallback retries a name the zone does not answer against public DNS and is
 //!   "supported only for private hosted zones"
 //!   (`CreateHostedZone$EnablePublicDNSFallback`), so a PRIVATE zone has a posture for it
@@ -43,8 +43,8 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
-    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED,
+    PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -112,12 +112,11 @@ impl Row {
         })
     }
 
-    /// The accelerated-recovery status every projection of this zone must report: the off
-    /// status on a PUBLIC zone, the feature being one every public zone has and no row of
-    /// this table turns on, and NOTHING on a private zone, which the update refuses to
-    /// configure it on at all.
+    /// The accelerated-recovery status every projection of this zone must report: NOTHING,
+    /// because the member reports a setting the zone holds and no row of this table
+    /// configures the feature — on a private zone the update refuses to configure it at all.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 
     /// The Change History status every single-zone projection of this zone must report:
@@ -274,8 +273,9 @@ fn assert_features(row: &Row, reader: &str, reply: &Reply) {
 async fn every_projection_reports_the_features_of_the_kind_of_zone_it_projects() {
     // The rule: the container carries the status the zone is in for each feature a zone of
     // its KIND has, so a private zone reports the fallback posture and the guardrails that
-    // apply to it while a public zone reports the recovery status and every published
-    // guardrail — and each status is the one the zone's own state holds. The rows span the
+    // apply to it while a public zone reports every published guardrail — and each status is
+    // the one the zone's own state holds, the accelerated-recovery member being absent for
+    // every zone here because none of them holds a setting of it. The rows span the
     // zones and what their creates ask for; the readers span every single-zone projection.
     let router = router();
     for (index, row) in rows().iter().enumerate() {

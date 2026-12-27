@@ -735,6 +735,8 @@ async fn only_a_live_refresh_token_of_the_app_client_refreshes() {
                 issued_at: now - Duration::from_secs(7_200),
                 expires_at: now - Duration::from_secs(60),
                 revoked: false,
+                // Planted for a sign-in that names no device.
+                device_key: None,
                 rotated_out_at: None,
             },
         );

@@ -6,13 +6,13 @@
 //! own clock — so this read persists nothing and repeating it answers with the
 //! same series.
 //!
-//! The two bounds of the reported window have DIFFERENT drivers.
+//! Both bounds of the reported window are the REQUESTED window aligned outward.
 //! `AlignedStartTime` is the requested `StartTime` floored to the effective
-//! period. `AlignedEndTime` is not a function of the requested `EndTime` at all:
-//! Performance Insights reports through the latest period boundary it holds a
-//! measurement for, which is the end of the period the service's own clock is
-//! inside (see [`crate::state::aligned_window`]), so it can land either side of
-//! the requested end and never claims a period the clock has not entered.
+//! period and `AlignedEndTime` is the requested `EndTime` raised to the next
+//! period boundary, which is what each member's own documentation guarantees of
+//! it (see [`crate::state::aligned_window`]). What the service's own clock bounds
+//! is the SERIES over that window: no data point is reported for a period the
+//! clock has not entered.
 //!
 //! The series it returns is the GRID the window holds: one `DataPoint` per
 //! period from `AlignedStartTime` up to the requested window's own aligned end,

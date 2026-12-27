@@ -187,18 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialisation every read of the policy plane performs.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // The summary reads the same record the full read does and is refused in
-        // the same words when the id names no generation of this account: the
-        // projection differs, the resource does not.
-        let record = store
-            .policy_engines
-            .get(&input.policy_engine_id)
-            .and_then(|engine| engine.policy_generations.get(&input.policy_generation_id))
-            .ok_or_else(|| {
-                GetPolicyGenerationSummaryErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_generation_not_found(&input.policy_generation_id),
-                )
-            })?;
+        // The summary reads the same record the full read does, resolved in the
+        // same order and refused in the same words: the engine the path names
+        // first ([`crate::state::read_policy_generation`]), the generation
+        // inside it second. The projection differs, the resolution does not.
+        let record = crate::state::read_policy_generation(
+            &store,
+            &input.policy_engine_id,
+            &input.policy_generation_id,
+        )
+        .map_err(GetPolicyGenerationSummaryErrorModeled::ResourceNotFoundException)?;
 
         Ok(record.summary_output(now))
     }

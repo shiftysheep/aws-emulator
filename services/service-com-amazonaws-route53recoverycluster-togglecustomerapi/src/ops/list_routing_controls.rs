@@ -31,6 +31,13 @@
 //! a `ValidationException` (400). The status a refusal is stated at is this API's
 //! ([`crate::service::error_status`]).
 //!
+//! A `MaxResults` below the `@range(min: 1)` the model declares for it is settled at the
+//! BOUNDARY — the constraint walk the framework runs over the input before `handle` — and
+//! answered in the framework's own constraint report, which is this crate's stated policy
+//! for every constrained member that carries no ARN ([`crate::service::refusal`]). So the
+//! value this handler reads is one that bound let through, and it is read for its page size
+//! alone.
+//!
 //! WHETHER the filter names a control panel at all is settled before that lookup, by
 //! [`crate::service::resource_arn`]: a `ControlPanelArn` that is not a well-formed ARN of a
 //! control panel is invalid INPUT — `ValidationException` (400) — and never the not-found
@@ -313,26 +320,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // `MaxResults` is modelled with `@range(min: 1)`, so a value below it is a
-        // refusal, never a silent fall back to the default; the default is for the
-        // member being ABSENT.
-        let page_size = match input.max_results {
-            None => DEFAULT_MAX_RESULTS,
-            Some(requested) => usize::try_from(requested)
-                .ok()
-                .filter(|requested| *requested >= 1)
-                .ok_or_else(|| {
-                    ListRoutingControlsError::from(
-                        ListRoutingControlsErrorModeled::ValidationException(
-                            crate::service::handler_refusal::member_value_refused(
-                                "MaxResults",
-                                "MaxResults must be greater than or equal to 1".to_string(),
-                                "Member must be greater than or equal to 1".to_string(),
-                            ),
-                        ),
-                    )
-                })?,
-        };
+        // How many controls this page carries. `MaxResults` is modelled with
+        // `@range(min: 1)` and that bound is settled at the boundary, by the constraint
+        // walk the framework runs over the input before any handler is called, so a value
+        // that reaches here is at or above it and the member is read for its SIZE alone;
+        // the default is for the member being ABSENT. The refusal a value below the bound
+        // is answered with is this crate's one answer for a constrained member that carries
+        // no ARN ([`crate::service::refusal`]), stated in the one place that owns it.
+        let page_size = input
+            .max_results
+            .and_then(|requested| usize::try_from(requested).ok())
+            .unwrap_or(DEFAULT_MAX_RESULTS);
 
         let routing_controls: Vec<RoutingControl> = controls[offset..]
             .iter()

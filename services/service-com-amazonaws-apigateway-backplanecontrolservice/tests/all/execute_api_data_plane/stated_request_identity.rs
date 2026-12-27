@@ -50,8 +50,20 @@ const ROUTE: &str = "named";
 /// `$context` members a client can read.
 const TEMPLATE: &str = r#"{"id":"$context.requestId","extended":"$context.extendedRequestId"}"#;
 
-/// Whether `id` has the 8-4-4-4-12 lowercase-hex form the ids this endpoint mints carry.
+/// Whether `id` is written as the TRACE TOKEN this endpoint mints for a call: sixteen
+/// characters of the URL-safe base64 alphabet, the last of them the one padding character the
+/// eleven bytes the token is drawn as leave behind — not the 8-4-4-4-12 form of a request id.
 fn is_minted_form(id: &str) -> bool {
+    id.len() == 16
+        && id.ends_with('=')
+        && id[..15]
+            .bytes()
+            .all(|glyph| glyph.is_ascii_alphanumeric() || glyph == b'-' || glyph == b'_')
+}
+
+/// Whether `id` has the 8-4-4-4-12 lowercase-hex form of a REQUEST id, which is what names a
+/// request this endpoint minted an id for.
+fn is_request_id_form(id: &str) -> bool {
     let mut groups = id.split('-');
     for width in [8usize, 4, 4, 4, 12] {
         let Some(group) = groups.next() else {
@@ -141,7 +153,7 @@ async fn the_request_id_is_the_one_the_request_stated_and_the_extended_one_is_th
                 "case {case:?}: expected the call to carry the stated id, got {reported:?}"
             ),
             None => assert!(
-                is_minted_form(&reported),
+                is_request_id_form(&reported),
                 "case {case:?}: expected an id the endpoint minted, got {reported:?}"
             ),
         }

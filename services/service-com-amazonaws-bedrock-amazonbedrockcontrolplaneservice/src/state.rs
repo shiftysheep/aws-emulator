@@ -485,6 +485,11 @@ pub use inference_profile_publication::*;
 mod store;
 pub use store::*;
 
+/// WHO a resource ARN was issued to: the ids this account's endpoint has minted for the
+/// families whose ARN this service mints, and the reading that attributes an ARN carrying one
+/// to this account or to somebody else.
+mod issued_resource_ids;
+
 /// The ARN builders, the identifier readers and the record-to-response projections the
 /// operations share, with the listing cursor every paginated listing pages with.
 mod projections;

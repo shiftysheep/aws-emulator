@@ -3,15 +3,15 @@
 //! End-to-end coverage of ONE rule about the FEATURE STATUS a hosted-zone projection
 //! reports for a zone nothing has configured: `AcceleratedRecoveryStatus` is "the current
 //! status of accelerated recovery for the hosted zone"
-//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`), so every zone the feature applies to —
-//! every PUBLIC zone — reports the status it is in for it, which is OFF until an accepted
-//! update turns it on, and a PRIVATE zone, which the feature cannot be configured on at all,
-//! reports no such member.
+//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`) and is an OPTIONAL member, so it reports
+//! a feature that has been CONFIGURED — a zone no `UpdateHostedZoneFeatures` has asked a
+//! setting of carries no such member, whether it is public or private, and that absence is
+//! what tells a never-configured zone from one configured and off.
 //!
-//! The WRITE path reads such a zone the same way: a disable asked for on a zone nothing has
-//! configured asks for the setting it already has and is refused as invalid input rather
-//! than served as a no-op — so the off status a read reports and the refusal a write answers
-//! agree about the zone.
+//! The WRITE path reads a zone holding no setting as one whose feature is off: a disable
+//! asked for on such a zone asks for no change and is refused as invalid input rather than
+//! served as a no-op — so absence is not a third setting, only the report that nothing has
+//! configured the feature.
 //!
 //! One zone and one reader are ONE row of that class, so the tables below span it: zones
 //! differing in label count, in trailing dot, in whether they carry a comment, in whether
@@ -19,7 +19,7 @@
 //! EVERY projection of a `HostedZone` — the create, the single read, the comment update and
 //! both listings — because the rule is about the projection of the zone's state, not about
 //! one operation. The contrast is the zone an accepted update DID configure, which is the
-//! only zone any reader reports a MOVING or an on status for.
+//! only zone any reader reports a status for at all.
 //!
 //! Every test drives the service through the real router, using the SAME harness the
 //! sibling hosted-zone suites use, so what is asserted is the HTTP/restXml behaviour a
@@ -78,14 +78,13 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` any projection of this row's zone must report while
-    /// nothing has configured the feature on it: the OFF status on a public zone, which has
-    /// the feature and has not turned it on, and NOTHING on a private zone, which the
-    /// feature cannot be configured on at all.
+    /// nothing has configured the feature on it: NOTHING, on a public zone as on a private
+    /// one, because the member reports a setting the zone holds and such a zone holds none.
     ///
     /// Kept a row accessor so a table row names what a projection of THAT row must carry
     /// in one place.
     fn expected_status(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 }
 
@@ -194,15 +193,14 @@ fn assert_container(case: &str, reader: &str, reply: &Reply) {
 }
 
 // ---------------------------------------------------------------------------
-// While nothing configured the feature, every projection reports it OFF
+// While nothing configured the feature, no projection reports a status for it
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_projection_of_a_zone_nothing_configured_reports_the_feature_off() {
-    // The rule: a projection reports the status the zone is IN for the feature, and a zone
-    // nothing has configured has it off — so every projection of such a public zone reports
-    // the off status, and a private zone, which the feature cannot be configured on, reports
-    // no member at all. The rows span the zone; the readers span every single-zone
+async fn every_projection_of_a_zone_nothing_configured_reports_no_status_for_the_feature() {
+    // The rule: the member reports a feature that has been CONFIGURED on the zone, so no
+    // projection of a zone nothing has configured carries it — not of a public zone and not
+    // of a private one. The rows span the zone; the readers span every single-zone
     // projection of a `HostedZone`.
     let router = router();
     let rows = zone_rows();
@@ -254,8 +252,8 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_feature_off()
         "every row of the table must have created its zone, got {ids:?}"
     );
 
-    // The account-wide listing's summary ROW reports the status its zone is in, so it
-    // carries one off status per PUBLIC zone of the table and none for the private one.
+    // The account-wide listing's summary ROW reports the status its own zone holds, so a
+    // listing of zones none of which hold a setting carries the member for none of them.
     let expected_rows: Vec<&str> = rows
         .iter()
         .filter_map(|row| row.expected_status())
@@ -269,9 +267,8 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_feature_off()
     assert_eq!(
         reported_statuses(&listed),
         expected_rows,
-        "ListHostedZones: every public zone of the account has the feature off and the \
-         private one reports no status, so the listing must report {expected_rows:?}, got \
-         {:?} with body {}",
+        "ListHostedZones: no zone of the account holds a setting of the feature, so the \
+         listing must report {expected_rows:?}, got {:?} with body {}",
         reported_statuses(&listed),
         listed.body
     );
@@ -332,7 +329,7 @@ async fn a_disable_on_a_zone_nothing_configured_is_refused_and_changes_no_read()
             refusal.body
         );
 
-        // Nothing was configured, so the read still reports what it did before.
+        // Nothing was configured, so the read still reports no status, as it did before.
         let read = get_zone(&router, &zone_id).await;
         assert_status(
             row.case,
@@ -412,7 +409,7 @@ async fn a_features_update_for_an_id_that_names_no_zone_is_a_not_found() {
 async fn every_reader_tells_a_configured_zone_from_a_never_configured_one() {
     // The rule's point: the status a reader reports is the one the zone is IN, so an
     // accepted update moves the zone it NAMED — through the moving status to the one it
-    // asked for — while the zone beside it keeps the off status it was created with, in
+    // asked for — while the zone beside it still reports no status at all, in
     // the zone's own read and in the account-wide listing alike. The rows
     // are the settings an update can ask for, each read back off the zone that was asked
     // for it.
@@ -467,8 +464,8 @@ async fn every_reader_tells_a_configured_zone_from_a_never_configured_one() {
         );
 
         // The zone beside it is where it was: each zone's container is filled from that
-        // zone's own state, and neither update above named this one, so it still has the
-        // feature off and reports the off status.
+        // zone's own state, and neither update above named this one, so it holds no setting
+        // of the feature and reports no status for it.
         let other = get_zone(&router, &untouched).await;
         assert_status(
             case,
@@ -479,7 +476,7 @@ async fn every_reader_tells_a_configured_zone_from_a_never_configured_one() {
 
         // And the listing tells the two apart: every row is filled from its own zone, so
         // the zone the update NAMED reports what that update settled at while the zone
-        // beside it reports the off status it was created with.
+        // beside it reports no status at all.
         let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
         let configured_listed = listed_status(case, &listed, &canonical_name(zone_rows()[0].name));
         assert_eq!(
@@ -532,9 +529,9 @@ fn accelerated_recovery_element(enable: bool) -> String {
 
 #[tokio::test]
 async fn only_an_accepted_update_moves_the_status() {
-    // The rule stated as the status a refusal LEAVES: the status is the one the zone is in,
-    // so a refused update — which configures nothing — leaves the public zone reporting the
-    // off status and the private zone reporting none, while the first
+    // The rule stated as the status a refusal LEAVES: the member reports a setting the zone
+    // holds, so a refused update — which configures nothing — leaves every zone it was
+    // addressed at reporting no status at all, while the first
     // accepted one moves the zone it named. The rows span every
     // refusal this operation answers (the setting the zone already has, a request naming no
     // setting at all, a zone the feature cannot be configured on, and an id that names no
@@ -592,8 +589,7 @@ async fn only_an_accepted_update_moves_the_status() {
             refusal.body
         );
         // Neither real zone was configured by the refusal, so each still reports what it
-        // was created with: the off status on the public zone and no status at all on the
-        // private one.
+        // was created with: no status of the feature at all.
         for (reader, zone_id, expected) in [
             ("the public zone", &public_id, public_row.expected_status()),
             ("the private zone", &private_id, private_row.expected_status()),

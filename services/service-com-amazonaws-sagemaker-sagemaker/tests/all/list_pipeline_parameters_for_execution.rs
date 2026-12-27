@@ -360,7 +360,7 @@ async fn pagination_walks_every_parameter_exactly_once() {
             .await;
         assert_eq!(
             (status, error_code(&parsed).as_str(), message(&parsed).as_str()),
-            (400, "ValidationException", "Invalid pagination token because \"{0}\"."),
+            (400, "ValidationException", "Invalid or expired next token"),
             "case {case}: expected the unusable-token refusal, got {status} {parsed:?}"
         );
     }
@@ -509,7 +509,7 @@ async fn every_listing_refuses_an_unusable_next_token_alike() {
         let (status, parsed) = emulator.call(target, &body).await;
         assert_eq!(
             (status, error_code(&parsed).as_str(), message(&parsed).as_str()),
-            (400, "ValidationException", "Invalid pagination token because \"{0}\"."),
+            (400, "ValidationException", "Invalid or expired next token"),
             "case {target}: expected the unusable-token refusal, got {status} {parsed:?}"
         );
     }

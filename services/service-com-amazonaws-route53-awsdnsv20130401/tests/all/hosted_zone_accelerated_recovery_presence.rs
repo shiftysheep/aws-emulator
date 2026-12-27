@@ -4,19 +4,21 @@
 //! `AcceleratedRecoveryStatus` member at all, as opposed to which value it carries.
 //!
 //! THE RULE: the member is "the current status of accelerated recovery for the hosted zone"
-//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`), and accelerated recovery is a feature a
-//! PUBLIC hosted zone has — it lets a caller "update DNS records in your public hosted zone
-//! even when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`, which refuses
-//! to configure it on a private zone at all). So every projection of a public zone carries
-//! the member, whether or not anything has configured the feature on it, and no projection
-//! of a private zone carries it.
+//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`) and is OPTIONAL, like every member of
+//! that container, so it reports a feature that has been CONFIGURED on the zone: a
+//! projection carries it once an `UpdateHostedZoneFeatures` has asked a setting of the
+//! feature on that zone, and carries it for no zone that holds no setting — a brand-new zone
+//! among them. No projection of a PRIVATE zone ever carries it, for the stronger reason that
+//! the update refuses to configure the feature on such a zone at all: it lets a caller
+//! "update DNS records in your public hosted zone even when the us-east-1 region is
+//! unavailable" (`UpdateHostedZoneFeatures`).
 //!
-//! The value it carries is the status the zone is IN: the off status until an accepted
-//! `UpdateHostedZoneFeatures`, then the moving status (`ENABLING`/`DISABLING`) and the
-//! status that update asked for (`ENABLED`/`DISABLED`)
+//! The value it carries is the status the zone is IN: the moving status
+//! (`ENABLING`/`DISABLING`) and then the status that update asked for (`ENABLED`/`DISABLED`)
 //! (`smithy_query(query="shape", shape="com.amazonaws.route53#AcceleratedRecoveryStatus")`).
-//! The read agrees with the WRITE path about a zone nothing configured: the feature is off
-//! for it, so the redundant disable against such a zone is refused rather than served.
+//! Absence is not a third setting: the WRITE path reads a zone holding no setting as one
+//! whose feature is off, so the redundant disable against such a zone is refused rather than
+//! served.
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! zones differing in label count, in trailing dot, in whether they carry a comment, in
@@ -37,6 +39,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 
 // The poll-until-condition loop, the request bodies and the zone harness all come from the
 // sibling hosted-zone suites, so no copy of any of them lives here.
+use crate::hosted_zone_change_guardrails::guardrails_block;
 use crate::hosted_zone_features::poll_until_status;
 use crate::hosted_zone_features_envelope::{
     canonical_name, hosted_zone_blocks, update_comment, update_features,
@@ -157,11 +160,11 @@ async fn create_row(router: &MultiServiceRouter, row: &ZoneRow, reference: &str)
 }
 
 #[tokio::test]
-async fn every_projection_of_a_zone_reports_the_status_of_the_kind_of_zone_it_is() {
-    // The rule: the member is a PUBLIC zone's, so every projection of a public zone carries
-    // it — with the off status while nothing has configured the feature — and no projection
-    // of a private zone carries it at all, whatever kind of zone it is and however it was
-    // named. The rows span the zone; the readers span every projection of a `HostedZone`.
+async fn no_projection_of_a_zone_that_holds_no_setting_carries_the_member() {
+    // The rule: the member reports a setting the zone HOLDS, so no projection of a zone
+    // nothing has configured carries it — whatever kind of zone it is and however it was
+    // named — while the container itself is still opened for every zone. The rows span the
+    // zone; the readers span every projection of a `HostedZone`.
     let router = router();
     let rows = zone_rows();
 
@@ -189,11 +192,10 @@ async fn every_projection_of_a_zone_reports_the_status_of_the_kind_of_zone_it_is
             ("UpdateHostedZoneComment", &updated),
             ("GetHostedZone, read again", &again),
         ] {
-            assert_eq!(
-                carries_member(reply),
-                !row.private,
-                "case {:?} read by {reader}: a public zone reports the status of the feature \
-                 and a private one reports no such member, got body {}",
+            assert!(
+                !carries_member(reply),
+                "case {:?} read by {reader}: a zone that holds no setting of the feature \
+                 reports no status of it, got body {}",
                 row.case,
                 reply.body
             );
@@ -210,8 +212,8 @@ async fn every_projection_of_a_zone_reports_the_status_of_the_kind_of_zone_it_is
         }
     }
 
-    // Both listings fill each row from the zone it names, so each reports the member for
-    // the public zones of the account and for none of the private ones.
+    // Both listings fill each row from the zone it names, so neither reports the member for
+    // any zone of the account while none of them holds a setting.
     for (reader, uri) in [
         ("ListHostedZones", "/2013-04-01/hostedzone"),
         ("ListHostedZonesByName", "/2013-04-01/hostedzonesbyname"),
@@ -224,12 +226,11 @@ async fn every_projection_of_a_zone_reports_the_status_of_the_kind_of_zone_it_is
         );
         for row in &rows {
             let seen = listed_status(reader, &listed, &canonical_name(row.name));
-            let expected = (!row.private).then_some(ACCELERATED_RECOVERY_DISABLED);
             assert_eq!(
                 seen.as_deref(),
-                expected,
-                "case {:?} read by {reader}: the row reports the status its own zone is in, \
-                 so expected {expected:?}, got {seen:?}; body {}",
+                None,
+                "case {:?} read by {reader}: the row reports the status its own zone holds, \
+                 and this zone holds none, got {seen:?}; body {}",
                 row.case,
                 listed.body
             );
@@ -240,19 +241,18 @@ async fn every_projection_of_a_zone_reports_the_status_of_the_kind_of_zone_it_is
 #[tokio::test]
 async fn the_member_follows_the_setting_an_accepted_update_leaves() {
     // The other half of the rule, on each zone the feature can be configured on: the member
-    // is there before any features request carrying the off status, and from each accepted
-    // request on it carries the setting that request asked for — so the VALUE is the zone's
-    // own state and the member is never dropped. The rows span the public zones of the
-    // table.
+    // is ABSENT before any features request, and from each accepted request on it carries the
+    // setting that request asked for — so the member APPEARS with the configuration and its
+    // value is the zone's own state. The rows span the public zones of the table.
     let router = router();
     for (index, row) in zone_rows().iter().filter(|row| !row.private).enumerate() {
         let (_, zone_id) = create_row(&router, row, &format!("appears-{index}")).await;
         let before = get_zone(&router, &zone_id).await;
         assert_eq!(
             before.first("Features/AcceleratedRecoveryStatus"),
-            Some(ACCELERATED_RECOVERY_DISABLED),
-            "case {:?}: nothing configured the feature on the zone, so its read reports the \
-             off status, got {:?}; body {}",
+            None,
+            "case {:?}: nothing configured the feature on the zone, so its read reports no \
+             status of it, got {:?}; body {}",
             row.case,
             before.first("Features/AcceleratedRecoveryStatus"),
             before.body
@@ -281,7 +281,7 @@ async fn the_member_follows_the_setting_an_accepted_update_leaves() {
             );
             // The propagation span is never zero, so the zone is reported MOVING to the
             // setting straight after the call — which is the status that tells a disable in
-            // progress from the off status the zone was created with.
+            // progress from a zone that never had the feature configured.
             let moving = get_zone(&router, &zone_id).await;
             assert_eq!(
                 moving.first("Features/AcceleratedRecoveryStatus"),
@@ -326,12 +326,153 @@ async fn the_member_follows_the_setting_an_accepted_update_leaves() {
     }
 }
 
+/// What one create can carry beside the zone's name, and whether the zone it makes is one
+/// the feature could be configured on — the axis this suite's last test spans: NOTHING a
+/// create carries configures accelerated recovery, because `CreateHostedZone` has no input
+/// for it (`smithy_query(query="operation", operation="CreateHostedZone")`).
+struct CreateInput {
+    case: &'static str,
+    name: &'static str,
+    /// The elements the create's body carries after `CallerReference`.
+    extra: String,
+}
+
+/// The creates the last test spans: no configuration at all, a comment, the explicit public
+/// flag, the richer tier (which carries more features than the default one) and a change
+/// guardrail asked ON — every input of this API version's create that touches the features
+/// of a zone.
+fn create_inputs() -> Vec<CreateInput> {
+    vec![
+        CreateInput {
+            case: "a create carrying no HostedZoneConfig",
+            name: "input-plain.example.com",
+            extra: String::new(),
+        },
+        CreateInput {
+            case: "a create carrying a comment",
+            name: "input-commented.example.net",
+            extra: "<HostedZoneConfig><Comment>a comment</Comment></HostedZoneConfig>".to_string(),
+        },
+        CreateInput {
+            case: "a create naming the public flag explicitly",
+            name: "input-explicit.example.org",
+            extra: "<HostedZoneConfig><PrivateZone>false</PrivateZone></HostedZoneConfig>"
+                .to_string(),
+        },
+        CreateInput {
+            case: "a create putting the zone in the richer tier",
+            name: "input-advanced.example.com",
+            extra: "<HostedZoneConfig><HostedZoneTier>ADVANCED</HostedZoneTier></HostedZoneConfig>"
+                .to_string(),
+        },
+        CreateInput {
+            case: "a create asking a change guardrail on",
+            name: "input-guardrail.example.net",
+            extra: guardrails_block(&[("NS_OCCLUSION_CHECK", "ENABLED")]),
+        },
+    ]
+}
+
 #[tokio::test]
-async fn the_off_status_still_reads_as_the_feature_being_off_on_the_write_path() {
-    // What the off status means to the WRITE path: a zone nothing configured has the feature
-    // off, so the redundant disable against it asks for no change and is refused as invalid
-    // input — and the refusal records nothing, so the read still reports the off status. The
-    // rows span the public zones of the table, which are the zones the feature applies to.
+async fn nothing_a_create_carries_configures_the_feature() {
+    // The rule along the axis a client meets first: the member reports a setting an accepted
+    // `UpdateHostedZoneFeatures` left, and a create configures no feature of it at all, so a
+    // zone read straight after its create carries no status whatever that create asked for —
+    // while the write path still reads such a zone as one the feature is OFF for, which is
+    // what tells absence from a configured-and-off zone. The rows span what a create can
+    // carry; each is read back through the create's own projection and the zone's own read.
+    let router = router();
+    for (index, input) in create_inputs().iter().enumerate() {
+        let created = create_zone(
+            &router,
+            input.name,
+            &format!("create-input-{index}"),
+            &input.extra,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {:?}: expected 201 from CreateHostedZone, got {} with body {}",
+            input.case, created.status, created.body
+        );
+        let zone_id = bare_zone_id(&created);
+        let read = get_zone(&router, &zone_id).await;
+        for (reader, reply) in [("CreateHostedZone", &created), ("GetHostedZone", &read)] {
+            assert!(
+                !carries_member(reply),
+                "case {:?} read by {reader}: a create configures no accelerated recovery, so \
+                 the zone reports no status of it; body {}",
+                input.case,
+                reply.body
+            );
+        }
+
+        // Absence is not a third setting: the zone's feature is OFF, so the disable that
+        // asks for that very setting is refused, and the refusal leaves the read as it was.
+        let refusal = update_features(&router, &zone_id, false).await;
+        assert_eq!(
+            (refusal.status, refusal.error_code()),
+            (400, "InvalidInput"),
+            "case {:?}: a disable on a zone whose feature is off must be refused 400 \
+             InvalidInput, got {} {:?}; body {}",
+            input.case,
+            refusal.status,
+            refusal.error_code(),
+            refusal.body
+        );
+        assert_eq!(
+            refusal.first("Error/Message"),
+            Some(ALREADY_DISABLED_REFUSAL),
+            "case {:?}: expected the message {ALREADY_DISABLED_REFUSAL:?}, got {:?}; body {}",
+            input.case,
+            refusal.first("Error/Message"),
+            refusal.body
+        );
+        assert!(
+            !carries_member(&get_zone(&router, &zone_id).await),
+            "case {:?}: a refused update configures nothing, so the read still reports no \
+             status",
+            input.case
+        );
+
+        // And the one request that DOES configure the feature makes the member appear,
+        // carrying the status the zone is moving to.
+        let accepted = update_features(&router, &zone_id, true).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {:?}: expected 200 from UpdateHostedZoneFeatures(enable=true), got {} with \
+             body {}",
+            input.case, accepted.status, accepted.body
+        );
+        let moving = get_zone(&router, &zone_id).await;
+        assert_eq!(
+            moving.first("Features/AcceleratedRecoveryStatus"),
+            Some(ACCELERATED_RECOVERY_ENABLING),
+            "case {:?}: the member appears with the setting the accepted update asked for, \
+             got {:?}; body {}",
+            input.case,
+            moving.first("Features/AcceleratedRecoveryStatus"),
+            moving.body
+        );
+        let (settled, body) =
+            poll_until_status(&router, &zone_id, ACCELERATED_RECOVERY_ENABLED).await;
+        assert_eq!(
+            settled.as_deref(),
+            Some(ACCELERATED_RECOVERY_ENABLED),
+            "case {:?}: the zone must reach {ACCELERATED_RECOVERY_ENABLED}, got {settled:?}; \
+             body {body}",
+            input.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_absent_member_still_reads_as_the_feature_being_off_on_the_write_path() {
+    // What the ABSENT member means to the WRITE path: a zone nothing configured has the
+    // feature off, so the redundant disable against it asks for no change and is refused as
+    // invalid input — and the refusal records nothing, so the read still reports no status.
+    // The rows span the public zones of the table, which are the zones the feature applies
+    // to.
     let router = router();
     for (index, row) in zone_rows().iter().filter(|row| !row.private).enumerate() {
         let (_, zone_id) = create_row(&router, row, &format!("write-path-{index}")).await;
@@ -362,9 +503,9 @@ async fn the_off_status_still_reads_as_the_feature_being_off_on_the_write_path()
         let read = get_zone(&router, &zone_id).await;
         assert_eq!(
             read.first("Features/AcceleratedRecoveryStatus"),
-            Some(ACCELERATED_RECOVERY_DISABLED),
-            "case {:?}: a refused update records no setting, so the read still reports the \
-             off status, got {:?}; body {}",
+            None,
+            "case {:?}: a refused update records no setting, so the read still reports no \
+             status, got {:?}; body {}",
             row.case,
             read.first("Features/AcceleratedRecoveryStatus"),
             read.body
@@ -377,25 +518,25 @@ async fn the_status_a_read_reports_is_the_one_the_write_path_acts_on() {
     // The rule joined to the write path, over the WHOLE cycle of the feature: the status a
     // read reports is the status the zone IS IN, so asking `UpdateHostedZoneFeatures` for
     // that very setting asks for no change and is refused as "already" it, while the other
-    // setting is served and the zone settles on it. The rows walk the cycle — the off status
-    // a zone is created in and the on status a settled enable leaves — on every zone shape
-    // of the table, with the private zone, which the feature cannot be configured on at all,
-    // as the contrast.
+    // setting is served and the zone settles on it. The rows walk the cycle — the zone that
+    // holds no setting at all, which the write path reads as the feature being off, and the
+    // on status a settled enable leaves — on every zone shape of the table, with the private
+    // zone, which the feature cannot be configured on at all, as the contrast.
     let router = router();
     for (index, row) in zone_rows().iter().filter(|row| !row.private).enumerate() {
         let (_, zone_id) = create_row(&router, row, &format!("agrees-{index}")).await;
 
         for (stop, reported, redundant, refusal_text, settles_at) in [
             (
-                "the off status a zone is created in",
-                ACCELERATED_RECOVERY_DISABLED,
+                "the zone as created, holding no setting",
+                None,
                 false,
                 ALREADY_DISABLED_REFUSAL,
                 ACCELERATED_RECOVERY_ENABLED,
             ),
             (
                 "the on status a settled enable leaves",
-                ACCELERATED_RECOVERY_ENABLED,
+                Some(ACCELERATED_RECOVERY_ENABLED),
                 true,
                 ALREADY_ENABLED_REFUSAL,
                 ACCELERATED_RECOVERY_DISABLED,
@@ -405,13 +546,14 @@ async fn the_status_a_read_reports_is_the_one_the_write_path_acts_on() {
             let read = get_zone(&router, &zone_id).await;
             assert_eq!(
                 read.first("Features/AcceleratedRecoveryStatus"),
-                Some(reported),
-                "case {case:?}: expected the read to report {reported}, got {:?}; body {}",
+                reported,
+                "case {case:?}: expected the read to report {reported:?}, got {:?}; body {}",
                 read.first("Features/AcceleratedRecoveryStatus"),
                 read.body
             );
 
-            // The setting the read reports is the one the write path holds the zone to.
+            // The setting the read reports — the feature being off for a zone that reports
+            // nothing — is the one the write path holds the zone to.
             let refusal = update_features(&router, &zone_id, redundant).await;
             assert_eq!(
                 (refusal.status, refusal.error_code()),

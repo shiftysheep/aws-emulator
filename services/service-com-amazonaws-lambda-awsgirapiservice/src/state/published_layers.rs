@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The layer versions LAMBDA ITSELF publishes, and the public parameter names they are
+//! The layer versions AWS ITSELF publishes, and the public parameter names they are
 //! advertised under.
 //!
 //! # What this is
 //!
 //! A function's `Layers` entry is "the ARN of a layer version", and not every layer version
-//! a function mounts was published by the account that mounts it: Lambda publishes layers of
+//! a function mounts was published by the account that mounts it: AWS publishes layers of
 //! its own into every Region and advertises each one's ARN as an AWS-published public
 //! Systems Manager parameter, so a client resolves the ARN by NAME instead of pinning a
-//! Region- and version-bound string. The AWS Parameters and Secrets Lambda Extension is the
-//! one such layer this emulator publishes (AWS Secrets Manager User Guide, "Use AWS Secrets
-//! Manager secrets in AWS Lambda functions": the extension is added to a function as a layer
-//! whose ARN is read from
-//! `/aws/service/aws-parameters-and-secrets-lambda-extension/<architecture>/latest`).
+//! Region- and version-bound string. Two such layers are published here, each under the
+//! hierarchy and in the name form its own publisher advertises it in:
+//!
+//! * the AWS Parameters and Secrets Lambda Extension (AWS Secrets Manager User Guide, "Use
+//!   AWS Secrets Manager secrets in AWS Lambda functions": the extension is added to a
+//!   function as a layer whose ARN is read from
+//!   `/aws/service/aws-parameters-and-secrets-lambda-extension/<architecture>/latest`);
+//! * the AWS Cloud Extensions runtime, the layer that runs the Cloud Extensions Runtime
+//!   inside a function's execution environment, advertised under
+//!   `/aws/service/aws-cloudextensions/lambda-layer-<architecture>`.
+//!
+//! Each is published as one build per instruction set architecture, into every Region, so
+//! the ARN a parameter resolves to is a version of THIS endpoint's Region.
 //!
 //! # Where it is held
 //!
@@ -52,6 +60,17 @@ pub const PARAMETERS_AND_SECRETS_EXTENSION_LAYER: &str =
 pub const PARAMETERS_AND_SECRETS_EXTENSION_ARM_LAYER: &str =
     "AWS-Parameters-and-Secrets-Lambda-Extension-Arm64";
 
+/// The hierarchy of AWS's public parameter namespace the Cloud Extensions runtime layer's ARN
+/// is published under.
+pub const CLOUD_EXTENSIONS_RUNTIME_PATH: &str = "/aws/service/aws-cloudextensions";
+
+/// The bare layer name the Cloud Extensions runtime's 64-bit x86 build is published under.
+pub const CLOUD_EXTENSIONS_RUNTIME_LAYER: &str = "AWS-CloudExtensions-Runtime";
+
+/// The bare layer name the Cloud Extensions runtime's 64-bit Arm build is published under — a
+/// build of its own, for the same reason the extension above has one.
+pub const CLOUD_EXTENSIONS_RUNTIME_ARM_LAYER: &str = "AWS-CloudExtensions-Runtime-Arm64";
+
 /// The 64-bit Arm architecture, as the model's `Architecture` enum spells it
 /// (`crate::ops::types::ARCHITECTURE_VALUES`).
 pub const ARM64_ARCHITECTURE: &str = "arm64";
@@ -60,15 +79,24 @@ pub const ARM64_ARCHITECTURE: &str = "arm64";
 /// [`DEFAULT_ARCHITECTURE`], which is the enum's own.
 pub const X86_ARCHITECTURE_SHORT_FORM: &str = "x86";
 
-/// The level of a published layer's hierarchy that names the newest version published for an
-/// architecture, which is what a client resolving the ARN by name asks for.
-pub const LATEST_VERSION_LEAF: &str = "latest";
+/// What a published layer's parameter form stands the ARCHITECTURE level in for
+/// ([`PublishedLayer::parameter_form`]).
+const ARCHITECTURE_PLACEHOLDER: &str = "{architecture}";
+
+/// The form a publisher that addresses one architecture's NEWEST version below its hierarchy
+/// uses: an architecture level, then the level naming the newest version published for it.
+const LATEST_OF_ARCHITECTURE_FORM: &str = "{architecture}/latest";
+
+/// The form a publisher that addresses one architecture's build in a single LEAF of its
+/// hierarchy uses: the leaf names what is published and the architecture it is built for.
+const LAMBDA_LAYER_OF_ARCHITECTURE_FORM: &str = "lambda-layer-{architecture}";
 
 /// The version of a published layer this endpoint publishes.
 ///
-/// AWS republishes the extension whenever it ships a new build, and each Region is at a
-/// version of its own; this endpoint publishes ONE build of it, which is that layer's first
-/// and only version ([`FIRST_LAYER_VERSION`]) — the version `latest` therefore names.
+/// AWS republishes a layer of its own whenever it ships a new build, and each Region is at a
+/// version of its own; this endpoint publishes ONE build of each, which is that layer's first
+/// and only version ([`FIRST_LAYER_VERSION`]) — the version the newest-version level of its
+/// hierarchy therefore names.
 pub const PUBLISHED_LAYER_VERSION: i64 = FIRST_LAYER_VERSION;
 
 /// When a published layer version was published, which is what a read reports as its
@@ -79,7 +107,7 @@ pub const PUBLISHED_LAYER_VERSION: i64 = FIRST_LAYER_VERSION;
 /// between two reads of the same version.
 pub const PUBLISHED_AT: SystemTime = SystemTime::UNIX_EPOCH;
 
-/// One layer version Lambda itself publishes into every Region.
+/// One layer version AWS itself publishes into every Region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublishedLayer {
     /// The bare layer name AWS publishes it under, which its ARNs carry.
@@ -91,8 +119,15 @@ pub struct PublishedLayer {
     /// A published layer is built for one instruction set architecture and the hierarchy's
     /// architecture level names which, so a build is addressed by the names of its
     /// architecture: the name the `Architecture` enum spells (`ARCHITECTURE_VALUES`) and, for
-    /// the 64-bit x86 one, its short form as well.
+    /// the 64-bit x86 one of the extension, its short form as well.
     pub parameter_architectures: &'static [&'static str],
+    /// The levels BELOW [`Self::parameter_path`] that address one architecture's build, with
+    /// [`ARCHITECTURE_PLACEHOLDER`] standing for the level that names the architecture.
+    ///
+    /// WHICH form a layer is advertised in is published data rather than anything derivable,
+    /// so it is held beside the hierarchy it is published in: a publisher addresses the newest
+    /// version of an architecture below its own hierarchy its own way.
+    pub parameter_form: &'static str,
     /// The instruction set architectures the version declares itself compatible with, from
     /// the same enum.
     pub compatible_architectures: &'static [&'static str],
@@ -108,39 +143,57 @@ impl PublishedLayer {
         )
     }
 
-    /// Every public parameter name this layer is advertised under, with the leaf that names
-    /// the newest published version.
+    /// Every public parameter name this layer is advertised under: its hierarchy, followed by
+    /// the form that publisher addresses one architecture's build in.
     fn parameter_names(&self) -> Vec<String> {
         self.parameter_architectures
             .iter()
             .map(|architecture| {
                 format!(
-                    "{}/{architecture}/{LATEST_VERSION_LEAF}",
-                    self.parameter_path
+                    "{}/{}",
+                    self.parameter_path,
+                    self.parameter_form
+                        .replace(ARCHITECTURE_PLACEHOLDER, architecture)
                 )
             })
             .collect()
     }
 }
 
-/// Every layer version Lambda itself publishes at this endpoint.
+/// Every layer version AWS itself publishes at this endpoint.
 pub const PUBLISHED_LAYERS: &[PublishedLayer] = &[
     PublishedLayer {
         name: PARAMETERS_AND_SECRETS_EXTENSION_LAYER,
         parameter_path: PARAMETERS_AND_SECRETS_EXTENSION_PATH,
         // The 64-bit x86 architecture, under the name the enum spells and its short form.
         parameter_architectures: &[X86_ARCHITECTURE_SHORT_FORM, DEFAULT_ARCHITECTURE],
+        parameter_form: LATEST_OF_ARCHITECTURE_FORM,
         compatible_architectures: &[DEFAULT_ARCHITECTURE],
     },
     PublishedLayer {
         name: PARAMETERS_AND_SECRETS_EXTENSION_ARM_LAYER,
         parameter_path: PARAMETERS_AND_SECRETS_EXTENSION_PATH,
         parameter_architectures: &[ARM64_ARCHITECTURE],
+        parameter_form: LATEST_OF_ARCHITECTURE_FORM,
+        compatible_architectures: &[ARM64_ARCHITECTURE],
+    },
+    PublishedLayer {
+        name: CLOUD_EXTENSIONS_RUNTIME_LAYER,
+        parameter_path: CLOUD_EXTENSIONS_RUNTIME_PATH,
+        parameter_architectures: &[DEFAULT_ARCHITECTURE],
+        parameter_form: LAMBDA_LAYER_OF_ARCHITECTURE_FORM,
+        compatible_architectures: &[DEFAULT_ARCHITECTURE],
+    },
+    PublishedLayer {
+        name: CLOUD_EXTENSIONS_RUNTIME_ARM_LAYER,
+        parameter_path: CLOUD_EXTENSIONS_RUNTIME_PATH,
+        parameter_architectures: &[ARM64_ARCHITECTURE],
+        parameter_form: LAMBDA_LAYER_OF_ARCHITECTURE_FORM,
         compatible_architectures: &[ARM64_ARCHITECTURE],
     },
 ];
 
-/// The layer Lambda publishes under the bare name `name`, or `None` for a name it publishes
+/// The layer AWS publishes under the bare name `name`, or `None` for a name it publishes
 /// nothing under.
 #[must_use]
 pub fn published_layer(name: &str) -> Option<&'static PublishedLayer> {
@@ -244,7 +297,7 @@ pub fn published_function_layer(region: &str, name: &str, version: i64) -> Optio
     })
 }
 
-/// Every public Systems Manager parameter the layers Lambda publishes are advertised under in
+/// Every public Systems Manager parameter the layers AWS publishes are advertised under in
 /// `region`, with the layer version ARN each resolves to.
 ///
 /// The ONE projection Parameter Store reads this catalog through (see this module's header).
@@ -278,16 +331,18 @@ mod tests {
             );
             for (name, value) in advertised {
                 let case = format!("{name} in {region}");
-                assert!(
-                    name.starts_with(&format!("{PARAMETERS_AND_SECRETS_EXTENSION_PATH}/")),
-                    "case {case}: expected the name under the published hierarchy, got {name:?}"
-                );
                 let served = PUBLISHED_LAYERS
                     .iter()
                     .find(|layer| layer.version_arn(region) == value)
                     .unwrap_or_else(|| {
                         panic!("case {case}: expected a published version's ARN, got {value:?}")
                     });
+                assert!(
+                    name.starts_with(&format!("{}/", served.parameter_path)),
+                    "case {case}: expected the name under the hierarchy {:?} that layer is \
+                     published in, got {name:?}",
+                    served.parameter_path
+                );
                 assert!(
                     published_function_layer(region, served.name, PUBLISHED_LAYER_VERSION)
                         .is_some_and(|mounted| mounted.arn == value),
@@ -323,6 +378,55 @@ mod tests {
                     .all(|segment| declared.contains(segment)),
                 "case {case:?}: expected every architecture level to name {declared:?}, got {:?}",
                 layer.parameter_architectures
+            );
+        }
+    }
+
+    /// RULE: a public parameter name is the hierarchy its layer is published in followed by
+    /// that publisher's own name form, with the architecture level filled in — so each
+    /// publisher of this catalog advertises its builds in the form IT publishes rather than in
+    /// one form imposed on all of them, and each architecture's build is addressed separately.
+    #[test]
+    fn each_publisher_advertises_in_its_own_name_form() {
+        // (the layer, the names it is advertised under in one Region)
+        let rows: Vec<(&PublishedLayer, Vec<String>)> = PUBLISHED_LAYERS
+            .iter()
+            .map(|layer| (layer, layer.parameter_names()))
+            .collect();
+        for (layer, names) in &rows {
+            let case = layer.name;
+            assert_eq!(
+                names.len(),
+                layer.parameter_architectures.len(),
+                "case {case:?}: expected one name per architecture level, got {names:?}"
+            );
+            for (architecture, name) in layer.parameter_architectures.iter().zip(names) {
+                let expected = format!(
+                    "{}/{}",
+                    layer.parameter_path,
+                    layer
+                        .parameter_form
+                        .replace(ARCHITECTURE_PLACEHOLDER, architecture)
+                );
+                assert_eq!(
+                    *name, expected,
+                    "case {case:?}: expected {architecture:?} to be addressed as {expected:?}, \
+                     got {name:?}"
+                );
+                assert!(
+                    !name.contains(ARCHITECTURE_PLACEHOLDER),
+                    "case {case:?}: expected the architecture level to be filled in, got \
+                     {name:?}"
+                );
+            }
+        }
+        // No two published builds share a name, whichever form each is advertised in: a name
+        // resolves to ONE layer version.
+        let advertised: Vec<&String> = rows.iter().flat_map(|(_, names)| names).collect();
+        for (index, name) in advertised.iter().enumerate() {
+            assert!(
+                !advertised[index + 1..].contains(name),
+                "case {name:?}: expected each published name to address one build, got it twice"
             );
         }
     }

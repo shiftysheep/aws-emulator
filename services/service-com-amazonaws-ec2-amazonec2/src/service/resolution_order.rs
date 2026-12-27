@@ -17,9 +17,10 @@
 //! The recorded refusals this is read off span every rule the model declares: a value outside a
 //! declared enum catalog (`CreateMacSystemIntegrityProtectionModificationTask` with a SIP
 //! setting outside its catalog, `CreateVpnConcentrator` with a type outside its own,
-//! `ModifyInstanceCpuOptions` with a nested-virtualization value outside its own, and
+//! `ModifyInstanceCpuOptions` with a nested-virtualization value outside its own,
 //! `ModifyTransitGatewayAttachmentNatConfiguration` with a system-route value outside its own,
-//! each answered with the id's `NotFound` rather than with the constraint), a list LONGER than
+//! and `CreateInstanceExportTask` with a container format outside its own — each answered with
+//! the id's own refusal rather than with the constraint), a list LONGER than
 //! its `@length` publishes (`DisableInstanceSqlHaStandbyDetections` with one entry past the
 //! bound), a `@required` member the request left out (`SearchTransitGatewayRoutes` sent with no
 //! filter at all, answered with the route table's own `InvalidRouteTableID.NotFound`) and a
@@ -91,6 +92,11 @@ const ADDRESSED_RESOURCES: &[AddressedResource] = &[
         resolve: resolve_instance,
     },
     AddressedResource {
+        operation: "CreateInstanceExportTask",
+        field: "InstanceId",
+        resolve: resolve_exported_instance,
+    },
+    AddressedResource {
         operation: "ModifyInstanceCpuOptions",
         field: "InstanceId",
         resolve: resolve_instance,
@@ -133,6 +139,23 @@ const ADDRESSED_RESOURCES: &[AddressedResource] = &[
 fn resolve_instance(store: &Ec2State, region: &str, ids: &[String]) -> Result<(), Scaffolded<()>> {
     for instance_id in ids {
         crate::state::require_known_instance(store, region, instance_id)?;
+    }
+    Ok(())
+}
+
+/// Resolve the instance an EXPORT TASK is OF, the way
+/// `crate::ops::create_instance_export_task` resolves it: the VM export surface reports an id
+/// the account holds no instance under as a PARAMETER it cannot accept rather than as a
+/// resource that is missing ([`crate::state::require_exportable_instance`]), so this
+/// resolution answers that surface's own sentence rather than the `NotFound` the instance
+/// operations answer.
+fn resolve_exported_instance(
+    store: &Ec2State,
+    region: &str,
+    ids: &[String],
+) -> Result<(), Scaffolded<()>> {
+    for instance_id in ids {
+        crate::state::require_exportable_instance(store, region, instance_id)?;
     }
     Ok(())
 }

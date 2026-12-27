@@ -414,9 +414,9 @@ async fn an_update_mints_a_further_version_holding_the_configuration_it_carried(
         let previous = version_entry(&router, &identifier, "1.0", case).await;
         assert_eq!(
             previous["status"].as_str(),
-            Some("INACTIVE"),
-            "case {case:?}: exactly one version is active, so the previous one steps down, got \
-             {previous}"
+            Some("ACTIVE"),
+            "case {case:?}: building a further version blocks no other version, so the previous \
+             generation is still launchable, got {previous}"
         );
     }
 }

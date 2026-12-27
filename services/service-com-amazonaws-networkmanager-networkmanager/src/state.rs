@@ -135,6 +135,7 @@ mod routes;
 mod sse;
 mod sse_refusal;
 mod store;
+mod transit_gateway_authorization;
 mod route_analysis;
 pub use route_analysis::*;
 
@@ -152,6 +153,7 @@ pub use registered_gateways::*;
 pub use routes::*;
 pub use sse::*;
 pub use sse_refusal::*;
+pub use transit_gateway_authorization::*;
 
 /// Members of `GlobalNetworkState` / `SiteState` / `LinkState` this slice uses. All three
 /// enums carry the same four values (`smithy_query shape=GlobalNetworkState,SiteState,LinkState`:
@@ -3980,9 +3982,16 @@ pub fn ec2_resource_region<'a>(arn: &'a str, resource_type: &str) -> Option<&'a 
 /// Like [`malformed_customer_gateway_arn`]: a string that names no transit gateway — the
 /// Region it is in included, which such an ARN has to carry — is a FIELD failure on the
 /// member that carried it, a different answer from a well-formed ARN that names no
-/// registration or peering this service holds. One statement of the wording the register,
-/// the deregister, the peering create and the registration listing all answer, so one
-/// malformed ARN reads the same whichever of them it arrived on.
+/// registration or peering this service holds. One statement of the wording the peering
+/// create, the registration listing and every other member that SELECTS a gateway or
+/// REFERENCES one from a resource of its own answer, so one malformed ARN reads the same
+/// whichever of them it arrived on.
+///
+/// The two REGISTRATION operations are the exception, and answer
+/// [`transit_gateway_access_denied`] instead: their member names the resource the action
+/// itself is taken on, so an unresolvable value is a resource nothing grants the caller
+/// anything over rather than an ill-formed field (see
+/// `state::transit_gateway_authorization`).
 pub fn malformed_transit_gateway_arn(member: &str) -> ValidationException {
     field_rejection(
         member,

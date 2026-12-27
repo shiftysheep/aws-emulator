@@ -260,34 +260,44 @@ pub fn marked_metadata_location(parameters: Option<&HashMap<String, String>>) ->
 /// Write `document` into Amazon S3 at `metadata_location`, which is where the table's
 /// `metadata_location` parameter points.
 ///
-/// The catalog row and the object it points at are written by the SAME create, because a
-/// pointer to an object that does not exist is a table no Iceberg reader can open. The write
-/// is made through the Amazon S3 client this crate reads objects with
-/// ([`super::column_statistics_source::s3_client`]), over the in-process callback into this
-/// same emulator, so the object lands in the one object store this emulator holds.
+/// The catalog row and the object it points at are written by the SAME call, because a
+/// pointer to an object that does not exist is a table no Iceberg reader can open. The write is
+/// made with the CALLER's own credentials — it is the caller's write, made on its behalf while
+/// this service serves its catalog request ([`super::iceberg_metadata_write_authorization`]) — so
+/// the object store authorizes it against the documents in force on that principal and against
+/// the bucket's own policy, exactly as it authorizes any other signed write. The in-process hop
+/// is the one this crate reads and writes the object store over
+/// ([`super::column_statistics_source::s3_client`]), so the object lands in the one object store
+/// this emulator holds.
 ///
-/// `Err` carries why the object could not be written — a location that names no bucket, or a
-/// bucket the account does not hold — which the caller reports rather than failing the create
-/// over: a create whose metadata could not be stored has still stored the catalog row, exactly
-/// as a client observing both would see it.
-pub async fn write_table_metadata(
+/// `Err` carries the OBJECT STORE's own answer to the write it did not make, classified by what
+/// that store said ([`super::MetadataWriteRefusal`]) — a location that names no bucket or no
+/// object is refused here, before anything is asked of the store — which the caller answers its
+/// own caller with: a table whose metadata file could not be stored is not registered.
+///
+/// Call it with NO state guard held: it awaits another service.
+pub async fn write_table_metadata<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     metadata_location: &str,
     document: &::serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), super::MetadataWriteRefusal> {
     let Some((bucket, key)) = super::split_s3_location(metadata_location) else {
-        return Err(format!(
+        return Err(super::MetadataWriteRefusal::NotWritten(format!(
             "the metadata location {metadata_location} names no Amazon S3 bucket"
-        ));
+        )));
     };
     if key.is_empty() {
-        return Err(format!(
+        return Err(super::MetadataWriteRefusal::NotWritten(format!(
             "the metadata location {metadata_location} names no object"
-        ));
+        )));
     }
-    let body = ::serde_json::to_vec(document).map_err(|error| error.to_string())?;
-    super::column_statistics_source::s3_client(ctx, region)
+    let body = ::serde_json::to_vec(document)
+        .map_err(|error| super::MetadataWriteRefusal::NotWritten(error.to_string()))?;
+    let write = super::iceberg_metadata_write_authorization::as_the_caller(engine, ctx, region);
+    write
+        .client()
         .put_object()
         .bucket(bucket)
         .key(key)
@@ -296,7 +306,9 @@ pub async fn write_table_metadata(
         .send()
         .await
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            super::iceberg_metadata_write_authorization::object_store_answer(&error)
+        })
 }
 
 /// The media type an Iceberg metadata file is stored with: the document is JSON, which is what
@@ -350,6 +362,10 @@ pub async fn read_table_metadata(
 /// Only an answer is a refusal: an object store that could not answer at all says nothing about
 /// the location, so such a call is left to the write itself rather than read as a bucket that
 /// is not there.
+///
+/// WHOSE write it is is decided where the write is MADE: the metadata file is written with the
+/// caller's own credentials, so what the object store's policies permit that caller is settled by
+/// the write itself ([`super::iceberg_metadata_write_authorization`]) rather than restated here.
 pub async fn unwritable_metadata_location(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,

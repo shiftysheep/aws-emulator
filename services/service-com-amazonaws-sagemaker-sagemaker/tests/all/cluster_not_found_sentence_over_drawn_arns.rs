@@ -3,17 +3,16 @@
 //! The SENTENCE a HyperPod cluster-not-found refusal states, asserted over DRAWN cluster
 //! ARNs rather than over a handful of written ones.
 //!
-//! RULE: whichever well-formed `ClusterArn` a request carries, an operation addressed to the
-//! cluster RESOURCE answers a cluster this account does not hold with the modelled
+//! RULE: whichever well-formed `ClusterArn` a request carries, every operation that resolves
+//! it answers a cluster this account does not hold with the modelled
 //! `ResourceNotFound` (HTTP 400, the only error these operations declare: smithy_query
 //! query="operation" operation="DescribeCluster,AttachClusterNodeVolume") carrying the ARN
 //! lookup's own fixed sentence — that lookup's class, a colon and a space, then the condition
 //! — and the sentence varies with NOTHING the ARN carries: not the partition, not the Region,
-//! not the account and not the 12-character cluster id, none of which it echoes. The two
-//! refusals that share that one code stay distinct from it: a node REFERENCE that resolves to
+//! not the account and not the 12-character cluster id, none of which it echoes. The refusal
+//! that shares that one code stays distinct from it: a node REFERENCE that resolves to
 //! no node states the node lookup's sentence (whichever half of the reference was
-//! unresolvable), and the node-inventory LISTING, whose subject is the nodes rather than the
-//! cluster, states the condition alone.
+//! unresolvable).
 //!
 //! Why it matters on the wire: SageMaker reuses the one code `ResourceNotFound` for every
 //! missing subject, so a client tells "no such cluster" from "no such node" by the MESSAGE —
@@ -43,7 +42,7 @@
 use serde_json::json;
 
 use crate::cluster_lookup_refusal_sentence::{
-    arn_cluster_sentence, assert_refused, cluster_operations, CLUSTER_NODE_NOT_FOUND,
+    assert_refused, cluster_operations, ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
 };
 use crate::hyperpod_cluster_node_replacement::in_service_cluster;
 use crate::inference_deployment_lifecycle::{str_field, Emulator};
@@ -140,9 +139,8 @@ fn drawn_arns() -> Vec<String> {
 }
 
 /// THE RULE: every drawn ARN that names no cluster of this account is refused the modelled
-/// not-found carrying the ARN lookup's own sentence, from every operation addressed to the
-/// cluster resource — while the node reader keeps the node lookup's sentence and the
-/// node-inventory listing the condition alone.
+/// not-found carrying the ARN lookup's own sentence, from every operation that resolves it —
+/// while the node reader keeps the node lookup's own sentence.
 #[tokio::test]
 async fn every_drawn_arn_naming_no_cluster_is_refused_the_same_sentence() {
     let emulator = Emulator::new();
@@ -157,14 +155,7 @@ async fn every_drawn_arn_naming_no_cluster_is_refused_the_same_sentence() {
         );
         let case = format!("seed {SEED} case {index} {arn}");
         for (operation, body) in cluster_operations(&arn) {
-            assert_refused(
-                &emulator,
-                &case,
-                operation,
-                &body,
-                arn_cluster_sentence(operation),
-            )
-            .await;
+            assert_refused(&emulator, &case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
         }
         // The node READER resolves the whole node REFERENCE, so a drawn ARN under it is the
         // node lookup's sentence rather than the cluster's: that is the distinction a caller

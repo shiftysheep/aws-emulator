@@ -13,15 +13,24 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-// `skip_validation = ["InstanceType"]`: a launch template holds launch PARAMETERS rather
-// than a launch, and "the error codes and error messages that are returned for the
-// parameters or parameter combinations that are not valid when a new launch template or new
-// version of a launch template is created" (`ValidationWarning`) is the channel an instance
-// type outside the modelled catalog is answered on — so the write stores it, answers 200 and
-// reports it as a finding, and the LAUNCH that tries to use it is what refuses it. See
-// `crate::service::launch_template_instance_types`, whose test pins both halves of this
-// exception. `skip_validation` drops only this member's constraint traits; every other
-// member of these parameters is still judged at the boundary.
+// `skip_validation` on the members whose value a launch template stores AS SENT: a launch
+// template holds launch PARAMETERS rather than a launch, and "the error codes and error
+// messages that are returned for the parameters or parameter combinations that are not valid
+// when a new launch template or new version of a launch template is created"
+// (`ValidationWarning`) is the channel such a parameter is answered on — so the write stores
+// the value the request sent, answers 200 and reports it back unchanged, and the LAUNCH that
+// tries to use it is what refuses it. WHICH members are read that way is recorded per member,
+// not assumed of launch data in general: the recorded traffic has EC2 storing an
+// `InstanceMarketOptions.MarketType` of `Spot` against the declared `[spot, capacity-block,
+// …]` catalog and echoing that very spelling back, and a `Placement.Tenancy` outside its own
+// catalog stored as given, while a metadata option outside its catalog is refused in EC2's own
+// words on this very shape (`crate::service::parameter_refusals`,
+// `tests/all/member_catalog_refusal_wording.rs`). An `InstanceType` outside the published
+// catalog is stored and reported as a FINDING besides
+// ([`crate::state::launch_template_warning`]). See
+// `crate::service::launch_template_instance_types`, whose test pins both halves. The
+// `skip_validation` drops only the named members' constraint traits; every other member of
+// these parameters is still judged at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.ec2#RequestLaunchTemplateData",
     skip_validation = ["InstanceType"]
@@ -177,7 +186,13 @@ pub struct LaunchTemplatesMonitoringRequest {
     pub metric_category_ids: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplatePlacementRequest")]
+// The placement's TENANCY is stored as sent (see `RequestLaunchTemplateData`): the recorded
+// traffic has EC2 storing one outside its own catalog as given, where the same member on a
+// LAUNCH is refused `InvalidTenancy` before the instance runs.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#LaunchTemplatePlacementRequest",
+    skip_validation = ["Tenancy"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct LaunchTemplatePlacementRequest {
     pub availability_zone: Option<String>,
@@ -212,13 +227,20 @@ pub struct LaunchTemplateElasticInferenceAccelerator {
     pub count: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateInstanceMarketOptionsRequest")]
+// The market a launch asks for is a launch parameter stored as sent (see
+// `RequestLaunchTemplateData` above): the recorded `Spot` is served and echoed back.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#LaunchTemplateInstanceMarketOptionsRequest",
+    skip_validation = ["MarketType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct LaunchTemplateInstanceMarketOptionsRequest {
     pub market_type: Option<String>,
     pub spot_options: Option<LaunchTemplateSpotMarketOptionsRequest>,
 }
 
+// The Spot terms are judged at the boundary like every other member of these parameters this
+// crate has no recording of EC2 storing as sent (see `RequestLaunchTemplateData`).
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateSpotMarketOptionsRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct LaunchTemplateSpotMarketOptionsRequest {

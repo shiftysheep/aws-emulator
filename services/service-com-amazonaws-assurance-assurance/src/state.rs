@@ -140,6 +140,15 @@ pub const MAX_FRAMEWORKS_PER_ENVIRONMENT: usize = 100;
 /// modelled `length ..1000`.
 pub const MAX_CONTROL_GROUPS_PER_FRAMEWORK: usize = 100;
 
+/// The longest identifier a control group may be created under.
+///
+/// The service caps it BELOW what the modelled `ControlID` admits
+/// (`smithy_query(query="shape",shape="ControlID")`: `length 1..256`), so a create naming a
+/// longer identifier is refused even though the boundary validator passed it: the modelled
+/// maximum is the widest an identifier may be anywhere in the model, and the control-group
+/// create is held to this narrower service limit.
+pub const MAX_CONTROL_GROUP_ID_LENGTH: usize = 240;
+
 /// How many leaf controls one framework version holds at once, past which `CreateControl`
 /// refuses rather than growing this process's memory for as long as a caller keeps asking.
 ///
@@ -330,6 +339,16 @@ impl StoredFramework {
             // status is its framework version's.
             status: self.framework.status.clone(),
         })
+    }
+
+    /// The record of the control group this framework version holds under `control_id`, to be
+    /// REWRITTEN in place — `None` when the version holds no such group.
+    ///
+    /// An update addresses the group by the identifier it was created under, so it reaches the
+    /// one record every reader builds its reported shape from (see [`Self::control_group`]):
+    /// what an update writes here is what the next read reports.
+    pub fn control_group_mut(&mut self, control_id: &str) -> Option<&mut ControlGroupRecord> {
+        self.control_groups.get_mut(control_id)
     }
 
     /// Whether this framework version already holds as many control groups as it may
@@ -800,6 +819,17 @@ pub fn control_group_not_found_message(framework: &str, control_id: &str) -> Str
     format!("Control group not found: {framework}/{control_id}")
 }
 
+/// How this service states, on the UPDATE path, that the framework version holds no control
+/// group under the identifier the request named.
+///
+/// An update addresses the group it rewrites by the identifier the group was created under —
+/// the framework and its version select the version to look in rather than being part of what
+/// is missing — so the refusal names that identifier alone, where a READ of the group names it
+/// by the framework together with the identifier (see [`control_group_not_found_message`]).
+pub fn control_group_to_update_not_found_message(control_id: &str) -> String {
+    format!("Control group not found: {control_id}")
+}
+
 /// How this service states that the framework version already holds a control group under
 /// that identifier.
 ///
@@ -807,6 +837,43 @@ pub fn control_group_not_found_message(framework: &str, control_id: &str) -> Str
 /// the fixed text naming the kind of resource, then the identifier from the request.
 pub fn control_group_conflict_message(control_id: &str) -> String {
     format!("Control group already exists: {control_id}")
+}
+
+/// How this service states that the identifier a create named for a control group is longer
+/// than the service allows.
+///
+/// AWS's template for a value outside a service limit: the member the request carried it in,
+/// the limit it is held to, and the length that was submitted — the limit fixed text, the
+/// length taken from the request, so a caller can see by how much it overshot.
+pub fn control_group_id_too_long_message(length: usize) -> String {
+    format!(
+        "controlGroupId must be at most {MAX_CONTROL_GROUP_ID_LENGTH} characters (got {length})"
+    )
+}
+
+/// Whether `control_id` carries a letter this service would have a control group's identifier
+/// in upper case.
+///
+/// An identifier a caller creates a control group under follows the convention AWS's own
+/// managed control identifiers are written in, which carries no lower-case letter at all; the
+/// digits and the punctuation `ControlID` admits are unaffected, since neither has a case.
+pub fn control_group_id_is_lower_cased(control_id: &str) -> bool {
+    control_id.chars().any(char::is_lowercase)
+}
+
+/// How this service states that the identifier a create named for a control group is not in
+/// the case a control group's identifier is written in.
+///
+/// The sentence states the rule and why it holds, then names the member the request carried the
+/// identifier in, the identifier itself, and the identifier as it would have to be written —
+/// both taken from the request, so the caller can resend the same create with the value the
+/// message spells out.
+pub fn control_group_id_not_upper_case_message(control_id: &str) -> String {
+    format!(
+        "A new control group id must be upper case, as managed control ids are: controlId \
+         \"{control_id}\" contains lower-case letters; use \"{}\"",
+        control_id.to_uppercase()
+    )
 }
 
 /// How this service states that a framework version holds as many control groups as it may.

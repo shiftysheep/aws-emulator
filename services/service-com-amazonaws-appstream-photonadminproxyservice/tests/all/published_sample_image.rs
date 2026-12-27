@@ -26,8 +26,9 @@
 //! * `ImageBuilderSupported` tells a client which published images an image builder can be
 //!   launched from: the operating-system base images, and not the sample image, which is
 //!   published ready to stream what it already carries;
-//! * every published image is displayed under the name AWS publishes it by, the sample
-//!   image's publications included, and the sample image states the description the catalog
+//! * every published image is displayed under the text the catalog publishes for it — an
+//!   operating-system base image under its own name, and the sample image under the display
+//!   text AWS publishes it by — and the sample image states the description the catalog
 //!   publishes for it rather than one rendered from an operating system.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +37,8 @@ use serde_json::{json, Value};
 
 use crate::applications::assert_icon_url;
 use crate::images::{
-    catalog, describe, is_sample_image, published_image_arn, reported_names,
+    catalog, describe, is_sample_image, published_display_name, published_image_arn,
+    reported_names,
 };
 use crate::stack_fleet_lifecycle::Emulator;
 
@@ -392,9 +394,9 @@ async fn the_sample_image_states_what_it_publishes_rather_than_a_base_image_s_fa
     // Rows: every published image, grouped into the sample image's publications and the
     // operating-system base images. An image builder is launched from a base image and
     // built up from there, so `ImageBuilderSupported` is what tells the two apart; every
-    // published image is displayed under the name AWS publishes it by, and what the sample
-    // image states about itself is the catalog's own description of it rather than the
-    // launch sentence a base image carries.
+    // published image is displayed under the text the catalog publishes for it, and what
+    // the sample image states about itself is the catalog's own description of it rather
+    // than the launch sentence a base image carries.
     let mut descriptions: BTreeSet<String> = BTreeSet::new();
     let mut sample_publications = 0_usize;
     for (name, image) in &catalog {
@@ -407,9 +409,10 @@ async fn the_sample_image_states_what_it_publishes_rather_than_a_base_image_s_fa
         );
         assert_eq!(
             image["DisplayName"].as_str(),
-            Some(name.as_str()),
-            "case {name:?}: a published image is displayed under the name it is published \
-             by, got {image}"
+            Some(published_display_name(name).as_str()),
+            "case {name:?}: a published image is displayed under the text the catalog \
+             publishes for it — the sample image under the display text published with it, \
+             and not the dated name it is addressed by, got {image}"
         );
         let description = image["Description"]
             .as_str()

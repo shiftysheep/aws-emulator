@@ -47,7 +47,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use super::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// An id segment shaped like the ones this service mints, for the well-formed
@@ -457,7 +457,8 @@ async fn a_resolved_cluster_checks_the_quoted_version_against_its_own() {
     }
 
     // The cluster's own version satisfies the pre-condition, so the delete goes
-    // through and the cluster is gone for every later reader.
+    // through and the cluster is gone for every later reader once the removal the
+    // clock owed it has fallen due.
     let reply = emulator
         .call(
             "DELETE",
@@ -476,6 +477,7 @@ async fn a_resolved_cluster_checks_the_quoted_version_against_its_own() {
         reply.status,
         reply.body
     );
+    poll_until_deleted(&emulator, &arn, "version-precondition").await;
     let described = emulator.describe(&arn).await;
     assert_eq!(
         (described.status, described.error_message()),

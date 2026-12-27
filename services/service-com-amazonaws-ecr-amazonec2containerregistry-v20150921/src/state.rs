@@ -1792,8 +1792,9 @@ pub struct Repo {
     pub images: BTreeMap<String, ImageRecord>,
     pub tag_index: BTreeMap<String, String>,
     /// Which of [`Self::tag_index`]'s tags this registry WROTE ITSELF rather than a caller's
-    /// own push: the origin of each tag, which is what decides whether the repository's tag
-    /// mutability governs a push over it ([`tag_origin`]).
+    /// own push: the origin of each tag, which is what decides whether the pull through cache
+    /// that published it still refreshes it, and therefore what a push over it does
+    /// ([`tag_origin`]).
     pub registry_written_tags: BTreeSet<String>,
     /// The blobs this repository holds, by digest: one entry per layer upload
     /// `CompleteLayerUpload` closed against it, carrying the digest the registry

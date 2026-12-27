@@ -411,6 +411,18 @@ impl ComAmazonawsSupportauthzSupportauthzState {
     }
 }
 
+/// What this service says about a support permit it does not hold: the fixed
+/// sentence of its `ResourceNotFoundException`, around the identifier the
+/// request addressed the permit by.
+///
+/// One spelling for every operation that takes a permit's identifier — the
+/// read, the delete and the three tagging calls — so the same fact is reported
+/// in the same words whichever call reports it, and whichever of the two forms
+/// (`arn` or `name`) the request addressed the permit by.
+pub fn permit_not_found_message(identifier: &str) -> String {
+    format!("A support permit with identifier {identifier} could not be found")
+}
+
 /// The ARN of a support permit:
 /// `arn:aws:supportauthz:<region>:<account>:support-permit/<name>`.
 pub fn support_permit_arn(region: &str, name: &str) -> String {

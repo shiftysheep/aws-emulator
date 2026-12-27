@@ -16,6 +16,9 @@
 //!   writes" — under `{TableName}`, so the alarm a client sets on lost
 //!   optimistic-concurrency races sees every write the table turned down, whichever surface
 //!   made it.
+//! * `TransactionConflict` — the item-level requests rejected because another transaction was
+//!   committing the item they addressed — under `{TableName}`, so a client can graph, alarm
+//!   on and budget the contention its retries are actually paying for.
 //!
 //! A family is published under its own dimension set and under NO other: a series "is uniquely
 //! defined by a name, a namespace, and zero or more dimensions", so a read of
@@ -43,6 +46,12 @@ const RETURNED_ITEM_COUNT: &str = "ReturnedItemCount";
 
 /// The metric that counts the writes a condition turned down.
 const CONDITIONAL_CHECK_FAILED_REQUESTS: &str = "ConditionalCheckFailedRequests";
+
+/// The metric that counts the item-level requests another transaction's hold on the item
+/// turned down: a single-item write answered `TransactionConflictException`, and each action of
+/// a transaction cancelled with the `TransactionConflict` reason
+/// ([`crate::state::TransactionLocks`] decides both).
+const TRANSACTION_CONFLICT: &str = "TransactionConflict";
 
 /// The dimension that names the API the requests of a series were made with.
 const OPERATION_DIMENSION: &str = "Operation";
@@ -92,6 +101,9 @@ pub enum Counted {
     },
     /// ONE write refused because the condition it stated was not met.
     ConditionalCheckFailedRequest,
+    /// ONE item-level request rejected because another transaction was committing the item it
+    /// addressed.
+    TransactionConflictRequest,
 }
 
 impl Counted {
@@ -100,6 +112,7 @@ impl Counted {
         match self {
             Self::ReturnedItems { .. } => RETURNED_ITEM_COUNT,
             Self::ConditionalCheckFailedRequest => CONDITIONAL_CHECK_FAILED_REQUESTS,
+            Self::TransactionConflictRequest => TRANSACTION_CONFLICT,
         }
     }
 
@@ -108,7 +121,9 @@ impl Counted {
         match self {
             Self::ReturnedItems { operation } => operation_dimensions(table, operation),
             // The table's own dimension set, exactly as every table-wide family spells it.
-            Self::ConditionalCheckFailedRequest => Series::Table.dimensions(table),
+            Self::ConditionalCheckFailedRequest | Self::TransactionConflictRequest => {
+                Series::Table.dimensions(table)
+            }
         }
     }
 }
@@ -166,6 +181,12 @@ impl Pending {
         );
     }
 
+    /// Record that one item-level request of `table` was rejected because another transaction
+    /// was committing the item it addressed.
+    pub fn record_transaction_conflict(&mut self, table: &str, at: SystemTime) {
+        self.record(table, Counted::TransactionConflictRequest, ONE_REQUEST, at);
+    }
+
     /// Record one observation.
     ///
     /// Past [`MAX_PENDING_OBSERVATIONS`] the oldest goes, which at worst loses an observation
@@ -190,6 +211,34 @@ impl Pending {
     fn take(&mut self) -> Vec<Observation> {
         ::std::mem::take(&mut self.0)
     }
+}
+
+/// Count ONE item-level request of `name` that was rejected because another transaction was
+/// committing the item it addressed.
+///
+/// The ONE place every surface that decides that refusal books it, whichever answer it states
+/// it with — the `TransactionConflictException` a single-item write earns and the
+/// `TransactionConflict` cancellation reason an action of a transaction earns are the same
+/// fact ([`crate::state::TransactionLocks`]), so they count into the same series, once per
+/// rejected item.
+///
+/// Booked under the name the STORE holds the table under, which is the table the series
+/// belongs to however the request addressed it. The request has already reached this table, so
+/// the name is one this region resolves; a table that is no longer there has no series to
+/// count into and is passed over rather than guessed at, exactly as in
+/// [`crate::state::charge_reported_capacity`].
+pub fn record_transaction_conflict(
+    store: &mut crate::state::ComAmazonawsDynamodbDynamodb20120810State,
+    region: &str,
+    name: &str,
+    at: SystemTime,
+) {
+    let Ok(table_name) = store.table(region, name).map(|table| table.name.clone()) else {
+        return;
+    };
+    store
+        .pending_outcomes
+        .record_transaction_conflict(&table_name, at);
 }
 
 /// Publish what the requests of this store have counted since the last publish, into the

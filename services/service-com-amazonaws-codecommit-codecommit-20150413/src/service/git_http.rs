@@ -468,8 +468,11 @@ pub fn serve(
         .into();
     };
     // The ARN of the repository the request addressed, which is the resource an IAM
-    // statement's `Resource` element names for a git action on it.
+    // statement's `Resource` element names for a git action on it, and the tags it
+    // carries right now, which are what a statement conditioned on one of them is
+    // decided against.
     let resource = repository.arn.clone();
+    let tags = repository.tags.clone();
     match &request.endpoint {
         Endpoint::Advertisement(None) => Response::text(
             403,
@@ -481,7 +484,7 @@ pub fn serve(
             // The KEYLESS authorization step: the advertisement a fetch or a push
             // begins with names no reference, so the decision carries no value for
             // `codecommit:References`.
-            match refusal_of(principal, *service, &resource, None) {
+            match refusal_of(principal, *service, &resource, None, &tags) {
                 Some(refusal) => refusal.into(),
                 None => advertise(repository, *service).into(),
             }
@@ -491,6 +494,7 @@ pub fn serve(
             GitService::Upload,
             &resource,
             None,
+            &tags,
         ) {
             Some(refusal) => refusal.into(),
             None => upload_pack(repository, body).into(),
@@ -503,7 +507,9 @@ pub fn serve(
 /// `principal` do not permit it, or `None` when they do.
 ///
 /// `reference` is the fully qualified name of the ref the step is about, and `None`
-/// for a step that is about none. The status is a `403`: the request identified a
+/// for a step that is about none; `tags` are the tags the repository carries at request
+/// time, which a statement conditioned on one of them is decided against. The status is a
+/// `403`: the request identified a
 /// principal, and that principal may not take this step — which is what a git client
 /// prints as the server having refused it. The BODY is the AWS error document a
 /// CodeCommit client parses that refusal with ([`ACCESS_DENIED_CODE`]), carrying IAM's
@@ -514,12 +520,13 @@ fn refusal_of(
     service: GitService,
     resource: &str,
     reference: Option<&str>,
+    tags: &std::collections::BTreeMap<String, String>,
 ) -> Option<Response> {
     let action = match service {
         GitService::Upload => GIT_PULL_ACTION,
         GitService::Receive => GIT_PUSH_ACTION,
     };
-    let reason = principal.decide(action, resource, reference).err()?;
+    let reason = principal.decide(action, resource, reference, tags).err()?;
     // Audit record for the refusal: the acting principal, what it asked for and the
     // decision. The policy documents themselves are not logged.
     ::tracing::info!(
@@ -866,6 +873,9 @@ fn funny_ref(name: &str) -> Rejection {
 fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincipal) -> Served {
     let content_type = format!("application/x-{}-result", GitService::Receive.name());
     let resource = repository.arn.clone();
+    // The tags the repository carries right now: what a statement conditioned on one of
+    // them is decided against, read once for the whole push.
+    let tags = repository.tags.clone();
     let (lines, pack) = match read_pkt_lines(body, true) {
         Ok(parsed) => parsed,
         Err(message) => return Response::text(400, &message).into(),
@@ -964,7 +974,7 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
             // consulted: a refused ref is refused for authorization, so it never
             // reports git's own "fetch first", it leaves the ref where it stands,
             // and the other refs of the same push are decided on their own.
-            Ok(()) if !principal.permits(GIT_PUSH_ACTION, &resource, Some(&command.name)) => {
+            Ok(()) if !principal.permits(GIT_PUSH_ACTION, &resource, Some(&command.name), &tags) => {
                 ::tracing::info!(
                     audit = true,
                     outcome = "refused_access_denied",

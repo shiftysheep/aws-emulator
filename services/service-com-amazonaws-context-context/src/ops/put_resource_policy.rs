@@ -176,7 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PutResourcePolicyErrorModeled::ConflictException(conflict).into());
         }
 
-        let revision_id = record.put_resource_policy(input.policy);
+        // The document is stored as the service HOLDS a policy, not as these bytes spell
+        // it (`crate::state::canonical_resource_policy`), so `GetResourcePolicy` reports
+        // the policy rather than one caller's formatting of it.
+        let revision_id = record.put_resource_policy(&input.policy);
         Ok(PutResourcePolicyOutput {
             // The agent context's own ARN, as the store holds it.
             resource_arn: record.arn.clone(),

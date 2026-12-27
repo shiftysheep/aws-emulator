@@ -2052,7 +2052,9 @@ pub(crate) struct ApiGatewayV2Child {
     /// NOWHERE ([`apigatewayv2_child_request`]) — and what CloudFormation then does with the
     /// value is KEEP it as the resource's physical id
     /// ([`apigatewayv2_stated_identifier`]), rather than reconciling it with the identifier
-    /// that service really minted.
+    /// that service really minted. Unless the type's own provider deploys the declaration
+    /// without the property at all ([`crate::state::template::READ_ONLY_PROPERTIES`]), where
+    /// there is no declared value left to keep and the identity is the minted id.
     pub(crate) read_only_identifier: Option<&'static str>,
     /// The properties that are MAPS whose keys are the caller's own data rather than
     /// modelled member names — a stage's route settings are keyed by route key (`GET
@@ -2107,6 +2109,11 @@ pub(crate) struct ApiGatewayV2Child {
 
 /// `AWS::ApiGatewayV2::Integration`: `POST /v2/apis/{ApiId}/integrations`, whose answer
 /// carries the `IntegrationId` that service assigned ("Ref returns the integration ID").
+///
+/// That id is the identity in force whatever a declaration states: this type's provider deploys
+/// the declaration WITHOUT its read-only identifier property
+/// ([`crate::state::template::READ_ONLY_PROPERTIES`] carries the row), so no declared value
+/// reaches [`apigatewayv2_stated_identifier`] and the resource's physical id is the minted one.
 pub(crate) const APIGATEWAYV2_INTEGRATION_CHILD: ApiGatewayV2Child = ApiGatewayV2Child {
     path: APIGATEWAYV2_API_PATH,
     collection: "integrations",
@@ -2504,7 +2511,11 @@ pub(crate) async fn create_apigatewayv2_child(
 /// identifier that resolves to nothing, and the resource reading it fails.
 ///
 /// A value stated EMPTY states no identifier at all — there would be nothing to address the
-/// resource by — so such a declaration keeps the identifier that service assigned.
+/// resource by — so such a declaration keeps the identifier that service assigned. So does a
+/// declaration of a type whose provider deploys it WITHOUT the property
+/// ([`crate::state::template::READ_ONLY_PROPERTIES`]): there is no stated value left in the
+/// document by the time a resource is created, which is the other answer a provider gives to a
+/// declared read-only identifier and the one `AWS::ApiGatewayV2::Integration` gives.
 pub(crate) fn apigatewayv2_stated_identifier(
     resource: &StoredResource,
     child: &ApiGatewayV2Child,

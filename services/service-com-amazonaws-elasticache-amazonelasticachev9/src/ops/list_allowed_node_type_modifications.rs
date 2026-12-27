@@ -446,7 +446,7 @@ pub fn node_type_family(node_type: &str) -> Option<&'static NodeTypeFamily> {
 ///
 /// THE ONE reading of that grouping for a node type NAME, so the scale list, the
 /// per-node-type parameter defaults
-/// ([`crate::state::node_type_on_line`]) and anything else that asks what a
+/// ([`crate::state::publishes_node_type_value`]) and anything else that asks what a
 /// request may create cannot come to disagree. A name no published family
 /// carries is not a node type a cluster is created on either.
 pub fn is_creatable_node_type(node_type: &str) -> bool {
@@ -494,8 +494,8 @@ pub fn validate_node_type(node_type: &str) -> Result<(), String> {
 /// every version of that engine is past it.
 ///
 /// THE ONE selection of that floor, so the gate a scale list answers and the
-/// gate a parameter catalog's per-node-type list is projected through
-/// ([`crate::state::node_type_on_line`]) cannot come to disagree. The engine is
+/// gate on what a cluster of an engine version may be created on
+/// ([`family_runs_engine`]) cannot come to disagree. The engine is
 /// matched case-insensitively: ElastiCache stores the name lowercased, and a
 /// stored engine is whatever the create supplied.
 pub fn version_gated_floor(engine: &str) -> Option<&'static str> {

@@ -644,6 +644,23 @@ impl Filter {
         self.file.as_deref()
     }
 
+    /// The most BYTES of its input this invocation's answer can depend on — `Some(count)` for
+    /// one that takes a stated number of bytes from the START of its input (`head -c <count>`),
+    /// and `None` for every other, whose answer follows from the whole of it.
+    ///
+    /// What it is for: an input that has no END of its own — a character device, which answers
+    /// as many bytes as a read asks it for
+    /// ([`super::posix_shell_volume::ShellVolume::read_bytes_up_to`]) — can then be read in
+    /// exactly the extent this invocation will use, rather than in a block chosen without
+    /// knowing it.
+    #[must_use]
+    pub fn input_byte_extent(&self) -> Option<usize> {
+        match &self.work {
+            Work::Head(Extent::Bytes(count)) => Some(*count),
+            _ => None,
+        }
+    }
+
     /// What this invocation writes to standard output for `input`, which was read from
     /// `label` — the file's own name, or [`STANDARD_INPUT_LABEL`] for standard input — beside
     /// the selection its status follows from ([`Selection`]).

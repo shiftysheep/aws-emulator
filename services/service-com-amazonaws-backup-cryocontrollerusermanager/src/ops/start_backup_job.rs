@@ -849,11 +849,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         let point_arn = native_recovery_point_arn
             .unwrap_or_else(|| crate::state::recovery_point_arn(region, &point_id));
         let resource_type = crate::state::resource_type_of(&input.resource_arn);
-        // Checked arithmetic here too, for consistency with `start_by` below: a
-        // clock that cannot express the due instant settles the job at once
-        // rather than panicking.
+        // WHEN THE BACKUP IS DONE, which is what the job's terminal state and the
+        // status of the point it wrote are owed at: `StartBackupJob` answers a job
+        // in the NON-TERMINAL `CREATED` state whose recovery point is still
+        // `CREATING`, so the completion the clock owes it falls due a span after
+        // this call rather than at the instant of it, and a client that reads,
+        // stops or deletes straight after the start still sees the backup being
+        // taken (`crate::state::BACKUP_JOB_SETTLE_AFTER`). That span also covers
+        // the artefact the service owning the protected resource mints for this
+        // backup, which settles on its own clock, so a job reported COMPLETED
+        // never names an artefact that service still reports as pending.
         let settles_at = now
-            .checked_add(crate::state::JOB_SETTLE_AFTER)
+            .checked_add(crate::state::BACKUP_JOB_SETTLE_AFTER)
             .unwrap_or(now);
         let backup_options: ::std::collections::BTreeMap<String, String> = input
             .backup_options

@@ -313,9 +313,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
             crate::state::ResolveFailure::NotFound(message) => {
+                // A permission is attached to an IDENTITY, so a request whose qualifier names
+                // an ALIAS addresses that alias and is answered for the alias it could not find
+                // (`crate::state::addressed_alias_not_found_message`); one naming a version,
+                // the unpublished version or no qualifier at all keeps the resolution's own
+                // `Function not found: <arn>`.
                 AddPermissionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     r#type: None,
-                    message: Some(message),
+                    message: Some(crate::state::addressed_alias_not_found_message(
+                        &region,
+                        &input.function_name,
+                        input.qualifier.as_deref(),
+                        message,
+                    )),
                 })
             }
         })?;

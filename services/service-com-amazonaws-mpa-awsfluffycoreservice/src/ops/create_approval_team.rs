@@ -5,7 +5,7 @@
 //! out of the stored record, so a following `GetApprovalTeam` reports exactly what this
 //! call returned.
 //!
-//! Three rules this handler enforces beyond the modelled constraints:
+//! Eleven rules this handler enforces beyond the modelled constraints:
 //!
 //! * Setting an organization's approval teams up is restricted to its MANAGEMENT
 //!   account, so a caller that is not it earns `AccessDeniedException` (403) before any

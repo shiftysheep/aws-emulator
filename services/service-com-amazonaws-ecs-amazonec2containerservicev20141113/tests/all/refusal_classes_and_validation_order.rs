@@ -865,49 +865,52 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
 
     // The id the rollout REPORTS is one this operation accepts, and the action is taken on
     // it: the hook it leaves behind is the one whose action succeeded.
-    for attempt in ["the action", "the same action again"] {
-        let case = format!("{case}: {attempt}");
-        let answer = ok(
+    let taken = format!("{case}: the action");
+    let answer = ok(
+        &router,
+        "ContinueServiceDeployment",
+        json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": "CONTINUE" }),
+        &taken,
+    )
+    .await;
+    assert_eq!(
+        string(&answer, "serviceDeploymentArn", &taken),
+        arn,
+        "case {taken:?}: expected the continued rollout's own ARN"
+    );
+    assert_eq!(
+        hook_status(&describe_deployment(&router, &arn, &taken).await, &hook_id, &taken),
+        SUCCEEDED,
+        "case {taken:?}: expected the hook to carry the status its taken action left"
+    );
+
+    // And the id is SPENT by that action. The hook is no longer paused, so presenting its id
+    // again names none of the hooks this call can act on — the same action and the other one
+    // alike, which is exactly what the association sentence states of a `hookId` "either
+    // completed, unavailable, or not associated with the given Resource ARN" — and nothing
+    // moves: the rollout keeps the stage it continued to and the hook keeps the status its
+    // taken action left.
+    for attempt in ["CONTINUE", "ROLLBACK"] {
+        let case = format!("{case}: {attempt} on the hook already acted on");
+        let (code, message) = refusal(
             &router,
             "ContinueServiceDeployment",
-            json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": "CONTINUE" }),
+            json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": attempt }),
             &case,
         )
         .await;
         assert_eq!(
-            string(&answer, "serviceDeploymentArn", &case),
-            arn,
-            "case {case:?}: expected the continued rollout's own ARN"
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, HOOK_UNAVAILABLE),
+            "case {case:?}: expected the spent hookId to be reported as one this call cannot \
+             act on, got {code} with {message:?}"
         );
         assert_eq!(
             hook_status(&describe_deployment(&router, &arn, &case).await, &hook_id, &case),
             SUCCEEDED,
-            "case {case:?}: expected the hook to carry the status its taken action left"
+            "case {case:?}: expected the refused action to leave the hook as its taken one did"
         );
     }
-
-    // The OTHER action on that same hook is not a repeat of a call that has had its effect:
-    // the rollout has already continued past the stage, and this one asks it to roll back
-    // instead, which it can no longer do — so it is refused and nothing moves.
-    let case = "the other action on the hook that was continued";
-    let (code, message) = refusal(
-        &router,
-        "ContinueServiceDeployment",
-        json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": "ROLLBACK" }),
-        case,
-    )
-    .await;
-    assert_eq!(
-        (code.as_str(), message.as_str()),
-        (INVALID_PARAMETER, HOOK_UNAVAILABLE),
-        "case {case:?}: expected the hook to be reported as one this call cannot act on, got \
-         {code} with {message:?}"
-    );
-    assert_eq!(
-        hook_status(&describe_deployment(&router, &arn, case).await, &hook_id, case),
-        SUCCEEDED,
-        "case {case:?}: expected the refused action to leave the hook as its taken one did"
-    );
 
     // A `hookId` IN the form this API mints its ids in — the literal segment, a hook type and an
     // identifier written in the characters one of this kind uses — names a hook of some rollout,

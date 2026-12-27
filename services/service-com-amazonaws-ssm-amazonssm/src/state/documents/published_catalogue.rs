@@ -32,6 +32,12 @@
 //! with every platform the model lists, which is what Systems Manager reports for a
 //! document whose steps restrict nothing.
 //!
+//! A stand-in is nevertheless written in the FORMAT and at the SCHEMA VERSION the catalogue
+//! holds for that ONE document ([`yaml_runbook!`], [`yaml_template!`], the schema argument of
+//! [`command!`]): both are reported off the body, and both are Amazon's per-document fact
+//! rather than the family's, so the entries Amazon authored in YAML carry a YAML stand-in and
+//! the ones it still publishes at a legacy schema generation declare that generation.
+//!
 //! The families, and what gives each its `DocumentType` (the modelled enum
 //! `crate::ops::types::DOCUMENT_TYPE_VALUES`), are named in the comment above each group
 //! below.
@@ -174,22 +180,74 @@ const TROUBLESHOOT_SSH_VERSIONS: &[PublishedVersion] = &[
     },
 ];
 
+/// An Automation runbook of the catalogue that Amazon authored in YAML, carried with the
+/// family stand-in body written in THAT format.
+///
+/// The format a read reports is the one the entry's body is authored in
+/// ([`PublishedDocument::document_format`]), so the catalogue declares a document's published
+/// format by authoring its stand-in in it: "the document format, either JSON or YAML"
+/// (`DocumentIdentifier$DocumentFormat`) is Amazon's per-document fact, not a property of the
+/// family, and two runbooks of one family differ on it wherever Amazon authored them
+/// differently.
+macro_rules! yaml_runbook {
+    ($name:literal) => {
+        yaml_runbook!($name, None)
+    };
+    ($name:literal, $target:expr) => {
+        yaml_runbook!($name, $target, CATALOGUE_PUBLISHED_MILLIS, &[])
+    };
+    ($name:literal, $target:expr, $millis:expr, $versions:expr) => {
+        PublishedDocument {
+            name: $name,
+            document_type: AUTOMATION,
+            content: concat!(
+                "schemaVersion: '0.3'\ndescription: \"",
+                $name,
+                ", an Automation runbook Amazon Web Services Systems Manager publishes.\"\n",
+                "assumeRole: \"{{ AutomationAssumeRole }}\"\nparameters:\n",
+                "  AutomationAssumeRole:\n    type: String\n",
+                "    description: \"(Optional) The ARN of the role that allows Automation to ",
+                "perform the actions on your behalf.\"\n    default: \"\"\n"
+            ),
+            body: PublishedBody::FamilyStandIn,
+            created_date_millis: $millis,
+            target_type: $target,
+            versions: $versions,
+        }
+    };
+}
+
 /// A command document of the catalogue, carried with the family stand-in body.
+///
+/// The stand-in is authored at the schema version the catalogue holds for the document —
+/// "the schema version" (`DocumentIdentifier$SchemaVersion`) is a fact of the document Amazon
+/// published rather than of its type, and Systems Manager still publishes command documents
+/// written in the legacy generations — defaulting to the 2.2 generation the command documents
+/// of the reference are published at
+/// ([`crate::state::supported_schema_versions`] lists which a command document may declare).
 macro_rules! command {
     ($name:literal) => {
         command!($name, None)
     };
     ($name:literal, $target:expr) => {
+        command!($name, $target, CATALOGUE_PUBLISHED_MILLIS)
+    };
+    ($name:literal, $target:expr, $millis:expr) => {
+        command!($name, $target, $millis, "2.2")
+    };
+    ($name:literal, $target:expr, $millis:expr, $schema:literal) => {
         PublishedDocument {
             name: $name,
             document_type: COMMAND,
             content: concat!(
-                "{\n  \"schemaVersion\": \"2.2\",\n  \"description\": \"",
+                "{\n  \"schemaVersion\": \"",
+                $schema,
+                "\",\n  \"description\": \"",
                 $name,
                 ", a command document Amazon Web Services Systems Manager publishes.\"\n}"
             ),
             body: PublishedBody::FamilyStandIn,
-            created_date_millis: CATALOGUE_PUBLISHED_MILLIS,
+            created_date_millis: $millis,
             target_type: $target,
             versions: &[],
         }
@@ -270,6 +328,26 @@ macro_rules! template {
                 "{\n  \"schemaVersion\": \"1.0\",\n  \"description\": \"",
                 $name,
                 ", a template Amazon Web Services Systems Manager publishes.\"\n}"
+            ),
+            body: PublishedBody::FamilyStandIn,
+            created_date_millis: CATALOGUE_PUBLISHED_MILLIS,
+            target_type: None,
+            versions: &[],
+        }
+    };
+}
+
+/// A template-typed entry of the catalogue Amazon authored in YAML, carried with the family
+/// stand-in body written in THAT format — the template counterpart of [`yaml_runbook!`].
+macro_rules! yaml_template {
+    ($name:literal, $type:expr) => {
+        PublishedDocument {
+            name: $name,
+            document_type: $type,
+            content: concat!(
+                "schemaVersion: '1.0'\ndescription: \"",
+                $name,
+                ", a template Amazon Web Services Systems Manager publishes.\"\n"
             ),
             body: PublishedBody::FamilyStandIn,
             created_date_millis: CATALOGUE_PUBLISHED_MILLIS,
@@ -362,7 +440,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         patch_runs::RUN_PATCH_BASELINE_DOCUMENT,
         COMMAND,
         patch_runs::RUN_PATCH_BASELINE,
-        1_786_631_569_844,
+        1_794_961_519_313,
         EC2_INSTANCE
     ),
     authored!(
@@ -432,7 +510,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-ApplyAnsiblePlaybooks",
         COMMAND,
         published_command_documents::APPLY_ANSIBLE_PLAYBOOKS,
-        1_568_312_907_315,
+        1_758_834_443_390,
         None
     ),
     authored!(
@@ -569,15 +647,19 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         &[]
     ),
     runbook!("AWS-ASGExitStandby", EC2_INSTANCE, 1_518_661_798_115, &[]),
-    runbook!(
+    // `AWS-AddOpsItemDedupStringToEventBridgeRule` and `AWS-ArchiveEBSVolumeSnapshots` are
+    // two of the entries the recorded catalogue reports as authored in YAML, so their
+    // stand-ins are written in that format ([`yaml_runbook!`]); the two runbooks that act on
+    // an Amazon EBS volume carry that volume's resource type.
+    yaml_runbook!(
         "AWS-AddOpsItemDedupStringToEventBridgeRule",
         None,
         1_620_236_550_997,
         &[]
     ),
-    runbook!("AWS-ArchiveEBSVolumeSnapshots"),
+    yaml_runbook!("AWS-ArchiveEBSVolumeSnapshots", EBS_VOLUME),
     runbook!("AWS-ArchiveS3BucketToIntelligentTiering", S3_BUCKET),
-    runbook!("AWS-AttachEBSVolume"),
+    runbook!("AWS-AttachEBSVolume", EBS_VOLUME),
     runbook!("AWS-AttachExcludeConditionToS3DenyPolicies"),
     runbook!("AWS-AttachIAMToInstance", EC2_INSTANCE),
     runbook!("AWS-BulkDeleteAssociation"),
@@ -657,15 +739,18 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     // The HYBRID runbooks, which act on a node of ANOTHER cloud provider: one family per
     // provider, each a root runbook beside the child runbooks it runs. Which providers each
     // of them runs against is the catalogue's own datum
-    // ([`PUBLISHED_DOCUMENT_CLOUD_PROVIDERS`]).
+    // ([`PUBLISHED_DOCUMENT_CLOUD_PROVIDERS`]), and so is the format Amazon authored each in:
+    // the recorded catalogue reports the Google Cloud family authored in YAML and the
+    // Microsoft Azure one in JSON, which is why the two families carry stand-ins of different
+    // formats rather than one the family shares.
     runbook!("AWS-InstallDistributorPackageOnAzure"),
-    runbook!("AWS-InstallDistributorPackageOnGcp"),
-    runbook!("AWS-InstallDistributorPackageOnGcp-VerifyInstallation"),
+    yaml_runbook!("AWS-InstallDistributorPackageOnGcp"),
+    yaml_runbook!("AWS-InstallDistributorPackageOnGcp-VerifyInstallation"),
     runbook!("AWS-InstallSSMAgentOnAzure"),
-    runbook!("AWS-InstallSSMAgentOnGCP"),
-    runbook!("AWS-InstallSSMAgentOnGCP-ApplyOSPolicy"),
-    runbook!("AWS-InstallSSMAgentOnGCP-SetupAndActivation"),
-    runbook!("AWS-InstallSSMAgentOnGCP-VerifyVMStatus"),
+    yaml_runbook!("AWS-InstallSSMAgentOnGCP"),
+    yaml_runbook!("AWS-InstallSSMAgentOnGCP-ApplyOSPolicy"),
+    yaml_runbook!("AWS-InstallSSMAgentOnGCP-SetupAndActivation"),
+    yaml_runbook!("AWS-InstallSSMAgentOnGCP-VerifyVMStatus"),
     runbook!("AWS-MigrateIncidentManagerCloudWatchAlarms"),
     runbook!("AWS-MigrateIncidentManagerEventBridgeRules"),
     runbook!("AWS-MigrateSSMDocumentSharingToRAM"),
@@ -707,9 +792,18 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWS-UpdateEKSSelfManagedLinuxNodeGroups"),
     runbook!("AWS-UpdateSQSPermissions"),
     runbook!("AWS-UpdateWindowsAmi"),
-    command!("AWS-ApplyChefRecipes", EC2_INSTANCE),
-    command!("AWS-ApplyDSCMofs", EC2_INSTANCE),
-    command!("AWS-ApplyPatchBaseline", EC2_INSTANCE),
+    // The configuration-management and patch command documents, with the publication dates
+    // and the schema generation the recorded catalogue pins for them: Systems Manager still
+    // publishes `AWS-ApplyPatchBaseline` written in the legacy 1.2 generation of the command
+    // schema, so the entry declares that version rather than the family's 2.2.
+    command!("AWS-ApplyChefRecipes", EC2_INSTANCE, 1_583_276_574_685),
+    command!("AWS-ApplyDSCMofs", EC2_INSTANCE, 1_540_919_130_126),
+    command!(
+        "AWS-ApplyPatchBaseline",
+        EC2_INSTANCE,
+        CATALOGUE_PUBLISHED_MILLIS,
+        "1.2"
+    ),
     command!("AWS-ConfigureDocker"),
     command!("AWS-ConfigureKernelLivePatching"),
     command!("AWS-ConfigureWindowsUpdate"),
@@ -1451,22 +1545,45 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWSMigration-VerifyProcessIsRunning", EC2_INSTANCE),
     runbook!("AWSMigration-VerifySqlAWSSubscription", EC2_INSTANCE),
     runbook!("AWSMigration-VerifyTags", EC2_INSTANCE),
-    runbook!("AWSQuickStarts-AWS-Managed-Microsoft-AD"),
-    runbook!("AWSQuickStarts-AWS-Managed-Microsoft-AD-Existing-VPC"),
-    runbook!("AWSQuickStarts-AWS-VPC"),
-    runbook!("AWSQuickStarts-AmazonEKS"),
-    runbook!("AWSQuickStarts-AmazonEKS-Existing-VPC"),
-    runbook!("AWSQuickStarts-Microsoft-AD-Extend-OnPrem"),
-    runbook!("AWSQuickStarts-Microsoft-AD-Extend-OnPrem-Existing-VPC"),
-    runbook!("AWSQuickStarts-Microsoft-AD-SelfManaged"),
-    runbook!("AWSQuickStarts-Microsoft-AD-SelfManaged-Existing-VPC"),
-    runbook!("AWSQuickStarts-Microsoft-Exchange"),
-    runbook!("AWSQuickStarts-Microsoft-IIS"),
-    runbook!("AWSQuickStarts-Microsoft-IIS-Existing-VPC"),
-    runbook!("AWSQuickStarts-Microsoft-RdGateway"),
-    runbook!("AWSQuickStarts-Microsoft-RdGateway-Domain-Joined"),
-    runbook!("AWSQuickStarts-Microsoft-RdGateway-Existing-VPC"),
-    runbook!("AWSRefactorSpaces-CreateResources"),
+    // The AWS Quick Start entries (`AWSQuickStarts-*`): each one's content is the
+    // CloudFormation TEMPLATE that Quick Start deploys, so its type is the modelled
+    // `CloudFormation` one rather than `Automation` — a document of that type carries no
+    // Systems Manager document schema and runs nothing on a node, so it is reported with no
+    // platform compatibility ([`super::super::document_platforms`]), the way the Quick Setup
+    // `-CFN-*` templates beside it already are. The recorded catalogue reports them authored
+    // in YAML, which is how a CloudFormation template is written.
+    yaml_template!("AWSQuickStarts-AWS-Managed-Microsoft-AD", CLOUD_FORMATION),
+    yaml_template!(
+        "AWSQuickStarts-AWS-Managed-Microsoft-AD-Existing-VPC",
+        CLOUD_FORMATION
+    ),
+    yaml_template!("AWSQuickStarts-AWS-VPC", CLOUD_FORMATION),
+    yaml_template!("AWSQuickStarts-AmazonEKS", CLOUD_FORMATION),
+    yaml_template!("AWSQuickStarts-AmazonEKS-Existing-VPC", CLOUD_FORMATION),
+    yaml_template!("AWSQuickStarts-Microsoft-AD-Extend-OnPrem", CLOUD_FORMATION),
+    yaml_template!(
+        "AWSQuickStarts-Microsoft-AD-Extend-OnPrem-Existing-VPC",
+        CLOUD_FORMATION
+    ),
+    yaml_template!("AWSQuickStarts-Microsoft-AD-SelfManaged", CLOUD_FORMATION),
+    yaml_template!(
+        "AWSQuickStarts-Microsoft-AD-SelfManaged-Existing-VPC",
+        CLOUD_FORMATION
+    ),
+    yaml_template!("AWSQuickStarts-Microsoft-Exchange", CLOUD_FORMATION),
+    yaml_template!("AWSQuickStarts-Microsoft-IIS", CLOUD_FORMATION),
+    yaml_template!("AWSQuickStarts-Microsoft-IIS-Existing-VPC", CLOUD_FORMATION),
+    yaml_template!("AWSQuickStarts-Microsoft-RdGateway", CLOUD_FORMATION),
+    yaml_template!(
+        "AWSQuickStarts-Microsoft-RdGateway-Domain-Joined",
+        CLOUD_FORMATION
+    ),
+    yaml_template!(
+        "AWSQuickStarts-Microsoft-RdGateway-Existing-VPC",
+        CLOUD_FORMATION
+    ),
+    // An Automation runbook the recorded catalogue reports authored in YAML.
+    yaml_runbook!("AWSRefactorSpaces-CreateResources"),
     runbook!("AWSSSO-CreateSSOUser"),
     // The Quick Setup entries (`AWSQuickSetupType-*`), which are of THREE kinds: a
     // configuration type is defined by a `QuickSetup` document, the `-CFN-*` entries beside
@@ -1814,6 +1931,33 @@ const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
     ),
     // Restarting an instance manages it without changing what it costs.
     ("AWS-RestartEC2Instance", &[INSTANCE_MANAGEMENT]),
+    // The runbooks that act on a managed node's Amazon EBS volumes, whose categories the
+    // recorded catalogue pins: managing the volumes a node runs on manages that node.
+    ("AWS-ArchiveEBSVolumeSnapshots", &[INSTANCE_MANAGEMENT]),
+    ("AWS-AttachEBSVolume", &[INSTANCE_MANAGEMENT]),
+    // The HYBRID runbooks of the Google Cloud family, which the recorded catalogue publishes
+    // under a classification where it publishes the Microsoft Azure family under none: each
+    // one brings a node another provider runs under Systems Manager management — installing
+    // and activating the agent on it, applying its OS policy, verifying its status, or
+    // installing a Distributor package through that agent — which is managing that node.
+    ("AWS-InstallDistributorPackageOnGcp", &[INSTANCE_MANAGEMENT]),
+    (
+        "AWS-InstallDistributorPackageOnGcp-VerifyInstallation",
+        &[INSTANCE_MANAGEMENT],
+    ),
+    ("AWS-InstallSSMAgentOnGCP", &[INSTANCE_MANAGEMENT]),
+    (
+        "AWS-InstallSSMAgentOnGCP-ApplyOSPolicy",
+        &[INSTANCE_MANAGEMENT],
+    ),
+    (
+        "AWS-InstallSSMAgentOnGCP-SetupAndActivation",
+        &[INSTANCE_MANAGEMENT],
+    ),
+    (
+        "AWS-InstallSSMAgentOnGCP-VerifyVMStatus",
+        &[INSTANCE_MANAGEMENT],
+    ),
     // The configuration-management command documents: `AWS-ApplyAnsiblePlaybooks`' category
     // is the one the recorded catalogue pins, and the other entries of that family apply
     // another tool's content the same way.

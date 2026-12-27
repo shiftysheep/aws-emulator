@@ -16,6 +16,8 @@
 //!
 //! * whether the profile carries a description, permissions, applications, flow modules, AI
 //!   agents or a granular access control configuration, and how many of each;
+//! * which sub-structures of that granular access control configuration the create names, and
+//!   which the service fills in itself;
 //! * how it restricts access — by tags, by the resources those tags narrow, by hierarchy
 //!   group, or not at all — at the published collection bounds;
 //! * whether it carries tags;
@@ -52,6 +54,12 @@ const ALLOWED_ACCESS_CONTROL_TAGS_MAXIMUM: usize = 4;
 /// (`smithy_query(query="shape",shape="TagRestrictedResourceList")` -> length min 0 max 10).
 const TAG_RESTRICTED_RESOURCES_MAXIMUM: usize = 10;
 
+/// An AI agent of another service, by the ARN an association carries: `EntityArn` targets a
+/// string of `@length` min 1 (`smithy_query(query="shape",shape="EntityArn")`) and the model
+/// constrains it no further, so the suite uses an ARN of the service that owns an AI agent.
+const AI_AGENT_ARN: &str =
+    "arn:aws:wisdom:us-east-1:000000000000:ai-agent/11111111-2222-3333-4444-555555555555/EXAMPLE";
+
 /// The security-profile calls this suite drives, on the shared fixture.
 impl Connect {
     /// `CreateSecurityProfile`: `PUT /security-profiles/{InstanceId}`.
@@ -77,6 +85,42 @@ impl Connect {
         )
         .await
     }
+
+    /// `DeleteSecurityProfile`: `DELETE /security-profiles/{InstanceId}/{SecurityProfileId}`.
+    async fn delete_security_profile(
+        &self,
+        instance_id: &str,
+        security_profile_id: &str,
+    ) -> Answer {
+        self.send_answer(
+            "DELETE",
+            &format!("/security-profiles/{instance_id}/{security_profile_id}"),
+            None,
+        )
+        .await
+    }
+}
+
+/// The sentence the security-profile plane states for a delete of a profile entities are still
+/// associated with, written out here rather than read off the implementation so the suite pins
+/// the text itself.
+fn security_profile_in_use(
+    security_profile_id: &str,
+    instance_id: &str,
+    entity_arns: &[String],
+) -> String {
+    format!(
+        "Security Profile '{security_profile_id}' in instance '{instance_id}' is in use and \
+         cannot be deleted. Associated entity IDs: [{}]",
+        entity_arns.join(", ")
+    )
+}
+
+/// The sentence the security-profile plane states for a `SecurityProfileId` the addressed
+/// instance does not hold, written out here rather than read off the implementation so the
+/// suite pins the text itself.
+fn security_profile_not_found(security_profile_id: &str, instance_id: &str) -> String {
+    format!("Security Profile '{security_profile_id}' was not found in instance '{instance_id}'.")
 }
 
 /// The `Message` of a refusal, or the whole body when it carries none.
@@ -95,6 +139,26 @@ fn access_control_tags(count: usize) -> Value {
             .map(|index| (format!("resourceTag/key{index}"), json!(format!("value{index}"))))
             .collect(),
     )
+}
+
+/// What a read must report for `GranularAccessControlConfiguration` on a profile created with
+/// `sent`: the configuration the create named, with every sub-structure it left out filled in
+/// by the service's own default — a profile is always under a data-classification
+/// configuration, which allows no classification until one is named, while the data-table
+/// sub-structure has no default at all.
+fn applied_granular_access_control(sent: Option<Value>) -> Value {
+    let mut configuration = sent.unwrap_or_else(|| json!({}));
+    let classifications = configuration
+        .as_object_mut()
+        .expect("a granular access control configuration object")
+        .entry("DataClassificationAccessControlConfiguration")
+        .or_insert_with(|| json!({}));
+    classifications
+        .as_object_mut()
+        .expect("a data-classification configuration object")
+        .entry("AllowedDataClassifications")
+        .or_insert_with(|| json!([]));
+    configuration
 }
 
 /// One row of the round-trip table: the optional members a profile is created with, each as
@@ -224,6 +288,45 @@ async fn every_created_security_profile_reads_back_as_it_was_created() {
                 },
             }),
         ),
+        // The data-classification sub-structure the wire carries: the on-disk model declares no
+        // shape for it, so what a request names is what a read reports back, whichever
+        // classifications it names and however many.
+        Row::new("granular access control naming data classifications", "Classified").with(
+            "GranularAccessControlConfiguration",
+            json!({
+                "DataClassificationAccessControlConfiguration": {
+                    "AllowedDataClassifications": ["PUBLIC", "INTERNAL", "CONFIDENTIAL"],
+                },
+            }),
+        ),
+        Row::new("granular access control naming one data classification", "Restricted").with(
+            "GranularAccessControlConfiguration",
+            json!({
+                "DataClassificationAccessControlConfiguration": {
+                    "AllowedDataClassifications": ["PUBLIC"],
+                },
+            }),
+        ),
+        Row::new("granular access control with an empty classification structure", "Defaulted")
+            .with(
+                "GranularAccessControlConfiguration",
+                json!({ "DataClassificationAccessControlConfiguration": {} }),
+            ),
+        Row::new("granular access control naming both sub-structures", "BothKinds").with(
+            "GranularAccessControlConfiguration",
+            json!({
+                "DataTableAccessControlConfiguration": {
+                    "PrimaryAttributeAccessControlConfiguration": {
+                        "PrimaryAttributeValues": [
+                            { "AttributeName": "tier", "Values": ["gold"] },
+                        ],
+                    },
+                },
+                "DataClassificationAccessControlConfiguration": {
+                    "AllowedDataClassifications": ["INTERNAL"],
+                },
+            }),
+        ),
         Row::new("tags, with no restriction at all", "Tagged")
             .with("Tags", json!({ "team": "support", "tier": "gold" })),
         // The published bounds of the two free-text members, and the character set the name's
@@ -340,17 +443,25 @@ async fn every_created_security_profile_reads_back_as_it_was_created() {
                 row.sent("Tags"),
                 "case {case:?} ({pass}): expected the tags as sent, got {profile}"
             );
-            // The members the read carries only when the profile named one.
-            for member in [
-                "AllowedAccessControlHierarchyGroupId",
-                "GranularAccessControlConfiguration",
-            ] {
-                assert_eq!(
-                    profile.get(member).cloned(),
-                    row.sent(member),
-                    "case {case:?} ({pass}): expected {member} as sent, got {profile}"
-                );
-            }
+            // The member the read carries only when the profile named one.
+            let hierarchy_group = "AllowedAccessControlHierarchyGroupId";
+            assert_eq!(
+                profile.get(hierarchy_group).cloned(),
+                row.sent(hierarchy_group),
+                "case {case:?} ({pass}): expected {hierarchy_group} as sent, got {profile}"
+            );
+            // The granular access control configuration is reported on EVERY profile: what the
+            // create named, with the sub-structures it left out filled in by the service's own
+            // defaults — so a caller reading a profile to inspect or round-trip it can tell
+            // "no classification allowed" from "nothing configured".
+            assert_eq!(
+                profile.get("GranularAccessControlConfiguration").cloned(),
+                Some(applied_granular_access_control(
+                    row.sent("GranularAccessControlConfiguration")
+                )),
+                "case {case:?} ({pass}): expected the applied granular access control, \
+                 got {profile}"
+            );
             // The instant the read reports is of the form the API expresses: epoch seconds
             // carrying at most the millisecond. The instant ITSELF is whenever the create
             // ran; only its form is asserted here.
@@ -512,7 +623,7 @@ async fn a_request_naming_a_resource_the_store_does_not_hold_is_refused() {
                 .await,
             404,
             "ResourceNotFoundException",
-            RESOURCE_NOT_FOUND.to_string(),
+            security_profile_not_found(ABSENT_ID, &instance_id),
         ),
         (
             "a read addressing a profile label of a form this service never mints",
@@ -625,6 +736,388 @@ async fn a_hierarchy_restriction_on_an_undocumented_resource_is_refused() {
             "Invalid parameter: HierarchyRestrictedResources",
             "case {case:?}: expected the parameter refusal naming the member, got {}",
             answer.body
+        );
+    }
+}
+
+/// RULE: a served `DeleteSecurityProfile` removes the profile from the store the read consults,
+/// so every later read of that identifier is refused with the security-profile plane's own
+/// not-found sentence — which names the profile asked for and the instance it was looked for in
+/// — while every other profile of that instance, and a profile of the same name in another
+/// instance, stays readable.
+///
+/// The rows differ along which profile of the instance is deleted and what it carried: the only
+/// profile, one of several, one the create named a granular access control configuration for,
+/// and one whose name another instance also holds.
+#[tokio::test]
+async fn a_deleted_security_profile_is_no_longer_readable() {
+    let connect = Connect::new();
+    let (instance_id, _arn) = connect
+        .create_instance(connect_managed("security-profile-deletes"))
+        .await;
+    let (other_instance, _other_arn) = connect
+        .create_instance(connect_managed("security-profile-deletes-other"))
+        .await;
+
+    let rows: Vec<(&str, Value)> = vec![
+        ("the only profile the instance holds", json!({ "SecurityProfileName": "Agent" })),
+        (
+            "a profile carrying permissions and tags",
+            json!({
+                "SecurityProfileName": "Supervisor",
+                "Permissions": ["Users.View"],
+                "Tags": { "team": "support" },
+            }),
+        ),
+        (
+            "a profile carrying a granular access control configuration",
+            json!({
+                "SecurityProfileName": "DataTableReader",
+                "GranularAccessControlConfiguration": {
+                    "DataClassificationAccessControlConfiguration": {
+                        "AllowedDataClassifications": ["PUBLIC"],
+                    },
+                },
+            }),
+        ),
+    ];
+
+    for (case, body) in rows {
+        let name = body["SecurityProfileName"]
+            .as_str()
+            .expect("a SecurityProfileName")
+            .to_string();
+        // A second profile of the same instance, and one of the same name in another instance:
+        // neither is what the delete addressed, so neither may be dropped with it.
+        let kept = connect
+            .create_security_profile(&instance_id, json!({ "SecurityProfileName": "Kept" }))
+            .await;
+        let kept_id = kept.body["SecurityProfileId"]
+            .as_str()
+            .expect("a SecurityProfileId")
+            .to_string();
+        let elsewhere = connect
+            .create_security_profile(&other_instance, json!({ "SecurityProfileName": name }))
+            .await;
+        let elsewhere_id = elsewhere.body["SecurityProfileId"]
+            .as_str()
+            .expect("a SecurityProfileId")
+            .to_string();
+
+        let created = connect.create_security_profile(&instance_id, body).await;
+        assert_eq!(
+            created.status,
+            200,
+            "case {case:?}: expected the create to be served, got {} {}",
+            created.status,
+            message_of(&created)
+        );
+        let id = created.body["SecurityProfileId"]
+            .as_str()
+            .expect("a SecurityProfileId")
+            .to_string();
+        let read = connect.describe_security_profile(&instance_id, &id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the created profile is readable before the delete, got {} {}",
+            read.status, read.body
+        );
+
+        let deleted = connect.delete_security_profile(&instance_id, &id).await;
+        assert_eq!(
+            deleted.status,
+            200,
+            "case {case:?}: expected the delete to be served, got {} {}",
+            deleted.status,
+            message_of(&deleted)
+        );
+
+        // The read the delete was called to make fail: the profile is gone from the store the
+        // read consults, and the refusal names the profile and the instance.
+        for pass in ["first read", "second read"] {
+            let gone = connect.describe_security_profile(&instance_id, &id).await;
+            assert_eq!(
+                gone.status,
+                404,
+                "case {case:?} ({pass}): expected HTTP 404, got {} {}",
+                gone.status,
+                message_of(&gone)
+            );
+            assert_eq!(
+                gone.error_code, "ResourceNotFoundException",
+                "case {case:?} ({pass}): expected a ResourceNotFoundException, got {:?}",
+                gone.error_code
+            );
+            assert_eq!(
+                message_of(&gone),
+                security_profile_not_found(&id, &instance_id),
+                "case {case:?} ({pass}): expected the plane's not-found sentence, got {}",
+                gone.body
+            );
+        }
+
+        // Deleting it again is the same refusal: the identifier resolves to nothing.
+        let again = connect.delete_security_profile(&instance_id, &id).await;
+        assert_eq!(
+            again.status,
+            404,
+            "case {case:?}: expected the second delete to be refused, got {} {}",
+            again.status,
+            message_of(&again)
+        );
+        assert_eq!(
+            message_of(&again),
+            security_profile_not_found(&id, &instance_id),
+            "case {case:?}: expected the plane's not-found sentence, got {}",
+            again.body
+        );
+
+        // The name the delete released is free again, and nothing else was dropped.
+        let remade = connect
+            .create_security_profile(&instance_id, json!({ "SecurityProfileName": name }))
+            .await;
+        assert_eq!(
+            remade.status,
+            200,
+            "case {case:?}: expected the name to be free again, got {} {}",
+            remade.status,
+            message_of(&remade)
+        );
+        let remade_id = remade.body["SecurityProfileId"]
+            .as_str()
+            .expect("a SecurityProfileId")
+            .to_string();
+        assert_ne!(
+            remade_id, id,
+            "case {case:?}: expected a fresh identifier for the re-created profile"
+        );
+        for (kind, instance, kept_profile) in [
+            ("the instance's other profile", &instance_id, &kept_id),
+            ("a same-name profile elsewhere", &other_instance, &elsewhere_id),
+        ] {
+            let still = connect
+                .describe_security_profile(instance, kept_profile)
+                .await;
+            assert_eq!(
+                still.status, 200,
+                "case {case:?}: {kind} is untouched by the delete, got {} {}",
+                still.status, still.body
+            );
+        }
+        // Clean up the profiles this row left behind, so the next row starts from the same
+        // instance holding nothing of this row's.
+        for (instance, profile) in [
+            (&instance_id, &kept_id),
+            (&instance_id, &remade_id),
+            (&other_instance, &elsewhere_id),
+        ] {
+            let dropped = connect.delete_security_profile(instance, profile).await;
+            assert_eq!(
+                dropped.status,
+                200,
+                "case {case:?}: expected the cleanup delete to be served, got {} {}",
+                dropped.status,
+                message_of(&dropped)
+            );
+        }
+    }
+}
+
+/// RULE: a delete that cannot be served changes nothing — an instance the account does not hold
+/// states the service's fixed not-found sentence, a profile the instance holds nothing for the
+/// plane's own, a label of a form the service never mints the parameter refusal naming the
+/// member, and a profile an entity is still associated with is refused as in use, naming the
+/// profile, its instance and the ARNs of the entities that hold it, and stays readable
+/// afterwards.
+///
+/// The rows differ along which part of the request cannot be served and, for the in-use rows,
+/// along the KIND of entity the model's `EntityType` declares — a user the instance grants the
+/// profile to and an AI agent the profile is associated with.
+#[tokio::test]
+async fn a_delete_that_cannot_be_served_changes_nothing() {
+    let connect = Connect::new();
+    let (instance_id, instance_arn) = connect
+        .create_instance(connect_managed("security-profile-delete-refusals"))
+        .await;
+
+    // A profile a user of this instance holds: the reference that makes it a profile in use.
+    let granted = connect
+        .create_security_profile(&instance_id, json!({ "SecurityProfileName": "Granted" }))
+        .await;
+    let granted_id = granted.body["SecurityProfileId"]
+        .as_str()
+        .expect("a SecurityProfileId")
+        .to_string();
+    // And a profile an AI agent is associated with: the other entity kind of the same rule.
+    let agent_profile = connect
+        .create_security_profile(&instance_id, json!({ "SecurityProfileName": "AgentToAgent" }))
+        .await;
+    assert_eq!(
+        agent_profile.status,
+        200,
+        "the fixture's AI-agent profile must be created, got {} {}",
+        agent_profile.status,
+        message_of(&agent_profile)
+    );
+    let ai_agent_profile_id = agent_profile.body["SecurityProfileId"]
+        .as_str()
+        .expect("a SecurityProfileId")
+        .to_string();
+    let associated = connect
+        .send_answer(
+            "POST",
+            &format!("/associate-security-profiles/{instance_id}"),
+            Some(json!({
+                "EntityType": "AI_AGENT",
+                "EntityArn": AI_AGENT_ARN,
+                "SecurityProfiles": [{ "Id": ai_agent_profile_id }],
+            })),
+        )
+        .await;
+    assert_eq!(
+        associated.status,
+        200,
+        "the fixture's AI-agent association must be served, got {} {}",
+        associated.status,
+        message_of(&associated)
+    );
+    let (outbound_queue_id, _) = connect.born_queue(&instance_id).await;
+    let routing_profile = connect
+        .send_answer(
+            "PUT",
+            &format!("/routing-profiles/{instance_id}"),
+            Some(json!({
+                "Name": "Agents",
+                "Description": "The profile the created user takes contacts under",
+                "DefaultOutboundQueueId": outbound_queue_id,
+                "MediaConcurrencies": [{ "Channel": "VOICE", "Concurrency": 1 }],
+            })),
+        )
+        .await;
+    let routing_profile_id = routing_profile.body["RoutingProfileId"]
+        .as_str()
+        .expect("a RoutingProfileId")
+        .to_string();
+    let user = connect
+        .send_answer(
+            "PUT",
+            &format!("/users/{instance_id}"),
+            Some(json!({
+                "Username": "pat.agent",
+                "Password": "Passw0rdExample",
+                "RoutingProfileId": routing_profile_id,
+                "SecurityProfileIds": [granted_id],
+            })),
+        )
+        .await;
+    assert_eq!(
+        user.status,
+        200,
+        "the fixture's user must be created, got {} {}",
+        user.status,
+        message_of(&user)
+    );
+    let user_arn = user.body["UserArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateUser answers a UserArn, got {}", user.body))
+        .to_string();
+
+    // The rows differ along WHICH part of the request cannot be served: the instance, the
+    // profile, the form of either label, and a profile something still references.
+    let rows: Vec<(&str, Answer, u16, &str, String)> = vec![
+        (
+            "an instance the account does not hold",
+            connect.delete_security_profile(ABSENT_ID, &granted_id).await,
+            404,
+            "ResourceNotFoundException",
+            RESOURCE_NOT_FOUND.to_string(),
+        ),
+        (
+            "a profile identifier the instance holds nothing for",
+            connect
+                .delete_security_profile(&instance_id, ABSENT_ID)
+                .await,
+            404,
+            "ResourceNotFoundException",
+            security_profile_not_found(ABSENT_ID, &instance_id),
+        ),
+        (
+            "an instance label of a form this service never mints",
+            connect
+                .delete_security_profile("not-an-identifier", &granted_id)
+                .await,
+            400,
+            "InvalidParameterException",
+            "Invalid parameter: InstanceId".to_string(),
+        ),
+        (
+            "a profile label of a form this service never mints",
+            connect
+                .delete_security_profile(&instance_id, "not-an-identifier")
+                .await,
+            400,
+            "InvalidParameterException",
+            "Invalid parameter: SecurityProfileId".to_string(),
+        ),
+        (
+            "a profile a user of the instance still holds",
+            connect
+                .delete_security_profile(&instance_id, &granted_id)
+                .await,
+            409,
+            "ResourceInUseException",
+            security_profile_in_use(&granted_id, &instance_id, std::slice::from_ref(&user_arn)),
+        ),
+        (
+            "a profile an AI agent is associated with",
+            connect
+                .delete_security_profile(&instance_id, &ai_agent_profile_id)
+                .await,
+            409,
+            "ResourceInUseException",
+            security_profile_in_use(&ai_agent_profile_id, &instance_id, &[AI_AGENT_ARN.to_string()]),
+        ),
+    ];
+
+    for (case, answer, status, error_code, message) in rows {
+        assert_eq!(
+            answer.status,
+            status,
+            "case {case:?}: expected HTTP {status}, got {} {}",
+            answer.status,
+            message_of(&answer)
+        );
+        assert_eq!(
+            answer.error_code, error_code,
+            "case {case:?}: expected error code {error_code}, got {:?}",
+            answer.error_code
+        );
+        assert_eq!(
+            message_of(&answer),
+            message,
+            "case {case:?}: expected the refusal sentence {message:?}, got {}",
+            answer.body
+        );
+    }
+
+    // Nothing a refused delete named was dropped: both profiles the in-use rows named are still
+    // readable afterwards, and disassociating the entity is what makes the delete serveable —
+    // the user's own delete releases the profile it held.
+    for (kind, profile) in [
+        ("the profile a user holds", &granted_id),
+        ("the profile an AI agent is associated with", &ai_agent_profile_id),
+    ] {
+        let still = connect.describe_security_profile(&instance_id, profile).await;
+        assert_eq!(
+            still.status, 200,
+            "{kind} is still readable after the refused delete, got {} {}",
+            still.status, still.body
+        );
+        assert_eq!(
+            still.body["SecurityProfile"]["Arn"],
+            json!(format!("{instance_arn}/{SECURITY_PROFILE_SEGMENT}/{profile}")),
+            "{kind}: the read names the profile the refusal was about, got {}",
+            still.body
         );
     }
 }

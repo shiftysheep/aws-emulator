@@ -428,7 +428,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         // that acts on a running one, which is what this resolution adds to the
         // shared one; see `crate::state::running_environment`.
         let environment_id = store
-            .running_environment_id_for(input.environment_id.as_deref(), environment_name.as_deref())
+            .running_environment_id_for(
+                &region,
+                input.environment_id.as_deref(),
+                environment_name.as_deref(),
+            )
             .map_err(|refusal| match refusal {
                 crate::state::EnvironmentRefusal::NoIdentifier => {
                     UpdateEnvironmentError::missing_required_parameter(

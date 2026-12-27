@@ -223,15 +223,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
 
         let mut store = state.lock();
-        if store.repositories.contains_key(&input.repository_name) {
+        // A repository is addressed by name AND tier, so what a FREE create collides with is
+        // the free repository of that name — "you can give a premium repository the same name
+        // as a free repository in the same registry"
+        // (`CreatePremiumRepositoryRequest$repositoryName`), so the premium one of that name is
+        // another repository and not a collision.
+        if store.holds_repository_in(
+            &input.repository_name,
+            crate::state::DEFAULT_REPOSITORY_TYPE,
+        ) {
             return Err(
                 CreateRepositoryErrorModeled::RepositoryAlreadyExistsException(
                     RepositoryAlreadyExistsException {
-                        message: Some(format!(
-                            "The repository with name '{}' already exists in the registry with \
-                             id '{}'",
-                            input.repository_name, store.registry_id
-                        )),
+                        message: Some(
+                            store.repository_already_exists_message(&input.repository_name),
+                        ),
                     },
                 )
                 .into(),
@@ -244,11 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.repositories.len() >= crate::state::MAX_REPOSITORIES {
             return Err(CreateRepositoryErrorModeled::LimitExceededException(
                 LimitExceededException {
-                    message: Some(format!(
-                        "The operation didn't succeed because it would have exceeded this \
-                         registry's limit of {} repositories",
-                        crate::state::MAX_REPOSITORIES
-                    )),
+                    message: Some(crate::state::repository_limit_message()),
                 },
             )
             .into());
@@ -292,10 +294,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::DEFAULT_REPOSITORY_TYPE`), which is what every image of it
             // is reported with.
             repository_type: crate::state::DEFAULT_REPOSITORY_TYPE.to_string(),
-            // The gallery state is a PREMIUM repository's, so a repository of the free
-            // tier this operation creates carries none at all
-            // (`crate::state::StoredRepository::state`).
+            // The gallery state and the Marketplace products are a PREMIUM repository's, so
+            // a repository of the free tier this operation creates carries neither
+            // (`crate::state::StoredRepository::state` /
+            // `crate::state::StoredRepository::marketplace_products`).
             state: None,
+            marketplace_products: Vec::new(),
             created_at,
             created_sequence,
             catalog_data: record.catalog_data,
@@ -324,9 +328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             repository: Some(repository.as_repository(&registry_uri)),
             catalog_data: Some(repository.reported_catalog_data()),
         };
-        store
-            .repositories
-            .insert(input.repository_name, repository);
+        store.insert_repository(repository);
         drop(store);
 
         Ok(output)

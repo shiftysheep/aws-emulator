@@ -404,11 +404,15 @@ async fn a_policy_arn_this_endpoint_cannot_serve_is_refused_before_the_lookup() 
         );
     }
 
-    // A policy id nothing minted, in THIS partition and Region, is an identifier this service
-    // reads: it names no policy, which is the other answer.
+    // An id this account ISSUED that names no policy — the mint ordinal of the policy above
+    // behind another issuing instant — is an identifier this service reads as its own: it
+    // names no policy, which is the other answer. (An id this account never issued is read as
+    // naming a policy of ANOTHER account, which is
+    // `export_policy_version_ownership.rs`'s rule.)
+    let issued_but_absent = format!("{}zzzzzz", &id[..6]);
     assert_not_found(
-        "a policy id nothing minted",
-        &export(&emu, &policy_arn("aws", REGION, "00000000000z")).await,
+        "an id this account issued that names no policy",
+        &export(&emu, &policy_arn("aws", REGION, &issued_but_absent)).await,
     );
 
     // The policy that IS there exports, so the rows above were refused for the ARN they

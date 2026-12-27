@@ -256,7 +256,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The launch parameters this version carries are the ones the request CARRIED: a
         // launch template is the set of launch parameters a client gave it, so each one is
-        // stored and reported as sent, a field carrying no text included. Where a parameter
+        // stored and reported as sent, a field carrying no text included, and a value outside
+        // a modelled value set too — those are judged by the LAUNCH rather than by this write
+        // ([`crate::service::launch_template_instance_types`]). Where a parameter
         // is RESOLVED as a reference to a resource — an image, an instance type, an instance
         // profile, a security group — a value with no text names nothing, which is that
         // resolution's own reading ([`crate::state::launch_template_warning`],

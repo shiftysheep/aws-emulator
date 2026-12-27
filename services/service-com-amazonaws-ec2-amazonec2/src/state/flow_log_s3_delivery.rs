@@ -67,6 +67,11 @@ pub const DELIVERY_WRITE_ACTION: &str = "s3:PutObject";
 /// The action the delivery reads the destination bucket's ACL with, before it writes.
 pub const DELIVERY_ACL_CHECK_ACTION: &str = "s3:GetBucketAcl";
 
+/// The action the delivery GRANT below is written with — the write of the destination bucket's
+/// own policy, which is what a create for an Amazon S3 destination has to make on that bucket
+/// ([`grant_flow_log_delivery`]).
+pub const DELIVERY_POLICY_WRITE_ACTION: &str = "s3:PutBucketPolicy";
+
 /// The canned ACL every delivered object has to be written with, so the objects the
 /// delivery puts in the bucket belong to the bucket's owner.
 pub const BUCKET_OWNER_FULL_CONTROL: &str = "bucket-owner-full-control";
@@ -366,8 +371,9 @@ fn delivery_acl_check_grant(
     })
 }
 
-/// The ARN of the destination bucket itself.
-fn bucket_arn(destination: &FlowLogS3Destination) -> String {
+/// The ARN of the destination bucket itself — the resource the bucket's own ACL-check grant and
+/// its own policy write are made on.
+pub(super) fn bucket_arn(destination: &FlowLogS3Destination) -> String {
     format!(
         "arn:{partition}:s3:::{bucket}",
         partition = destination.partition,

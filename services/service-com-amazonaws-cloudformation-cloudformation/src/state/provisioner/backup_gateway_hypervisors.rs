@@ -304,6 +304,9 @@ pub(super) async fn update_backup_gateway_hypervisor(
 /// The set is the declaration's own `Tags` beside the ones CloudFormation propagates
 /// ([`tags_of`]) — the same set the import applied — so a key outside it is one this deployment
 /// no longer gives the resource and is removed, and one in it with another value is re-valued.
+/// A key in the namespace Amazon Web Services keeps for the tags IT sets
+/// ([`is_reserved_tag_key`]) is in neither half: that service assigns those itself and no
+/// client call may write or drop one.
 /// Where the two already agree nothing is called at all, which is what makes this safe to ask
 /// on every deployment; a hypervisor that service no longer holds has no tags to reconcile.
 ///
@@ -332,6 +335,25 @@ pub(super) async fn retag_backup_gateway_hypervisor(
     let held = declared_tags(&answered);
     let desired = tags_of(declared, propagated);
     let (added, removed) = tag_delta(&held, &desired);
+    // Neither call may carry a key in the namespace Amazon Web Services keeps for the tags IT
+    // sets ([`is_reserved_tag_key`]), so the halves this applies are the keys a tagging call
+    // may name — the same bound the Amazon RDS and AWS Systems Manager reconciliations beside
+    // it hold their two halves to ([`ssm_tag_plane::retag_ssm_tagged_resource`]).
+    //
+    // Backup Gateway stamps the identity that created a resource and the instant it was
+    // created in that namespace, and its own tag read reports them beside the client's pairs.
+    // They are set from INSIDE the service that owns the resource and are fixed for as long as
+    // it is the same resource, so they are not a deployment's to write or to drop: a stack is
+    // not failed over a tag that service adds of its own accord, and a tag a resource carries
+    // that this deployment did not give it stays where it is.
+    let added: Vec<(String, String)> = added
+        .into_iter()
+        .filter(|(key, _)| !is_reserved_tag_key(key))
+        .collect();
+    let removed: Vec<String> = removed
+        .into_iter()
+        .filter(|key| !is_reserved_tag_key(key))
+        .collect();
     if !added.is_empty() {
         let request = Value::Object(
             [

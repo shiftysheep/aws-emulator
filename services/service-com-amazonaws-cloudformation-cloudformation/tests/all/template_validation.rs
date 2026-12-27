@@ -106,27 +106,29 @@ fn refused() -> Vec<Refused> {
         Refused {
             case: "an Fn::If with two branches instead of three",
             template: r#"{"Conditions":{"Always":{"Fn::Equals":["a","a"]}},"Resources":{"Topic":{"Type":"AWS::SNS::Topic"}},"Outputs":{"V":{"Value":{"Fn::If":["Always","yes"]}}}}"#,
-            message: "every Fn::If object requires three parameters",
+            message: "Fn::If requires a list argument with three elements",
         },
         Refused {
             case: "an Fn::Equals comparing three values",
             template: r#"{"Conditions":{"Bad":{"Fn::Equals":["a","a","a"]}},"Resources":{"Topic":{"Type":"AWS::SNS::Topic"}}}"#,
-            message: "every Fn::Equals object requires a list of two values",
+            message: "every Fn::Equals object requires a list of 2 string parameters.",
         },
         Refused {
             case: "an Fn::Not over two conditions",
             template: r#"{"Conditions":{"A":{"Fn::Equals":["a","a"]},"Bad":{"Fn::Not":[{"Condition":"A"},{"Condition":"A"}]}},"Resources":{"Topic":{"Type":"AWS::SNS::Topic"}}}"#,
-            message: "every Fn::Not object requires a list of one condition",
+            message: "Fn::Not requires a list argument with one element",
         },
         Refused {
             case: "an Fn::And over a single condition",
             template: r#"{"Conditions":{"A":{"Fn::Equals":["a","a"]},"Bad":{"Fn::And":[{"Condition":"A"}]}},"Resources":{"Topic":{"Type":"AWS::SNS::Topic"}}}"#,
-            message: "every Fn::And object requires a list of 2 to 10 conditions",
+            message: "every Fn::And object requires a list of at least 2 and at most 10 \
+                      boolean parameters.",
         },
         Refused {
             case: "an Fn::Or over eleven conditions",
             template: r#"{"Conditions":{"A":{"Fn::Equals":["a","a"]},"Bad":{"Fn::Or":[{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"},{"Condition":"A"}]}},"Resources":{"Topic":{"Type":"AWS::SNS::Topic"}}}"#,
-            message: "every Fn::Or object requires a list of 2 to 10 conditions",
+            message: "every Fn::Or object requires a list of at least 2 and at most 10 \
+                      boolean parameters.",
         },
         Refused {
             case: "an Fn::Length over something that can be no list",

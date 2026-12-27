@@ -45,7 +45,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 
-use crate::kafka_harness::{pct, poll_until_active, ClusterRequest, Emulator, Reply, REGION};
+use crate::kafka_harness::{
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, REGION,
+};
 
 /// The status and wire code the service reports a resource it does not hold with,
 /// written out here rather than read from the service so a drift in its own
@@ -257,6 +259,10 @@ async fn the_refusal_for_an_absent_cluster_follows_what_could_grant_the_call() {
         "case \"deleted\": expected DeleteCluster to be accepted, got {} {}",
         removed.status, removed.body
     );
+    // The delete is asynchronous: the cluster stays resolvable in `DELETING` until
+    // the clock owes its removal, so the absence the rows below are about is
+    // waited for rather than assumed.
+    poll_until_deleted(&emulator, &deleted, "deleted").await;
 
     // Every way this endpoint comes to hold no cluster under a well-formed cluster
     // ARN, as `(case, ARN, the endpoint's region)`.

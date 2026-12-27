@@ -36,7 +36,8 @@
 //! value; this suite is about the launching call's own answer.
 
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Answer, Emulator, SOLUTION_STACK, TEST_REGION,
+    assert_published_cname, wait_for_status_in_region, Answer, Emulator, SOLUTION_STACK,
+    TEST_REGION,
 };
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -265,7 +266,14 @@ async fn a_launch_publishes_no_endpoint_until_it_has_finished() {
     // and its `CNAME` is the name the prefix the launch took forms.
     for (row, environment_id) in rows().into_iter().zip(launched) {
         let case = row.case;
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        wait_for_status_in_region(
+            &emulator,
+            row.region,
+            case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
         let settled = described(&emulator, case, row.region, &environment_id).await;
         for member in PUBLISHED_MEMBERS {
             assert!(

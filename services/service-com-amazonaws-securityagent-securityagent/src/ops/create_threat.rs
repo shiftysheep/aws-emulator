@@ -268,8 +268,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // overwrites the other. `createdAt` and `updatedAt` are the same instant on a
         // record nothing has updated yet.
         let now = ::std::time::SystemTime::now();
+        let identity = state.mint_threat_identity();
         let record = crate::state::ThreatRecord {
-            threat_id: state.mint_threat_id(),
+            threat_id: identity.threat_id,
+            // The handle the service assigns the record beside its id, drawn with it and
+            // stored, so every later read of this threat reports the same one.
+            numeric_id: identity.numeric_id,
+            // Nothing this service's API exposes links a mitigation to a threat, so a new
+            // threat holds none; the member is the record's, so a response reports the empty
+            // list rather than omitting it.
+            mitigation_ids: Vec::new(),
             agent_space_id: input.agent_space_id,
             threat_job_id: input.threat_job_id,
             title: input.title,
@@ -324,6 +332,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_by: projected.updated_by,
             created_at: projected.created_at,
             updated_at: projected.updated_at,
+            // The four members the recorded wire carries beyond the model, read off the same
+            // projection every other threat response is answered through.
+            numeric_id: projected.numeric_id,
+            mitigation_ids: projected.mitigation_ids,
+            agent_instance_id: projected.agent_instance_id,
+            agent_space_id: projected.agent_space_id,
         };
         state.threats.insert(record.threat_id.clone(), record);
 

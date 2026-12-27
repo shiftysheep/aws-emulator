@@ -225,16 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(selected) = selected else {
             // Whether the image itself is unknown or it holds no version matching the
-            // selection, the resource being accessed is not found, and the refusal names
-            // the resource the REQUEST ADDRESSED: a request carrying a `Version` addresses
-            // that version, so its own ARN is named even when the image it would belong to
-            // is the missing part — the one wording every operation that resolves a version
-            // this way states it with.
+            // selection, the resource being accessed is not found, and this UPDATE refuses
+            // about the resource the REQUEST ADDRESSED: a request carrying a `Version`
+            // addresses that version, so its own ARN is named even when the image it would
+            // belong to is the missing part — where the delete of a version, which resolves
+            // the parent image first, names that image instead.
             let selector = crate::state::ImageVersionSelector::from_request(
                 input.version,
                 input.alias.as_deref(),
             );
             let message = selector.not_found_message(
+                crate::state::MissingVersionSubject::AddressedVersion,
                 &region,
                 &input.image_name,
                 store.images.contains_key(&input.image_name),

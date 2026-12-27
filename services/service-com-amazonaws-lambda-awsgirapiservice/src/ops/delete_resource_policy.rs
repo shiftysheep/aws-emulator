@@ -205,10 +205,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
             crate::state::ResolveFailure::NotFound(message) => {
+                // A resource policy is attached to an IDENTITY, so an ARN whose qualifier names
+                // an ALIAS addresses that alias and is answered for the alias it could not find
+                // — the one reading `AddPermission` makes of the same qualifier
+                // (`crate::state::addressed_alias_not_found_message`). An ARN naming a version,
+                // the unpublished version or no qualifier at all keeps the sentence the
+                // resolution worded.
                 DeleteResourcePolicyErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
-                        message: Some(message),
+                        message: Some(crate::state::addressed_alias_not_found_message(
+                            &region,
+                            &input.resource_arn,
+                            None,
+                            message,
+                        )),
                     },
                 )
             }

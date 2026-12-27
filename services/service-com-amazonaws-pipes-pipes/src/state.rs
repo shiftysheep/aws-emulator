@@ -2175,3 +2175,227 @@ pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
 /// — the position AND the filter arguments of the walk it resumes — is
 /// [`listing_page`]'s, the one reading of a pipes page token.
 pub use listing_page::{mint as encode_next_token, read as read_next_token};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::{
+        MQBrokerAccessCredentials, PipeSourceActiveMQBrokerParameters,
+        PipeSourceDynamoDBStreamParameters, PipeSourceKinesisStreamParameters,
+        PipeSourceManagedStreamingKafkaParameters, PipeSourceRabbitMQBrokerParameters,
+        PipeSourceSelfManagedKafkaParameters, PipeSourceSqsQueueParameters,
+    };
+
+    /// The `BatchSize` a read of a pipe reports where its configuration names none, written
+    /// out here rather than read off [`DEFAULT_BATCH_SIZE`], so a row fails if the number
+    /// this service reports changes: ONE number, whichever kind of source the pipe reads.
+    const IN_FORCE: i32 = 10;
+
+    /// Sizes a configuration can NAME: both published bounds of every `BatchSize` member
+    /// (`@range(min: 1, max: 10000)` on the `LimitMax10000` shape each of them targets), the
+    /// number a read fills an absent member with, the per-shard threshold
+    /// ([`DEFAULT_STREAM_BATCH_SIZE`]) and one between.
+    const SUPPLIED: &[i32] = &[1, 5, IN_FORCE, DEFAULT_STREAM_BATCH_SIZE, 10_000];
+
+    /// A `Source` whose ARN resolves to the source type `source_type`
+    /// ([`source_type_of`]) — only the ARN's vendor decides that — or the one non-ARN form
+    /// the self-managed Kafka source takes.
+    fn source_of(source_type: &str) -> String {
+        if source_type == SELF_MANAGED_KAFKA {
+            return format!("{SELF_MANAGED_KAFKA_SCHEME}broker.example:9092");
+        }
+        format!("arn:aws:{source_type}:us-west-2:000000000000:source")
+    }
+
+    /// The `SourceParameters` of a source configured through `member`, carrying `batch_size`
+    /// (absent where `None`) beside the members that type's own shape requires.
+    fn parameters_of(member: &str, batch_size: Option<i32>) -> PipeSourceParameters {
+        let credentials = || {
+            MQBrokerAccessCredentials::BasicAuth(
+                "arn:aws:secretsmanager:us-west-2:000000000000:secret:broker".to_string(),
+            )
+        };
+        let mut parameters = PipeSourceParameters::default();
+        match member {
+            "KinesisStreamParameters" => {
+                parameters.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
+                    batch_size,
+                    starting_position: "LATEST".to_string(),
+                    ..Default::default()
+                });
+            }
+            "DynamoDBStreamParameters" => {
+                parameters.dynamo_db_stream_parameters =
+                    Some(PipeSourceDynamoDBStreamParameters {
+                        batch_size,
+                        starting_position: "LATEST".to_string(),
+                        ..Default::default()
+                    });
+            }
+            "SqsQueueParameters" => {
+                parameters.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
+                    batch_size,
+                    maximum_batching_window_in_seconds: None,
+                });
+            }
+            "ActiveMQBrokerParameters" => {
+                parameters.active_mq_broker_parameters = Some(PipeSourceActiveMQBrokerParameters {
+                    credentials: credentials(),
+                    queue_name: "orders".to_string(),
+                    batch_size,
+                    maximum_batching_window_in_seconds: None,
+                });
+            }
+            "RabbitMQBrokerParameters" => {
+                parameters.rabbit_mq_broker_parameters = Some(PipeSourceRabbitMQBrokerParameters {
+                    credentials: credentials(),
+                    queue_name: "orders".to_string(),
+                    virtual_host: None,
+                    batch_size,
+                    maximum_batching_window_in_seconds: None,
+                });
+            }
+            "ManagedStreamingKafkaParameters" => {
+                parameters.managed_streaming_kafka_parameters =
+                    Some(PipeSourceManagedStreamingKafkaParameters {
+                        topic_name: "orders".to_string(),
+                        batch_size,
+                        ..Default::default()
+                    });
+            }
+            "SelfManagedKafkaParameters" => {
+                parameters.self_managed_kafka_parameters =
+                    Some(PipeSourceSelfManagedKafkaParameters {
+                        topic_name: "orders".to_string(),
+                        batch_size,
+                        ..Default::default()
+                    });
+            }
+            other => panic!("the source type member {other:?} is configured by no parameters here"),
+        }
+        parameters
+    }
+
+    /// A stored pipe over `source` configured with `source_parameters`, resting stopped: a
+    /// read reports its configuration whatever run state it is in.
+    fn pipe(source: &str, source_parameters: Option<PipeSourceParameters>) -> PipeRecord {
+        let now = SystemTime::now();
+        PipeRecord {
+            arn: pipe_arn(DEFAULT_REGION, "reported"),
+            name: "reported".to_string(),
+            description: None,
+            desired_state: requested_state::STOPPED.to_string(),
+            current_state: pipe_state::STOPPED.to_string(),
+            state_reason: None,
+            source: source.to_string(),
+            source_parameters,
+            enrichment: None,
+            enrichment_parameters: None,
+            target: "arn:aws:lambda:us-west-2:000000000000:function:handler".to_string(),
+            target_parameters: None,
+            role_arn: "arn:aws:iam::000000000000:role/pipes-role".to_string(),
+            tags: BTreeMap::new(),
+            creation_time: now,
+            last_modified_time: now,
+            log_configuration: None,
+            kms_key_identifier: None,
+            pending: None,
+            processing_result: None,
+            source_positions: Default::default(),
+        }
+    }
+
+    /// RULE: a `BatchSize` a configuration NAMES is reported exactly as it was written, for
+    /// every kind of source — the number in force is filled into an absent member and never
+    /// replaces a supplied one.
+    ///
+    /// The rows span every member of `PipeSourceParameters` that configures a source type
+    /// ([`SOURCE_TYPE_MEMBERS`]) crossed with [`SUPPLIED`], so both published bounds, the
+    /// fill-in number itself and the per-shard threshold are each read back.
+    #[test]
+    fn a_supplied_batch_size_is_reported_unchanged_for_every_source_type() {
+        for entry in SOURCE_TYPE_MEMBERS {
+            for supplied in SUPPLIED {
+                let case = format!("{}-at-{supplied}", entry.member);
+                let reported = pipe(
+                    &source_of(entry.source_type),
+                    Some(parameters_of(entry.member, Some(*supplied))),
+                )
+                .reported_source_parameters();
+                let reported = configured_batch_size(&reported);
+                assert_eq!(
+                    reported,
+                    Some(*supplied),
+                    "case {case:?}: a read reports the BatchSize the configuration names, \
+                     expected {supplied:?}, got {reported:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: where a configuration names no `BatchSize`, a read reports the one value the
+    /// service has in force, which is the same number for every kind of source — never a
+    /// number derived from that source type's own reader.
+    #[test]
+    fn an_absent_batch_size_is_reported_as_the_one_value_in_force() {
+        // (case, the source type, the configuration as stored, the BatchSize a read reports)
+        let rows: Vec<(&str, &str, Option<PipeSourceParameters>, i32)> = vec![
+            // A queue source needs no parameters at all, so a pipe can be stored with none:
+            // the read still reports what the pipe polls the queue with.
+            ("queue-without-any-source-parameters", PIPES_SERVICE_SQS, None, IN_FORCE),
+            (
+                "queue-with-a-window-and-no-batch-size",
+                PIPES_SERVICE_SQS,
+                Some(PipeSourceParameters {
+                    sqs_queue_parameters: Some(PipeSourceSqsQueueParameters {
+                        batch_size: None,
+                        maximum_batching_window_in_seconds: Some(30),
+                    }),
+                    ..Default::default()
+                }),
+                IN_FORCE,
+            ),
+            (
+                "kinesis-stream-without-a-batch-size",
+                "kinesis",
+                Some(parameters_of("KinesisStreamParameters", None)),
+                IN_FORCE,
+            ),
+            (
+                "dynamodb-stream-without-a-batch-size",
+                "dynamodb",
+                Some(parameters_of("DynamoDBStreamParameters", None)),
+                IN_FORCE,
+            ),
+        ];
+
+        for (case, source_type, configured, expected) in rows {
+            let reported = pipe(&source_of(source_type), configured).reported_source_parameters();
+            let reported = configured_batch_size(&reported);
+            assert_eq!(
+                reported,
+                Some(expected),
+                "case {case:?}: a read reports the BatchSize in force, expected \
+                 {expected:?}, got {reported:?}"
+            );
+        }
+
+        // The same holds for every source type the table names, including the ones no
+        // recording covers: a member left unnamed reads back as the ONE number in force or
+        // as nothing at all, never as a size of that source type's own choosing.
+        for entry in SOURCE_TYPE_MEMBERS {
+            let reported = pipe(
+                &source_of(entry.source_type),
+                Some(parameters_of(entry.member, None)),
+            )
+            .reported_source_parameters();
+            let reported = configured_batch_size(&reported);
+            assert!(
+                reported.is_none_or(|size| size == IN_FORCE),
+                "case {:?}: an absent BatchSize reads back as the one value in force \
+                 ({IN_FORCE}) or as nothing, got {reported:?}",
+                entry.member
+            );
+        }
+    }
+}

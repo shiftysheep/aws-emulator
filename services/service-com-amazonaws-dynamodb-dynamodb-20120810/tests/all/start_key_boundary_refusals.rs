@@ -44,11 +44,6 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// declares, or no attribute at all: the invalid-token sentence.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// That sentence with the key schema's own mismatch behind it: what the read that DETAILS a
-/// mismatch states for a token that STATES a key element the schema does not match.
-const START_KEY_MISMATCH_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
-
 /// AWS's fixed sentence for a starting key that is a key of the schema but lies outside
 /// the PARTITION the query's condition selects.
 const START_KEY_OUTSIDE_BOUNDARIES: &str =
@@ -355,38 +350,37 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() 
     seed(&router).await;
 
     // Each row: HOW the token fails to be a key of the table's schema, and the refusal
-    // that failure earns from the read that states the token invalid (`Query`) and from the
-    // one that details a mismatch against the key schema (`Scan`).
+    // that failure earns — the one fixed sentence, from either read.
     let tokens: Vec<(&str, Value, &str, &str)> = vec![
         (
             "an attribute the schema does not declare",
             json!({"nope": {"S": "x"}}),
             START_KEY_INVALID,
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "only the partition key of a composite schema",
             json!({"pk": {"S": "one"}}),
             START_KEY_INVALID,
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the sort key with the type the schema does not declare",
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
             START_KEY_INVALID,
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the partition key with the type the schema does not declare",
             json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
             START_KEY_INVALID,
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a third attribute beside both keys",
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
             START_KEY_INVALID,
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "no attribute at all",

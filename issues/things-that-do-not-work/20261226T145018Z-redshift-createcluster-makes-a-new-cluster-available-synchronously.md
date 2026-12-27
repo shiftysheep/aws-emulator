@@ -1,0 +1,53 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: redshift.pause-creating-cluster-fails redshift.register-namespace-invalid-state-rejected redshift.namespace-register-wrong-state-blocked redshift.namespace-invalid-state-and-namespace-errors redshift.identity-center-auth-token-ttl
+Issue-Shape-Id: com.amazonaws.redshift#RedshiftServiceVersion20121201
+Issue-Key: redshift.pause-creating-cluster-fails|run#5|AssertionError|assert _cluster_status(rs, cluster_id) == "creating", (
+Issue-Key: redshift.register-namespace-invalid-state-rejected|run#12|AssertionError|assert status_now != "available", f"cluster unexpectedly already available: {status_now}"
+Issue-Key: redshift.namespace-register-wrong-state-blocked|_register_while_creating#6|AssertionError|raise AssertionError(
+Issue-Key: redshift.namespace-invalid-state-and-namespace-errors|_register_while_initializing#10|AssertionError|raise AssertionError(
+Issue-Key: redshift.identity-center-auth-token-ttl|run#9|AssertionError|assert status != "available", f"cluster unexpectedly already available: {status}"
+Issue-Finder-Service: com.amazonaws.redshift#RedshiftServiceVersion20121201
+Issue-Trace-Services: com.amazonaws.redshift#RedshiftServiceVersion20121201
+Issue-Commit: c10de5e3fecfedd1bf08ad75b036d28d66a20e37
+
+# redshift: CreateCluster makes a new cluster 'available' synchronously, so the 'creating' state is never observable and no state guard (PauseCluster / RegisterNamespace / GetIdentityCenterAuthToken) can be exercised
+
+> _Note: this issue was identified against the code base at commit `c10de5e3fecfedd1bf08ad75b036d28d66a20e37`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateCluster
+
+## Description
+Cause 1 of 1: a cluster created by CreateCluster is already in ClusterStatus 'available' on the very first DescribeClusters that follows the create call, so the 'creating' transition AWS publishes is never observable and every behavior that is gated on a not-yet-available cluster is unreachable. Failing checks: redshift.pause-creating-cluster-fails, redshift.register-namespace-invalid-state-rejected, redshift.namespace-register-wrong-state-blocked, redshift.namespace-invalid-state-and-namespace-errors, redshift.identity-center-auth-token-ttl.
+
+AWS: Smithy (com-amazonaws-redshift-redshiftserviceversion20121201) documents Cluster.ClusterStatus as "The current state of the cluster" with the enumerated values 'available', 'creating', 'deleting', 'modifying', 'paused', 'rebooting', 'resizing', ... — 'creating' is a first-class published state. CreateCluster returns the Cluster immediately but provisioning is asynchronous: a DescribeClusters issued right after CreateCluster reports ClusterStatus 'creating', and the cluster only later reaches 'available'. While it is 'creating', control-plane operations that are legal only from 'available' are refused: PauseCluster models InvalidClusterStateFault (awsQueryError code InvalidClusterState, HTTP 400) and, per the recording, answers it with the fixed message "You can only pause an ACTIVE Cluster" (no variable parts); RegisterNamespace is refused on a cluster whose namespace is not addressable yet with code InvalidParameterValue and the fixed message "This cluster version doesn't support Register Namespace operation. Please upgrade to the latest cluster version."; GetIdentityCenterAuthToken refuses a plain-IAM caller with UnsupportedOperation (UnsupportedOperationFault, HTTP 400) and the fixed message "Request rejected: Not an IDC user acting" both before and after the cluster becomes available, proving the credential-type gate precedes any cluster-state check.
+
+Emulator: CreateCluster appears to commit the cluster straight into the terminal 'available' state — the replay reads ClusterStatus 'available' on the first DescribeClusters after create, with no intervening 'creating'. redshift.pause-creating-cluster-fails: AssertionError "expected newly created cluster sim2real-behav-rs-pause-bad-<id> to be 'creating'". redshift.register-namespace-invalid-state-rejected and redshift.identity-center-auth-token-ttl: AssertionError "cluster unexpectedly already available: available". redshift.namespace-register-wrong-state-blocked and redshift.namespace-invalid-state-and-namespace-errors: the checks create three clusters in turn and each one reads 'available' immediately after the register call — AssertionError "every new cluster read 'available' right after the register call, so none was still creating/initializing when it landed; statuses read: ['available', 'available', 'available']". Because the window never exists, the emulator's refusal codes and messages for PauseCluster-while-creating (InvalidClusterState / "You can only pause an ACTIVE Cluster") and RegisterNamespace-while-creating (InvalidParameterValue / the fixed upgrade message) are not exercised at all and remain unverified behind this cause.
+
+Why: a client that polls DescribeClusters for the documented 'creating' -> 'available' progression, or that relies on the control plane refusing a premature PauseCluster / RegisterNamespace, sees a different machine here. Waiters written against AWS never observe a transitional state, so code paths that handle it (retry-on-InvalidClusterState, back-off loops, CloudFormation-style create-in-progress polling) are silently never taken; conversely an operation AWS would refuse on a still-provisioning cluster is accepted here, so a test suite or an orchestrator that depends on that refusal to serialize its work (pause only after provisioning completes, register a namespace only once the cluster is addressable) passes against the emulator and breaks against AWS.
+
+Fix: the cluster lifecycle state in the redshift service — CreateCluster's handler must admit the cluster in ClusterStatus 'creating' and have the stored cluster progress to 'available' asynchronously, so the transitional state is readable by DescribeClusters; the state guards in the PauseCluster, RegisterNamespace and GetIdentityCenterAuthToken handlers must then consult that state and return the codes and fixed messages above.
+
+Traces: redshift.pause-creating-cluster-fails, redshift.register-namespace-invalid-state-rejected, redshift.namespace-register-wrong-state-blocked, redshift.namespace-invalid-state-and-namespace-errors, redshift.identity-center-auth-token-ttl. Related but distinct open issues (neither covers this cause): 20261128T090000Z-redshift-the-cluster-endpoint-publishes-a-port-the-core-does-not-bind.md (endpoint port) and 20261225T100639Z-redshift-redshift-data-the-authorizedatashare-datasharing-check-never.md (a cluster that never reaches an observable 'available' state in the redshift__redshift-data flow).
+
+## Evidence
+Expected (AWS): DescribeClusters immediately after CreateCluster -> Clusters[0].ClusterStatus == "creating"; PauseCluster in that window -> HTTP 400, Error.Code "InvalidClusterState", Error.Message "You can only pause an ACTIVE Cluster" (fixed text, no variable parts), and the cluster stays 'creating'; RegisterNamespace in that window -> Error.Code "InvalidParameterValue", Error.Message "This cluster version doesn't support Register Namespace operation. Please upgrade to the latest cluster version." (fixed text); GetIdentityCenterAuthToken from plain IAM credentials -> Error.Code "UnsupportedOperation", Error.Message "Request rejected: Not an IDC user acting" (fixed text) both while not available and once available; the cluster later reaches "available".
+
+Actual (emulator): the first DescribeClusters after CreateCluster already returns ClusterStatus "available", so the window does not exist.
+  - redshift.pause-creating-cluster-fails: AssertionError: expected newly created cluster sim2real-behav-rs-pause-bad-<generated-id> to be 'creating'
+  - redshift.register-namespace-invalid-state-rejected: AssertionError: cluster unexpectedly already available: available
+  - redshift.identity-center-auth-token-ttl: AssertionError: cluster unexpectedly already available: available
+  - redshift.namespace-register-wrong-state-blocked: AssertionError: every new cluster read 'available' right after the register call, so none was still creating when it landed; statuses read: ['available', 'available', 'available']
+  - redshift.namespace-invalid-state-and-namespace-errors: AssertionError: every new cluster read 'available' right after the register call, so none was still initializing when it landed; statuses read: ['available', 'available', 'available']
+
+Model citation: Smithy Cluster.ClusterStatus documents 'creating' among the possible values; PauseCluster errors include InvalidClusterStateFault (awsQueryError InvalidClusterState, httpError 400); RegisterNamespace errors include InvalidClusterStateFault and InvalidNamespaceFault; GetIdentityCenterAuthToken errors include UnsupportedOperationFault (awsQueryError UnsupportedOperation, httpError 400). The exact refusal messages are recorded behavior only.
+
+## Steps to Reproduce
+1. redshift:CreateCluster with ClusterIdentifier=<new id>, ClusterType=single-node, an orderable NodeType (e.g. dc2.large/ra3.large from DescribeOrderableClusterOptions), MasterUsername/MasterUserPassword, PubliclyAccessible=false, Encrypted=true and a ClusterSubnetGroupName created over the run's subnets.
+2. Immediately call redshift:DescribeClusters(ClusterIdentifier=<new id>) and read Clusters[0].ClusterStatus. AWS: "creating". Emulator: "available".
+3. In that same window call redshift:PauseCluster(ClusterIdentifier=<new id>). AWS: HTTP 400 InvalidClusterState / "You can only pause an ACTIVE Cluster", and DescribeClusters still reports 'creating'.
+4. In that same window call redshift:RegisterNamespace(NamespaceIdentifier={ProvisionedIdentifier:{ClusterIdentifier:<new id>}}, ConsumerIdentifiers=[<account id>]). AWS: InvalidParameterValue / "This cluster version doesn't support Register Namespace operation. Please upgrade to the latest cluster version."
+5. In that same window, and again once ClusterStatus is 'available', call redshift:GetIdentityCenterAuthToken(ClusterIds=[<new id>]) with plain IAM credentials. AWS: UnsupportedOperation / "Request rejected: Not an IDC user acting" both times.
+6. Re-replay: redshift.pause-creating-cluster-fails, redshift.register-namespace-invalid-state-rejected, redshift.namespace-register-wrong-state-blocked, redshift.namespace-invalid-state-and-namespace-errors, redshift.identity-center-auth-token-ttl.

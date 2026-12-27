@@ -1425,9 +1425,9 @@ pub fn listing_forms(forms: &[StoredForm]) -> Option<String> {
 /// `formName` it is addressed by on its entity and carrying that form's content by the rule
 /// [`listing_forms`] states.
 ///
-/// Shared with the SUBSCRIPTION surface ([`subscribed_listing_forms`]), which reports the
-/// same forms of the same published revision beside the service's own form for the entity, so
-/// one stored form renders the same way wherever it is reported.
+/// The CATALOG's own reading of a published entity's forms; the SUBSCRIPTION surface reports
+/// the form DataZone itself writes about that entity instead
+/// ([`subscribed_listing_forms`]).
 pub fn listing_forms_map(forms: &[StoredForm]) -> serde_json::Map<String, serde_json::Value> {
     let mut rendered = serde_json::Map::new();
     for form in forms {

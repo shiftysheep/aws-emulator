@@ -163,21 +163,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let names = input.configuration_recorder_names.unwrap_or_default();
-        // Config serves at most one configuration recorder per request.
+        // Config answers about at most ONE configuration recorder per request, so a
+        // request naming several is refused with the sentence that states the rule
+        // ([`crate::state::ONE_RECORDER_NAME_ONLY_MESSAGE`]).
         if names.len() > 1 {
             return Err(
                 DescribeConfigurationRecorderStatusErrorModeled::ValidationException(
                     ValidationException {
-                        message: Some(format!(
-                            "you have specified more than one configuration recorder: \
-                             ConfigurationRecorderNames carries {} names",
-                            names.len(),
-                        )),
+                        message: Some(
+                            crate::state::ONE_RECORDER_NAME_ONLY_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),
             );
         }
+
+        // Whether the request ADDRESSES a recorder at all: a name, an ARN or the service
+        // principal of the service a recorder is linked to each name one, while a request
+        // carrying none of them asks about the account's own recording.
+        let addressed =
+            !names.is_empty() || input.arn.is_some() || input.service_principal.is_some();
 
         let mut store = state.lock();
 
@@ -233,8 +239,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut selected: Vec<ConfigurationRecorderStatus> = if names.is_empty() {
-            let mut all: Vec<&crate::state::RecorderStatusEntry> =
-                store.recorder_status.values().collect();
+            // "If a configuration recorder is not specified, this operation returns the
+            // status for the customer managed configuration recorder configured for the
+            // account, if applicable" — so a request that ADDRESSES no recorder reports
+            // the account's own recorders only. A service-linked recorder belongs to the
+            // service that owns it and is reached by naming it: by its service principal,
+            // by its ARN or by its name.
+            let mut all: Vec<&crate::state::RecorderStatusEntry> = store
+                .recorder_status
+                .values()
+                .filter(|status| addressed || status.service_principal.is_none())
+                .collect();
             all.sort_by(|left, right| left.name.cmp(&right.name));
             all.into_iter()
                 .map(crate::state::RecorderStatusEntry::to_shape)

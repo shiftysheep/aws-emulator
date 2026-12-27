@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The ONE refusal this service words for a value outside the catalogue a member admits,
-//! driven through an operation of each kind that checks one.
+//! driven over every catalogue it checks a member against.
 //!
 //! RULE under test: whatever member is checked, a value outside the catalogue that member
 //! admits is refused as `ValidationException` worded the one way — the member as the API
@@ -10,36 +10,67 @@
 //! The members differ only in that catalogue, so a value one member admits is refused for
 //! a member whose catalogue does not hold it.
 //!
-//! The rows span what the rule generalises over: every catalogue this service checks a
-//! member against — the model's `ApplicationType`, `BackintMode`, `ConnectedEntityType`
-//! and `FilterOperator` enums, plus the filter-name catalogue a listing reports — so
-//! catalogues of one, two, three and four values, and, for each of them, every value it
-//! holds on the accepting side and, on the refusing side, a value no catalogue of this
-//! service holds, the same value in the wrong case (catalogue values are case-sensitive),
-//! the empty value, every value of ANOTHER catalogue the row's own does not hold, and the
-//! whole catalogue sent as one value.
+//! The rows span what the rule generalises over: EVERY catalogue this service checks a
+//! member against through the one place it makes that check
+//! (`crate::state::value_within_catalogue`) — the model's `ApplicationType`,
+//! `BackintMode`, `ConnectedEntityType`, `CredentialType`, `PermissionActionType`,
+//! `ConfigurationCheckType` and `FilterOperator` enums, the set
+//! `ComponentInfo$ComponentType`'s own documentation admits, and the filter-name catalogue
+//! of EACH of the four filtered listings, which are four catalogues and not one
+//! (`ListApplications`, `ListConfigurationCheckOperations`, `ListOperations` and
+//! `ListOperationEvents` each pass their own to the same check) — so catalogues of one,
+//! two, three, four and seven values, and, for each of them, every value it holds on the
+//! accepting side and, on the refusing side, a value no catalogue of this service holds,
+//! the same value in the wrong case (catalogue values are case-sensitive), the empty
+//! value, every value of ANOTHER catalogue the row's own does not hold, and the whole
+//! catalogue sent as one value. The one listing that documents a SINGLE operator refuses
+//! another operator with a sentence of its own rather than against a catalogue, which is
+//! why it is no row here; `tests/all/filter_validation.rs` pins that one.
+//!
+//! Each row is driven twice: against the shared check itself, and against the call the
+//! service really makes for that member — the handler's own, the helper a handler hands a
+//! declaration to, or the validation every filtered listing shares — so a row's catalogue
+//! is the one the service refuses that member against rather than one this suite made up.
 //!
 //! The accepting side is then driven END TO END through one operation per member —
 //! `RegisterApplication` (`ApplicationType`), `StopApplication` (`StopConnectedEntity`),
 //! `UpdateApplicationSettings` (`BackintMode`) and `ListApplications` (`Filter$Name` and
 //! `Filter$Operator`) — over the real router (the harness
 //! `tests/all/application_lifecycle.rs` owns), with each accepted value read back out of
-//! what the call persisted.
+//! what the call persisted. The remaining rows are driven end to end by the suites that
+//! own those calls: `tests/all/persisted_enum_catalogues.rs` for the members a call stores
+//! an enum value of, and `tests/all/filter_validation.rs` for each filtered listing's own
+//! filter-name catalogue over the wire.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
-    APPLICATION_TYPE_VALUES, BACKINT_MODE_VALUES, CONNECTED_ENTITY_TYPE_VALUES,
-    FILTER_OPERATOR_VALUES,
+    ApplicationCredential, ComponentInfo, Filter, ValidationException, APPLICATION_TYPE_VALUES,
+    BACKINT_MODE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES, CONNECTED_ENTITY_TYPE_VALUES,
+    CREDENTIAL_TYPE_VALUES, FILTER_OPERATOR_VALUES, PERMISSION_ACTION_TYPE_VALUES,
 };
-use service_com_amazonaws_ssmsap_ssmsap::state::{value_within_catalogue, FILTER_NAMES};
+use service_com_amazonaws_ssmsap_ssmsap::state::{
+    component_types_declarable, credential_types_within_catalogue, validate_filters,
+    value_within_catalogue, values_within_catalogue, FilterOperators,
+    CONFIGURATION_CHECK_FILTER_NAMES, DECLARABLE_COMPONENT_TYPE_VALUES, FILTER_NAMES,
+    FILTER_NAME_MAX_LENGTH, FILTER_OPERATOR_EQUALS, OPERATION_EVENT_FILTER_NAMES,
+    OPERATION_FILTER_NAMES,
+};
 
-use crate::application_lifecycle::{valid_registration, Emulator, Reply};
+use crate::application_lifecycle::{valid_registration, Emulator, Reply, VALID_REGISTRATION_SID};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
 /// A value no catalogue of this service holds.
 const UNCATALOGUED: &str = "NotACatalogueValue";
+
+/// The Amazon EC2 instance a component declaration driven here names, in the form the
+/// model's `InstanceId` admits (`^i-[\w\d]{8}$|^i-[\w\d]{17}$`).
+const INSTANCE: &str = "i-0123456789abcdef0";
+
+/// The `Filter$Value` every filter driven here carries: inside the modelled length bound,
+/// since what a filter SELECTS is another suite's rule.
+const FILTER_VALUE: &str = "alpha";
 
 /// The `ApplicationStatus` a settled registration reports
 /// (`smithy_query(query="shape", shape="ApplicationStatus")`).
@@ -53,19 +84,189 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// How long the poll loop pauses between looks.
 const POLL_PAUSE: Duration = Duration::from_millis(50);
 
-/// Every catalogue a member of this service is checked against, each with the member name
+/// Which call the service makes for the member a row is about, so each catalogue is driven
+/// through the path that really reaches it rather than through the shared check alone.
+#[derive(Debug, Clone, Copy)]
+enum Check {
+    /// [`value_within_catalogue`] itself, as the handler storing a scalar enum member
+    /// calls it (`RegisterApplication`, `UpdateApplicationSettings`, `StopApplication`,
+    /// `PutResourcePermission`).
+    Scalar,
+    /// [`credential_types_within_catalogue`], over one declared credential.
+    CredentialTypes,
+    /// [`component_types_declarable`], over one declared component.
+    ComponentTypes,
+    /// [`values_within_catalogue`], over a member carrying a LIST of enum values
+    /// (`StartConfigurationChecks$ConfigurationCheckIds`).
+    ListedValues,
+    /// [`validate_filters`], over one filter's `Name`, with the operators the row's
+    /// listing offers — the validation every filtered listing of this service shares.
+    FilterName(FilterOperators<'static>),
+    /// [`validate_filters`], over one filter's `Operator`, for a listing offering the
+    /// model's whole `FilterOperator` enum.
+    FilterOperator,
+}
+
+impl Check {
+    /// Make this check for `member` against `catalogue`, over the `value` the member would
+    /// carry.
+    fn apply(
+        self,
+        member: &str,
+        catalogue: &[&str],
+        value: &str,
+    ) -> Result<(), ValidationException> {
+        match self {
+            Self::Scalar => value_within_catalogue(member, catalogue, value),
+            Self::CredentialTypes => credential_types_within_catalogue(&[ApplicationCredential {
+                database_name: VALID_REGISTRATION_SID.to_string(),
+                credential_type: value.to_string(),
+                secret_id: "sap/hdb/admin".to_string(),
+            }]),
+            Self::ComponentTypes => component_types_declarable(&[ComponentInfo {
+                component_type: value.to_string(),
+                sid: VALID_REGISTRATION_SID.to_string(),
+                ec2_instance_id: INSTANCE.to_string(),
+            }]),
+            Self::ListedValues => {
+                values_within_catalogue(member, catalogue, &[value.to_string()])
+            }
+            Self::FilterName(operators) => validate_filters(
+                &[filter(value, FILTER_OPERATOR_EQUALS)],
+                operators,
+                catalogue,
+            ),
+            Self::FilterOperator => validate_filters(
+                &[filter(FILTER_NAMES[0], value)],
+                FilterOperators::Modelled,
+                FILTER_NAMES,
+            ),
+        }
+    }
+
+    /// The length bound the shared filter validation re-states BEFORE any catalogue is
+    /// consulted, where the member this check is made for has one: a `Filter$Name` longer
+    /// than the bound the model declares is refused for its LENGTH rather than against the
+    /// catalogue (`tests/all/filter_length_bounds.rs` pins that refusal), so the catalogue
+    /// sentence is asserted over the values the member can carry at all.
+    fn carried_bound(self) -> Option<usize> {
+        match self {
+            Self::FilterName(_) => Some(FILTER_NAME_MAX_LENGTH),
+            _ => None,
+        }
+    }
+}
+
+/// One catalogue this service checks a member against.
+struct Catalogue {
+    /// What names this row in a case label: the call whose member it is, since four rows
+    /// are checked as the same member name against four different catalogues.
+    case: &'static str,
+    /// The member name the refusal words it as.
+    member: &'static str,
+    /// The values the member admits.
+    values: &'static [&'static str],
+    /// The call the service makes for that member.
+    check: Check,
+}
+
+/// A `Filter` carrying `name` and `operator`, as a request to a filtered listing carries
+/// one.
+fn filter(name: &str, operator: &str) -> Filter {
+    Filter {
+        name: name.to_string(),
+        value: FILTER_VALUE.to_string(),
+        operator: operator.to_string(),
+    }
+}
+
+/// EVERY catalogue a member of this service is checked against, each with the member name
 /// the refusal words it as: the model's own enum values
-/// (`smithy_query(query="shape", shape="ApplicationType,BackintMode,ConnectedEntityType,FilterOperator")`,
+/// (`smithy_query(query="shape", shape="ApplicationType,BackintMode,ConnectedEntityType,CredentialType,ComponentType,PermissionActionType,ConfigurationCheckType,FilterOperator")`,
 /// read off this crate's `ops::types` constants for them rather than written out here, so
-/// a value added to an enum is exercised instead of going untested) and the filter names a
-/// listing reports.
-fn catalogues() -> Vec<(&'static str, &'static [&'static str])> {
+/// a value added to an enum is exercised instead of going untested) and the filter names
+/// each of the four filtered listings reports, which are four catalogues passed to the one
+/// check and not one.
+fn catalogues() -> Vec<Catalogue> {
     vec![
-        ("ApplicationType", APPLICATION_TYPE_VALUES),
-        ("BackintMode", BACKINT_MODE_VALUES),
-        ("StopConnectedEntity", CONNECTED_ENTITY_TYPE_VALUES),
-        ("Filter Operator", FILTER_OPERATOR_VALUES),
-        ("Filter Name", FILTER_NAMES),
+        Catalogue {
+            case: "RegisterApplication ApplicationType",
+            member: "ApplicationType",
+            values: APPLICATION_TYPE_VALUES,
+            check: Check::Scalar,
+        },
+        Catalogue {
+            case: "UpdateApplicationSettings BackintMode",
+            member: "BackintMode",
+            values: BACKINT_MODE_VALUES,
+            check: Check::Scalar,
+        },
+        Catalogue {
+            case: "StopApplication StopConnectedEntity",
+            member: "StopConnectedEntity",
+            values: CONNECTED_ENTITY_TYPE_VALUES,
+            check: Check::Scalar,
+        },
+        Catalogue {
+            case: "PutResourcePermission ActionType",
+            member: "ActionType",
+            values: PERMISSION_ACTION_TYPE_VALUES,
+            check: Check::Scalar,
+        },
+        Catalogue {
+            case: "RegisterApplication Credentials CredentialType",
+            member: "CredentialType",
+            values: CREDENTIAL_TYPE_VALUES,
+            check: Check::CredentialTypes,
+        },
+        Catalogue {
+            // The set `ComponentInfo$ComponentType`'s own documentation admits, which is
+            // narrower than the enum shape that member targets — the shape is shared with
+            // the read shapes, which report the type of every component this service
+            // discovers (see `tests/all/declared_component_type_member_rule.rs`).
+            case: "RegisterApplication ComponentsInfo ComponentType",
+            member: "ComponentType",
+            values: DECLARABLE_COMPONENT_TYPE_VALUES,
+            check: Check::ComponentTypes,
+        },
+        Catalogue {
+            case: "StartConfigurationChecks ConfigurationCheckIds",
+            member: "ConfigurationCheckIds",
+            values: CONFIGURATION_CHECK_TYPE_VALUES,
+            check: Check::ListedValues,
+        },
+        Catalogue {
+            case: "Filter Operator of every listing offering the model's enum",
+            member: "Filter Operator",
+            values: FILTER_OPERATOR_VALUES,
+            check: Check::FilterOperator,
+        },
+        Catalogue {
+            case: "ListApplications Filter Name",
+            member: "Filter Name",
+            values: FILTER_NAMES,
+            check: Check::FilterName(FilterOperators::Modelled),
+        },
+        Catalogue {
+            case: "ListConfigurationCheckOperations Filter Name",
+            member: "Filter Name",
+            values: CONFIGURATION_CHECK_FILTER_NAMES,
+            check: Check::FilterName(FilterOperators::Modelled),
+        },
+        Catalogue {
+            case: "ListOperations Filter Name",
+            member: "Filter Name",
+            values: OPERATION_FILTER_NAMES,
+            check: Check::FilterName(FilterOperators::Modelled),
+        },
+        Catalogue {
+            // The one listing that documents a single operator for its filters, so its
+            // names are checked behind `FilterOperators::Only`.
+            case: "ListOperationEvents Filter Name",
+            member: "Filter Name",
+            values: OPERATION_EVENT_FILTER_NAMES,
+            check: Check::FilterName(FilterOperators::Only(FILTER_OPERATOR_EQUALS)),
+        },
     ]
 }
 
@@ -83,8 +284,8 @@ fn refused_values(catalogue: &[&str]) -> Vec<String> {
             }
         }
     }
-    for (_, other) in catalogues() {
-        for value in other {
+    for row in catalogues() {
+        for value in row.values {
             if !catalogue.contains(value) && !values.iter().any(|held| held == value) {
                 values.push((*value).to_string());
             }
@@ -112,22 +313,65 @@ fn expected_refusal(member: &str, catalogue: &[&str], value: &str) -> String {
 /// values its catalogue has.
 #[test]
 fn one_sentence_words_every_catalogue_refusal() {
-    for (member, catalogue) in catalogues() {
-        for value in catalogue {
-            let case = format!("{member} {value}");
-            let accepted = value_within_catalogue(member, catalogue, value);
+    for row in catalogues() {
+        for value in row.values {
+            let case = format!("{} {value}", row.case);
+            let accepted = value_within_catalogue(row.member, row.values, value);
             assert!(
                 accepted.is_ok(),
                 "case {case:?}: a value the catalogue holds is accepted, got {accepted:?}"
             );
         }
 
-        for value in refused_values(catalogue) {
-            let case = format!("{member} {value:?}");
-            let refusal = value_within_catalogue(member, catalogue, &value)
+        for value in refused_values(row.values) {
+            let case = format!("{} {value:?}", row.case);
+            let refusal = value_within_catalogue(row.member, row.values, &value)
                 .expect_err("a value outside the catalogue is refused");
             let actual = refusal.message.unwrap_or_default();
-            let expected = expected_refusal(member, catalogue, &value);
+            let expected = expected_refusal(row.member, row.values, &value);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
+/// RULE, through the call the service really makes: a row's catalogue is the one this
+/// service refuses that member against, so every value the catalogue holds is accepted by
+/// the very call the handler (or the validation every filtered listing shares) makes, and
+/// every value outside it is refused by that call with the one sentence — which is what
+/// makes each of these rows a catalogue of this service rather than a list this suite
+/// wrote.
+#[test]
+fn every_catalogue_is_decided_by_the_call_its_member_is_checked_with() {
+    for row in catalogues() {
+        for value in row.values {
+            let case = format!("{} {value}", row.case);
+            let accepted = row.check.apply(row.member, row.values, value);
+            assert!(
+                accepted.is_ok(),
+                "case {case:?}: a value the catalogue holds is accepted, got {accepted:?}"
+            );
+        }
+
+        for value in refused_values(row.values) {
+            if row
+                .check
+                .carried_bound()
+                .is_some_and(|bound| value.chars().count() > bound)
+            {
+                // Longer than the member can carry at all: refused for its length before
+                // any catalogue is consulted.
+                continue;
+            }
+            let case = format!("{} {value:?}", row.case);
+            let refusal = row
+                .check
+                .apply(row.member, row.values, &value)
+                .expect_err("a value outside the catalogue is refused");
+            let actual = refusal.message.unwrap_or_default();
+            let expected = expected_refusal(row.member, row.values, &value);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -142,26 +386,31 @@ fn one_sentence_words_every_catalogue_refusal() {
 #[test]
 fn a_catalogue_decides_for_its_own_member_alone() {
     let rows = catalogues();
-    for (member, catalogue) in &rows {
-        for (other_member, other) in &rows {
-            if other_member == member {
+    for row in &rows {
+        for other in &rows {
+            if other.case == row.case {
                 continue;
             }
-            for value in other.iter().filter(|value| !catalogue.contains(value)) {
-                let case = format!("{member} sent {value:?} of {other_member}");
-                let refusal = value_within_catalogue(member, catalogue, value)
+            for value in other
+                .values
+                .iter()
+                .filter(|value| !row.values.contains(value))
+            {
+                let case = format!("{} sent {value:?} of {}", row.case, other.case);
+                let refusal = value_within_catalogue(row.member, row.values, value)
                     .expect_err("another member's value is refused");
                 let actual = refusal.message.unwrap_or_default();
-                let expected = expected_refusal(member, catalogue, value);
+                let expected = expected_refusal(row.member, row.values, value);
                 assert_eq!(
                     actual, expected,
                     "case {case:?}: expected {expected:?}, got {actual:?}"
                 );
                 // The member whose catalogue DOES hold it serves it.
-                let accepted = value_within_catalogue(other_member, other, value);
+                let accepted = value_within_catalogue(other.member, other.values, value);
                 assert!(
                     accepted.is_ok(),
-                    "case {case:?}: {other_member} admits {value:?}, got {accepted:?}"
+                    "case {case:?}: {} admits {value:?}, got {accepted:?}",
+                    other.case
                 );
             }
         }

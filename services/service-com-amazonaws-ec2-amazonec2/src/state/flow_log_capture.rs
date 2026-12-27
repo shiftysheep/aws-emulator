@@ -57,6 +57,11 @@ use super::{ComAmazonawsEc2Amazonec2State as Ec2State, *};
 /// ([`super::guest_network_paths::CONNECTION_PROTOCOL`]).
 pub const TCP_PROTOCOL_NUMBER: i32 = 6;
 
+/// The same for the Internet Control Message Protocol, which is 1 (same table) — the protocol
+/// an ECHO a guest's program sends is carried over
+/// ([`super::guest_network_paths::ECHO_PROTOCOL`]).
+pub const ICMP_PROTOCOL_NUMBER: i32 = 1;
+
 /// What ONE connection attempt accounts for on each interface it crossed: one packet, and the
 /// octets that packet holds.
 ///
@@ -82,14 +87,18 @@ pub const TRAFFIC_FAMILY_IPV6: &str = "IPv6";
 /// bound gives up.
 const MAX_CAPTURED_FLOWS: usize = 1_024;
 
-/// ONE flow this emulator observed on one interface, and WHEN it crossed it.
+/// ONE flow this emulator observed on one interface — or crossing one transit gateway — and
+/// WHEN it crossed it.
 #[derive(Debug, Clone)]
 struct CapturedFlow {
-    /// The instant the flow crossed that interface, which is what decides the aggregation
-    /// window its record belongs to.
+    /// The instant the flow crossed it, which is what decides the aggregation window its record
+    /// belongs to.
     at: SystemTime,
-    /// The interface it crossed — the `interface-id` of the records that report it.
-    network_interface_id: String,
+    /// WHAT it crossed: the elastic network interface the packets went through — the
+    /// `interface-id` of the records that report it — or the transit gateway they were carried
+    /// over, which is the resource a transit gateway flow log monitors. The two id spaces are
+    /// disjoint, so one ledger holds both and a flow log reads it by the resource it monitors.
+    captured_on: String,
     /// The flow itself, as a record's fields report it.
     flow: ObservedFlow,
 }
@@ -113,20 +122,20 @@ impl FlowLogCapture {
         self.flows.push_back(captured);
     }
 
-    /// The flows observed on `network_interface_id` in the window `[from, to)`, in the order
-    /// they were observed.
+    /// The flows observed on `captured_on` in the window `[from, to)`, in the order they were
+    /// observed.
     ///
     /// Half-open, because the windows of a capture are back to back: a flow at the instant a
     /// window ends belongs to the window that STARTS there, so no flow is reported twice.
     fn between(
         &self,
-        network_interface_id: &str,
+        captured_on: &str,
         from: SystemTime,
         to: SystemTime,
     ) -> Vec<ObservedFlow> {
         self.flows
             .iter()
-            .filter(|captured| captured.network_interface_id == network_interface_id)
+            .filter(|captured| captured.captured_on == captured_on)
             .filter(|captured| captured.at >= from && captured.at < to)
             .map(|captured| captured.flow.clone())
             .collect()
@@ -167,20 +176,20 @@ impl Ec2State {
     ) {
         for attempt in attempts {
             let ports = (
-                Some(i32::from(attempt.source_port)),
-                Some(i32::from(attempt.destination_port)),
+                attempt.source_port.map(i32::from),
+                attempt.destination_port.map(i32::from),
             );
             // The flow as the interface the packets LEFT saw it: an egress flow whose action is
             // what the groups on that interface did with them.
             self.flow_log_capture.record(CapturedFlow {
                 at,
-                network_interface_id: attempt.source_interface_id.clone(),
+                captured_on: attempt.source_interface_id.clone(),
                 flow: ObservedFlow {
                     source_address: attempt.source_address.clone(),
                     destination_address: attempt.destination_address.clone(),
                     source_port: ports.0,
                     destination_port: ports.1,
-                    protocol: TCP_PROTOCOL_NUMBER,
+                    protocol: attempt.protocol,
                     packets: Some(CONNECTION_PACKETS),
                     bytes: Some(CONNECTION_BYTES),
                     traffic_family: traffic_family_of(&attempt.source_address).to_string(),
@@ -188,9 +197,34 @@ impl Ec2State {
                     direction: FLOW_DIRECTION_EGRESS.to_string(),
                 },
             });
+            // ... and as the TRANSIT GATEWAY the packets were carried over saw it, where the
+            // route that carried them named one: a transit gateway flow log monitors the
+            // GATEWAY, so what it reports is the traffic that crossed it rather than the traffic
+            // of any one interface — one record per flow, as the gateway carried it.
+            if let Some(captured_on) = attempt.transit_gateway_id.clone() {
+                self.flow_log_capture.record(CapturedFlow {
+                    at,
+                    captured_on,
+                    flow: ObservedFlow {
+                        source_address: attempt.source_address.clone(),
+                        destination_address: attempt.destination_address.clone(),
+                        source_port: ports.0,
+                        destination_port: ports.1,
+                        protocol: attempt.protocol,
+                        packets: Some(CONNECTION_PACKETS),
+                        bytes: Some(CONNECTION_BYTES),
+                        traffic_family: traffic_family_of(&attempt.source_address).to_string(),
+                        // A gateway carries what reached it: a flow the sending interface's own
+                        // groups stopped never got to the gateway at all, so the action its
+                        // record reports is the one the packets arrived with.
+                        action: action_of(attempt.egress_admitted).to_string(),
+                        direction: FLOW_DIRECTION_EGRESS.to_string(),
+                    },
+                });
+            }
             // ... and as the interface they ARRIVED at saw it, where they got there at all: an
             // ingress flow, whose action is what the groups on that other interface did.
-            let (Some(network_interface_id), Some(admitted)) = (
+            let (Some(captured_on), Some(admitted)) = (
                 attempt.destination_interface_id.clone(),
                 attempt.ingress_admitted,
             ) else {
@@ -198,13 +232,13 @@ impl Ec2State {
             };
             self.flow_log_capture.record(CapturedFlow {
                 at,
-                network_interface_id,
+                captured_on,
                 flow: ObservedFlow {
                     source_address: attempt.source_address.clone(),
                     destination_address: attempt.destination_address.clone(),
                     source_port: ports.0,
                     destination_port: ports.1,
-                    protocol: TCP_PROTOCOL_NUMBER,
+                    protocol: attempt.protocol,
                     packets: Some(CONNECTION_PACKETS),
                     bytes: Some(CONNECTION_BYTES),
                     traffic_family: traffic_family_of(&attempt.destination_address).to_string(),
@@ -215,23 +249,23 @@ impl Ec2State {
         }
     }
 
-    /// The flows this emulator OBSERVED on the interface `network_interface_id` between `from`
-    /// and `to` — the flows the records of that window report.
+    /// The flows this emulator OBSERVED on the resource `captured_on` — an elastic network
+    /// interface, or a transit gateway the traffic crossed — between `from` and `to`, which are
+    /// the flows the records of that window report.
     ///
     /// What the account's own network carried there in that span, and nothing else: no flow is
-    /// synthesised for an interface no traffic crossed, which is the window AWS publishes a
+    /// synthesised for a resource no traffic crossed, which is the window AWS publishes a
     /// record of no data for ([`FLOW_LOG_STATUS_NODATA`]).
     ///
     /// A READ: it answers from what the store holds and writes nothing.
     #[must_use]
     pub fn observed_interface_flows(
         &self,
-        network_interface_id: &str,
+        captured_on: &str,
         from: SystemTime,
         to: SystemTime,
     ) -> Vec<ObservedFlow> {
-        self.flow_log_capture
-            .between(network_interface_id, from, to)
+        self.flow_log_capture.between(captured_on, from, to)
     }
 }
 
@@ -254,10 +288,12 @@ mod tests {
         GuestConnectionAttempt {
             source_interface_id: "eni-0000000000000client".to_string(),
             source_address: "10.0.1.10".to_string(),
-            source_port: 49_152,
+            source_port: Some(49_152),
             destination_interface_id: destination_interface_id.map(str::to_string),
             destination_address: "10.0.2.20".to_string(),
-            destination_port,
+            destination_port: Some(destination_port),
+            protocol: TCP_PROTOCOL_NUMBER,
+            transit_gateway_id: None,
             egress_admitted,
             ingress_admitted,
         }
@@ -415,6 +451,65 @@ mod tests {
             held <= MAX_CAPTURED_FLOWS,
             "expected at most {MAX_CAPTURED_FLOWS} flows, got {held}"
         );
+    }
+
+    /// RULE: a flow is observed against EVERY resource it crossed — the interface its packets
+    /// left, the interface they arrived at, and the TRANSIT GATEWAY the route that carried them
+    /// named, where it named one — carrying the protocol that traffic was carried over.
+    ///
+    /// The rows differ along what the rule generalises over: whether the path crossed a gateway,
+    /// and the protocol of the traffic (a connection, which has ports, and an echo, which has
+    /// none).
+    #[test]
+    fn a_flow_is_observed_against_every_resource_it_crossed() {
+        // (case, the gateway the route named, the protocol, the ports of the attempt)
+        let rows: [(&str, Option<&str>, i32, Option<u16>); 4] = [
+            ("a connection inside one VPC", None, TCP_PROTOCOL_NUMBER, Some(443)),
+            (
+                "a connection carried over a transit gateway",
+                Some("tgw-0123456789abcdef0"),
+                TCP_PROTOCOL_NUMBER,
+                Some(443),
+            ),
+            ("an echo inside one VPC", None, ICMP_PROTOCOL_NUMBER, None),
+            (
+                "an echo carried over a transit gateway",
+                Some("tgw-0123456789abcdef0"),
+                ICMP_PROTOCOL_NUMBER,
+                None,
+            ),
+        ];
+        for (case, transit_gateway_id, protocol, port) in rows {
+            let mut attempt = attempt(Some("eni-0000000000000server"), 443, true, Some(true));
+            attempt.transit_gateway_id = transit_gateway_id.map(str::to_string);
+            attempt.protocol = protocol;
+            attempt.source_port = port.map(|_| 49_152);
+            attempt.destination_port = port;
+            let mut store = Ec2State::default();
+            store.record_guest_connection_flows(&[attempt], at(0));
+            // The gateway's own records, which exist exactly where the route named one.
+            let over_the_gateway = transit_gateway_id.map_or_else(Vec::new, |gateway| {
+                store.observed_interface_flows(gateway, at(0), at(1))
+            });
+            assert_eq!(
+                over_the_gateway.len(),
+                usize::from(transit_gateway_id.is_some()),
+                "case {case:?}: expected the gateway to observe the flow exactly where the \
+                 route named one, got {over_the_gateway:?}"
+            );
+            // ... and both interfaces observe it whatever carried it between them.
+            for interface in ["eni-0000000000000client", "eni-0000000000000server"] {
+                let observed = store.observed_interface_flows(interface, at(0), at(1));
+                let [flow] = observed.as_slice() else {
+                    panic!("case {case:?}: expected one flow of {interface}, got {observed:?}");
+                };
+                assert_eq!(
+                    (flow.protocol, flow.destination_port),
+                    (protocol, port.map(i32::from)),
+                    "case {case:?}: expected the protocol and ports of the traffic, got {flow:?}"
+                );
+            }
+        }
     }
 
     /// The traffic family of an address is the family that address belongs to.

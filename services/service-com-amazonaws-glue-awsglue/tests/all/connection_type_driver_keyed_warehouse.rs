@@ -7,11 +7,14 @@
 //! The rules under test, all three of them rules about the catalog a `DescribeConnectionType`
 //! is a read of:
 //!
-//! 1. The type of a published value is the type that value is CARRIED as, and every value of
-//!    this document is carried as text — a create and a job state their values in a map of
-//!    strings — so a descriptor that admits the two boolean literals publishes those literals
-//!    as the text it admits and the text type beside them, exactly as one admitting values of
-//!    any other kind does.
+//! 1. The type of a published value is the type that value is CARRIED as, and a value of this
+//!    document is carried as text — a create and a job state their values in a map of strings —
+//!    so a descriptor that admits the two boolean literals publishes those literals as the text
+//!    it admits and the text type beside them, exactly as one admitting values of any other kind
+//!    does. The exception is a value the catalog records a type of its OWN for, recorded per
+//!    property as everything else of a descriptor is: the choice between the two client
+//!    applications an OAuth2 connection is authorized through, which is published as the
+//!    two-state value it is.
 //! 2. A compute environment reaches a source through the driver that environment loads for it,
 //!    and a driver names its own settings: the keys it takes the connection's properties under
 //!    and the keys it takes the type's options under are published per connector and per
@@ -90,16 +93,24 @@ fn descriptor_maps(read: &Value) -> Vec<(String, Value)> {
     maps
 }
 
+/// The one member the catalog records a value type of its own for: the choice between the
+/// client application this service registered with the provider and the caller's own, which a
+/// create states as one of two states rather than as text.
+const CLIENT_APPLICATION_CHOICE: &str = "UseAWSManagedClientApplication";
+
 /// Rule 1, over the WHOLE catalog: every descriptor a read of any connection type publishes —
 /// in any map of the answer, whichever values it admits — carries the text type, because that
-/// is the type the value is carried as.
+/// is the type the value is carried as; the one member the catalog records a two-state value
+/// for carries that type instead.
 #[tokio::test]
 async fn every_published_value_is_carried_as_text() {
     let router = emulator();
 
     // The descriptors that admit the two boolean literals are the ones the rule is about, so
-    // the run is only meaningful if the catalog publishes some.
+    // the run is only meaningful if the catalog publishes some — and so is the exception, so
+    // the member recording its own type has to be published too.
     let mut boolean_valued = 0_usize;
+    let mut two_state_valued = 0_usize;
     for connection_type in CONNECTION_TYPE_VALUES {
         let read = describe(&router, connection_type).await;
         // The authentication type's own descriptor, which sits beside the maps rather than in
@@ -136,10 +147,17 @@ async fn every_published_value_is_carried_as_text() {
                 if admitted == vec!["true".to_string(), "false".to_string()] {
                     boolean_valued += 1;
                 }
+                let carried = match key.as_str() {
+                    CLIENT_APPLICATION_CHOICE => {
+                        two_state_valued += 1;
+                        "BOOLEAN"
+                    }
+                    _ => "STRING",
+                };
                 assert_eq!(
                     descriptor["DataType"].as_str(),
-                    Some("STRING"),
-                    "case {case:?}: every published value is carried as text, got {descriptor}"
+                    Some(carried),
+                    "case {case:?}: expected the type the value is carried as, got {descriptor}"
                 );
             }
         }
@@ -148,6 +166,11 @@ async fn every_published_value_is_carried_as_text() {
         boolean_valued > 0,
         "the catalog must publish descriptors admitting the two boolean literals for this rule \
          to be about anything, got {boolean_valued}"
+    );
+    assert!(
+        two_state_valued > 0,
+        "the catalog must publish the member it records a two-state value for, got \
+         {two_state_valued}"
     );
 }
 
@@ -422,7 +445,7 @@ const STORED_CREDENTIAL_ROWS: &[StoredCredentialRow] = &[
 
 /// Rule 3: the secret is due of every create of a connector whose own catalog row records it
 /// and of no other, whichever credentials the type admits — and wherever it is published it is
-/// published with the form a Secrets Manager ARN is written in.
+/// published with the form an ARN of this cloud is written in.
 #[tokio::test]
 async fn the_secret_is_due_of_every_create_of_the_connector_whose_row_records_it() {
     let router = emulator();
@@ -441,8 +464,8 @@ async fn the_secret_is_due_of_every_create_of_the_connector_whose_row_records_it
         );
         assert_eq!(
             secret["Validations"][0]["Description"].as_str(),
-            Some("Entry must be in SecretsManager ARN format"),
-            "case {case:?}: the secret names a Secrets Manager secret, got {secret}"
+            Some("Entry must be in IAM ARN format"),
+            "case {case:?}: the secret states the form of an ARN of this cloud, got {secret}"
         );
     }
 

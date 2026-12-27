@@ -34,7 +34,8 @@
 //! Graphics G6).
 //!
 //! What the catalog PUBLISHES about an image is carried in the table rather than rendered
-//! from the row's name or accelerator: the description AWS words per operating system and
+//! from the row's name or accelerator: the text it is DISPLAYED under
+//! ([`PublishedImage::display_name`]), the description AWS words per operating system and
 //! per accelerator, the agent version its family reports, the recipe the image was built
 //! from (its name, its revision and the build service that owns it), the day the recipe
 //! revision it was built from was released and the GPU driver the publication's accelerated
@@ -507,6 +508,17 @@ const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
 /// wording for it rather than a sentence rendered from an operating system and an
 /// accelerator.
 const SAMPLE_IMAGE_DESCRIPTION: &str = "SampleApp Image";
+
+/// The text AWS DISPLAYS the sample image under (`Image$DisplayName`, "The image name to
+/// display").
+///
+/// PUBLISHED TEXT, and deliberately not the name the image is addressed by: the sample
+/// image is published under a dated name of its own ([`SAMPLE_IMAGE_NAME`]) and displayed
+/// under the catalog's own text for the thing it ships, which is the same text the catalog
+/// publishes as its description — one display text per published image, stated once here.
+/// So a picker shows every publication of it under that text, which carries no date and is
+/// not a rendering of the image's name.
+const SAMPLE_IMAGE_DISPLAY_NAME: &str = SAMPLE_IMAGE_DESCRIPTION;
 
 /// The bucket the catalog publishes the sample image's application icons in, the bucket of
 /// the `S3Location` each published application's reported `IconURL` addresses
@@ -1210,6 +1222,22 @@ impl PublishedImage {
         }
     }
 
+    /// The name to display for the image (`Image$DisplayName`, "The image name to
+    /// display").
+    ///
+    /// PUBLISHED with the image rather than rendered from the name it is addressed by: AWS
+    /// publishes an operating-system base image under its own name and displays it by that
+    /// name, and publishes the sample image under a display text of its own
+    /// ([`SAMPLE_IMAGE_DISPLAY_NAME`]), which is what a client shows in a picker. A row
+    /// whose display text differs from its name therefore states that text, and no read
+    /// substitutes the name for it.
+    fn display_name(&self, name: &str) -> String {
+        match self.sample {
+            true => SAMPLE_IMAGE_DISPLAY_NAME.to_string(),
+            false => name.to_string(),
+        }
+    }
+
     /// The description AWS publishes for the image: the subject its operating system is
     /// published under, and the clause stating what the image launches — an accelerated
     /// image names the accelerator the instances it launches carry. The sample image
@@ -1331,10 +1359,10 @@ impl PublishedImage {
         let name = self.name();
         let (recipe_name, recipe_revision) = self.recipe();
         ImageRecord {
-            // AWS publishes an image under its own name, so the name to display for it is
-            // that name — the sample image's included, which is published under a name of
-            // its own and displayed under that one, date and all.
-            display_name: Some(name.clone()),
+            // The display text the catalog publishes for the image, which is the name AWS
+            // publishes an operating-system base image under and, for the sample image, a
+            // text of its own ([`PublishedImage::display_name`]).
+            display_name: Some(self.display_name(&name)),
             description: Some(self.description()),
             name,
             // Every Region and every account carries the published image, so its ARN is
@@ -1739,6 +1767,66 @@ mod tests {
                 "case {published:?}: expected the held attributes reported, got {reported:?}"
             );
         }
+    }
+
+    /// RULE: the name to display for a published image is the display text the catalog
+    /// publishes for it and is never rendered from the name it is addressed by — AWS
+    /// publishes an operating-system base image under its own name and displays it by that
+    /// name, and publishes the image it ships applications on under a display text of its
+    /// own, which carries no publication date and is the same for every publication of it.
+    ///
+    /// Rows: every record of the seeded catalog, which differ along the family, the
+    /// accelerator, the publication and whether the row's display text is its name.
+    #[test]
+    fn a_published_image_is_displayed_under_the_text_the_catalog_publishes() {
+        let catalog = seed_image_catalog();
+        let mut displayed_by_name = 0_usize;
+        let mut display_texts: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
+        for (name, record) in &catalog {
+            let displayed = record
+                .display_name
+                .clone()
+                .unwrap_or_else(|| panic!("case {name:?}: every published image is displayed"));
+            // `Image$DisplayName` is a String of @length min 1, so no row states an empty
+            // one.
+            assert!(
+                !displayed.is_empty(),
+                "case {name:?}: expected a display text of at least one character, got \
+                 {displayed:?}"
+            );
+            if !name.starts_with(SAMPLE_IMAGE_NAME) {
+                assert_eq!(
+                    displayed, *name,
+                    "case {name:?}: an operating-system base image is published under its \
+                     own name and displayed by it, got {displayed:?}"
+                );
+                displayed_by_name += 1;
+                continue;
+            }
+            assert_eq!(
+                displayed, SAMPLE_IMAGE_DISPLAY_NAME,
+                "case {name:?}: expected the published display text \
+                 {SAMPLE_IMAGE_DISPLAY_NAME:?}, got {displayed:?}"
+            );
+            assert_ne!(
+                displayed, *name,
+                "case {name:?}: the display text is published data and not the dated name \
+                 the image is addressed by, got {displayed:?}"
+            );
+            display_texts.insert(displayed);
+        }
+        assert!(
+            displayed_by_name > 0,
+            "case \"the published catalog\": the catalog publishes operating-system base \
+             images, got none"
+        );
+        assert_eq!(
+            display_texts.len(),
+            1,
+            "case \"the published display text\": every publication of one published image \
+             states the one display text its catalog entry publishes, got {display_texts:?}"
+        );
     }
 
     /// RULE: a family publishes each of its names once, so the catalog holds one record per

@@ -754,7 +754,7 @@ fn publish_cases() -> Vec<PublishCase> {
         },
         PublishCase {
             case: "a version holding one control while another version of the name holds none",
-            controls: &["C.1(a)"],
+            controls: &["C.1(A)"],
             sibling_controls: &[],
         },
     ]

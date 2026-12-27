@@ -30,8 +30,9 @@
 //!    (`AdminDisableUser` in this service's model): a caller told its token was revoked
 //!    would re-authenticate, which that same state refuses, while the user's state tells
 //!    it to stop;
-//! 4. the TOKEN's own state: one this service revoked, one the clock has expired and one a
-//!    rotation has replaced.
+//! 4. the TOKEN's own state: one this service revoked, one the clock has expired, one a
+//!    rotation has replaced, and one whose sign-in's DEVICE the pool does not hold
+//!    confirmed any more.
 //!
 //! Each surface words its own refusal from the [`RefreshTokenRefusal`] it is handed and
 //! raises its own modelled error, because the error SHAPES differ between them; the
@@ -183,6 +184,25 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
         if record.rotated_out_by(now) {
             return Err(RefreshTokenRefusal::ReuseDetected);
+        }
+        // The DEVICE this session was issued to, on a pool that remembers devices: such
+        // a pool tracks the device a sign-in was made from and hands its key back for
+        // `ConfirmDevice` to register ("Information that your user pool responds with in
+        // `AuthenticationResult` when you configure it to remember devices and a user
+        // signs in with an unrecognized device", `NewDeviceMetadataType` in this
+        // service's model), and the session goes on being refreshable only while that
+        // device is one the pool holds CONFIRMED for the user. So a refresh presented
+        // for a session whose device was never confirmed, or whose device has been
+        // forgotten since, does not authorize new tokens, while the same token on a pool
+        // that remembers no device carries no device condition at all and refreshes as
+        // any other does.
+        if let Some(device_key) = record.device_key.as_deref() {
+            let remembers_devices = self
+                .pool(user_pool_id)
+                .is_some_and(UserPool::remembers_devices);
+            if remembers_devices && user.confirmed_device(device_key).is_none() {
+                return Err(RefreshTokenRefusal::Unauthorized);
+            }
         }
         Ok(RefreshedUser {
             user_pool_id: user_pool_id.to_string(),

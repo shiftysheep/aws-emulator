@@ -14,10 +14,9 @@
 //! onboard, the linked-account path an `accountID` member addresses, stays refused, because
 //! `InitializeService` records only the account the request was signed for.
 //!
-//! An account this service holds no onboarding of is the position the rows below start in: a
-//! store comes up holding the onboarding of NO account, so that position is where every account
-//! starts, and the seam every suite of this target uses to put an account BACK in it after an
-//! onboarding, `Mgn::withdraw_initialization`, takes that record back out. What the same gated
+//! An account this service holds no onboarding of is the position the rows below start in, and
+//! the seam every suite of this target uses to put an account in it —
+//! `Mgn::withdraw_initialization` — takes that record back out. What the same gated
 //! surface is answered for an account whose onboarding IS recorded is
 //! `served_account_is_onboarded_from_the_start.rs`.
 //!

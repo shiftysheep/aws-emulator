@@ -286,9 +286,9 @@ async fn given_subscribed_queue(
     url
 }
 
-/// Every message body waiting on the queue at `url`, as the `Message` each notification
-/// envelope carries, parsed.
-async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<Value> {
+/// Every notification waiting on the queue at `url`: the `Message` each envelope carries,
+/// parsed, beside the `MessageAttributes` map that envelope was published with.
+async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<(Value, Value)> {
     let received = sqs(
         router,
         "ReceiveMessage",
@@ -304,10 +304,27 @@ async fn drain(router: &MultiServiceRouter, url: &str) -> Vec<Value> {
             let body: Value = serde_json::from_str(message["Body"].as_str().unwrap_or_default())
                 .unwrap_or_else(|error| panic!("a notification body must be JSON: {error}"));
             let text = body["Message"].as_str().unwrap_or_default().to_string();
-            serde_json::from_str(&text)
-                .unwrap_or_else(|_| Value::String(text))
+            let published: Value =
+                serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text));
+            let attributes = body
+                .get("MessageAttributes")
+                .cloned()
+                .unwrap_or(Value::Null);
+            (published, attributes)
         })
         .collect()
+}
+
+/// The message attributes Image Builder publishes a validation notification with: the one
+/// attribute of this event class, whose name, type and value are the same fixed text for every
+/// validating operation and every request.
+fn validation_attributes() -> Value {
+    json!({
+        "EC2ImageBuilder": {
+            "Type": "String",
+            "Value": "Validating SNS Topic publish permissions",
+        },
+    })
 }
 
 /// The ARN a configuration named `name` carries in [`REGION`].
@@ -373,8 +390,8 @@ fn validation_notification(operation: &str) -> Value {
 
 /// RULE: a configuration naming a topic the caller may publish to is accepted, and the
 /// validation Image Builder performed is the PUBLISH — so every subscriber of that topic
-/// receives the notification of this operation's validation event, once per validating call and
-/// never for a request that named no topic at all.
+/// receives the notification of this operation's validation event, body and message attribute
+/// alike, once per validating call and never for a request that named no topic at all.
 ///
 /// The rows differ along which operation carried the value and whether it carried one at all,
 /// and the queue is drained after each row, so every row answers for the notifications ITS own
@@ -446,8 +463,11 @@ async fn validating_the_topic_publishes_this_operation_s_validation_event() {
              {answered}"
         );
 
-        let expected: Vec<Value> = if *publishes {
-            vec![validation_notification(carrier.operation())]
+        let expected: Vec<(Value, Value)> = if *publishes {
+            vec![(
+                validation_notification(carrier.operation()),
+                validation_attributes(),
+            )]
         } else {
             Vec::new()
         };
@@ -628,4 +648,160 @@ async fn a_publish_amazon_sns_refuses_refuses_the_request_in_its_own_words() {
             }
         }
     }
+}
+
+/// The clause a refusal of a value for `member` states when the grammar that value had to
+/// match is one of ANOTHER service's ARNs: that the value does not match the pattern the
+/// parameter requires, with none of that grammar echoed.
+fn unstated_pattern_clause(member: &str) -> String {
+    format!("The value supplied for parameter '{member}' is not valid. {member} does not match the required pattern")
+}
+
+/// RULE: a value for a member whose modelled grammar is wholly ANOTHER service's ARN is
+/// refused as that parameter's value, HTTP 400 `InvalidParameterValueException`, stating that
+/// the value does not match the pattern the parameter requires and echoing none of that
+/// grammar — and such a request reaches nothing: no notification is published and nothing is
+/// written.
+///
+/// The rows span the forms the member's own grammar
+/// (`^arn:aws[^:]*:sns:[^:]+:[0-9]{12}:[a-zA-Z0-9-_]{1,256}$`,
+/// `smithy_query(query="operation",operation="CreateInfrastructureConfiguration")`) excludes,
+/// one of which is the FIFO topic its documentation rules out in as many words ("Specify a
+/// standard topic. Image Builder doesn't support FIFO topics."), and both operations that
+/// carry the member.
+#[tokio::test]
+async fn a_topic_arn_the_members_grammar_excludes_is_refused_without_quoting_that_grammar() {
+    let router = emulator();
+    let topic = given_topic(&router, "image-builder-grammar-events").await;
+    let queue = given_subscribed_queue(&router, "image-builder-grammar-queue", &topic).await;
+
+    // The configuration the update rows address, created with a topic that takes the publish.
+    let target_name = "grammar-refusal-target";
+    let target = configuration_arn(target_name);
+    let (status, created, _) = call(
+        &router,
+        "PUT",
+        "/CreateInfrastructureConfiguration",
+        Some(&json!({
+            "name": target_name,
+            "instanceProfileName": PROFILE,
+            "snsTopicArn": topic,
+            "clientToken": "grtok-setup",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: the create must succeed, got {status} with {created}"
+    );
+    // The setup's own validation notification, so each row below answers for its own call.
+    drain(&router, &queue).await;
+
+    // (case, the value the row carries in `snsTopicArn`)
+    let values: &[(&str, String)] = &[
+        (
+            "a FIFO topic's ARN, which the member's documentation rules out",
+            format!("arn:aws:sns:{REGION}:{ACCOUNT}:image-builder-grammar-events.fifo"),
+        ),
+        (
+            "an ARN of another service's namespace",
+            format!("arn:aws:sqs:{REGION}:{ACCOUNT}:image-builder-grammar-events"),
+        ),
+        (
+            "an ARN whose account field is not twelve digits",
+            format!("arn:aws:sns:{REGION}:12345:image-builder-grammar-events"),
+        ),
+        (
+            "an ARN whose topic name carries a character the grammar excludes",
+            format!("arn:aws:sns:{REGION}:{ACCOUNT}:image builder events"),
+        ),
+        ("a value that is no ARN at all", "build-events".to_string()),
+    ];
+
+    let expected = unstated_pattern_clause(MEMBER);
+    for carrier in [Carrier::Create, Carrier::Update] {
+        for (index, (case, value)) in values.iter().enumerate() {
+            let name = format!("grammar-refusal-row-{}-{index}", carrier.slug());
+            let token = format!("grtok-{}-{index}", carrier.slug());
+            let body = match carrier {
+                Carrier::Create => json!({
+                    "name": name,
+                    "instanceProfileName": PROFILE,
+                    "snsTopicArn": value,
+                    "clientToken": token,
+                }),
+                Carrier::Update => json!({
+                    "infrastructureConfigurationArn": target,
+                    "instanceProfileName": PROFILE,
+                    "snsTopicArn": value,
+                    "clientToken": token,
+                }),
+            };
+            let uri = match carrier {
+                Carrier::Create => "/CreateInfrastructureConfiguration",
+                Carrier::Update => "/UpdateInfrastructureConfiguration",
+            };
+            let (status, answered, error_type) = call(&router, "PUT", uri, Some(&body)).await;
+
+            assert_eq!(
+                status, 400,
+                "case {case:?} on {carrier:?}: expected HTTP 400, got {status} with {answered}"
+            );
+            let code = answered
+                .get("__type")
+                .and_then(Value::as_str)
+                .map(shape_name)
+                .unwrap_or_default();
+            assert_eq!(
+                code, INVALID_PARAMETER_VALUE,
+                "case {case:?} on {carrier:?}: expected $.__type {INVALID_PARAMETER_VALUE:?}, got \
+                 {code:?}"
+            );
+            assert_eq!(
+                error_type, INVALID_PARAMETER_VALUE,
+                "case {case:?} on {carrier:?}: expected x-amzn-errortype \
+                 {INVALID_PARAMETER_VALUE:?}, got {error_type:?}"
+            );
+            let message = answered
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?} on {carrier:?}: expected the message {expected:?}, got {message:?}"
+            );
+
+            // The refused request reached nothing: no validation notification was published,
+            // and a refused create minted no configuration.
+            let seen = drain(&router, &queue).await;
+            assert!(
+                seen.is_empty(),
+                "case {case:?} on {carrier:?}: a refused request must publish nothing, got \
+                 {seen:?}"
+            );
+            if carrier == Carrier::Create {
+                let (status, missing) = read(&router, &configuration_arn(&name)).await;
+                assert_eq!(
+                    status, 404,
+                    "case {case:?} on {carrier:?}: a refused create must store nothing, got \
+                     {status} with {missing}"
+                );
+            }
+        }
+    }
+
+    // The stored configuration still reports the topic the accepted create gave it, so no
+    // refused row wrote over it.
+    let (status, read_back) = read(&router, &target).await;
+    assert_eq!(
+        status, 200,
+        "the configuration must read back, got {status} with {read_back}"
+    );
+    let reported = read_back["infrastructureConfiguration"]["snsTopicArn"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        reported, topic,
+        "expected the stored topic {topic:?}, got {reported:?}"
+    );
 }

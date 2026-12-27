@@ -37,14 +37,18 @@ type Tags = Vec<(String, String)>;
 
 /// Every resource kind this service can tag: "Currently, alarms, dashboards, metric streams
 /// and Contributor Insights rules support tagging." (`ListTagsForResource`) — the alarm kinds
-/// are written by different operations into different stores, so each is its own row.
-const TAGGABLE_KINDS: [&str; 6] = [
+/// are written by different operations into different stores, so each is its own row — plus the
+/// two kinds this model adds, the alarm mute rule (`PutAlarmMuteRuleInput$Tags`) and the metric
+/// data query definition (`PutMetricDataQueryDefinitionInput$Tags`).
+const TAGGABLE_KINDS: [&str; 8] = [
     "metric alarm",
     "composite alarm",
     "log alarm",
     "metric stream",
     "Contributor Insights rule",
     "dashboard",
+    "alarm mute rule",
+    "metric data query definition",
 ];
 
 /// One tag, as the wire carries it.
@@ -245,6 +249,40 @@ async fn create_resource(
                 .unwrap_or_else(|| panic!("case dashboard/{name}: GetDashboard answers an ARN"))
                 .to_string()
         }
+        "alarm mute rule" => {
+            ok(
+                router,
+                "PutAlarmMuteRule",
+                &tagged(crate::alarm_mute_rules::put_request(
+                    name,
+                    "cron(0 2 * * *)",
+                    "PT4H",
+                )),
+            )
+            .await;
+            // "arn:aws:cloudwatch:[REGION]:123456789012:alarm-mute-rule:*"
+            // (`PutAlarmMuteRule`) — no reader of this service reports it, so a caller builds it
+            // from the documented format, as this does.
+            format!("arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm-mute-rule:{name}")
+        }
+        "metric data query definition" => {
+            let body = ok(
+                router,
+                "PutMetricDataQueryDefinition",
+                &tagged(json!({
+                    "Path": name,
+                    "Expression": "AVG(METRICS())",
+                    "Type": "METRIC_MATH",
+                })),
+            )
+            .await;
+            body.get("Arn")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("case metric data query definition/{name}: the write answers an Arn")
+                })
+                .to_string()
+        }
         other => panic!("the table names no resource kind {other}"),
     }
 }
@@ -260,6 +298,8 @@ async fn list_tags_for_resource_reports_the_held_set_however_often_it_is_read() 
         ("metric stream", 3),
         ("Contributor Insights rule", MAX_TAGS_PER_RESOURCE),
         ("dashboard", 1),
+        ("alarm mute rule", 2),
+        ("metric data query definition", MAX_TAGS_PER_RESOURCE),
     ];
 
     for (kind, count) in cases {

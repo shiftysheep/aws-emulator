@@ -160,11 +160,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let page_size = requested_page_size as usize;
 
-        // `LoadBalancerNames` is caller-sized, so it is walked ONCE into a set: the
-        // names are deduplicated before anything is looked up, and the DISTINCT names
-        // are what the bound below applies to. Repeating a name is not an error — AWS
-        // accepts it — so no valid request is refused by a bound this emulator chose.
+        // The names the request carries, as it carries them.
         let requested_names = input.load_balancer_names.as_deref().unwrap_or_default();
+
+        // A page is the most this call answers with, so naming more load balancers than one
+        // page holds asks for an answer larger than the page the request set itself: it is
+        // refused rather than answered past that bound. The count is the INPUT LIST's — "the
+        // number of input loadbalancers", which is what the request asks the service to answer
+        // for, a name it repeats included — rather than the distinct names the listing below
+        // is built from, and it is read BEFORE anything is looked up, because it is a property
+        // of the request alone.
+        if requested_names.len() > page_size {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                names_past_the_page_message(requested_page_size),
+            ));
+        }
+
+        // For the LISTING, the names are walked ONCE into a set: they are deduplicated before
+        // anything is looked up, and the DISTINCT names are what the quota backstop further
+        // down applies to. Repeating a name is not an error — AWS accepts it — so no valid
+        // request is refused by a bound this emulator chose.
         let wanted: ::std::collections::BTreeSet<&str> =
             requested_names.iter().map(String::as_str).collect();
 
@@ -249,6 +264,20 @@ const MIN_PAGE_SIZE: i32 = 1;
 /// [`MAX_PAGE_SIZE`] but is a separate rule: one is what an absent member means, the
 /// other what the member may carry.
 const DEFAULT_PAGE_SIZE: i32 = 400;
+
+/// How Elastic Load Balancing refuses a request that names more load balancers than the
+/// page it asked for can hold.
+///
+/// The fixed text is "The number of input loadbalancers is too big. Maximum allowed size is
+/// the specified page length " and the only variable part is the page length the request
+/// carried — which is the number the caller fixes the request from, either by naming fewer
+/// load balancers or by asking for a larger page.
+fn names_past_the_page_message(page_size: i32) -> String {
+    format!(
+        "The number of input loadbalancers is too big. Maximum allowed size is the \
+         specified page length {page_size}"
+    )
+}
 
 /// Project a record's stored policies onto the modelled `Policies`.
 ///

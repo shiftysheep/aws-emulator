@@ -735,11 +735,15 @@ async fn an_all_digit_alias_name_is_refused() {
 }
 
 /// The second version a traffic shift names is a PUBLISHED version: the key shape of
-/// `AliasRoutingConfiguration$AdditionalVersionWeights` (`AdditionalVersion`, pattern
-/// `^[0-9]+$`, from `smithy_query(query="shape", shape="AdditionalVersionWeights")`)
-/// admits only a version number — so the unpublished version's label, an alias name and
-/// anything else that is not one are refused as the bad requests they are, rather than
-/// creating an alias that shifts traffic to a version the map could never have named.
+/// `AliasRoutingConfiguration$AdditionalVersionWeights` (`AdditionalVersion`, `@length(1, 1024)`
+/// and pattern `^[0-9]+$`, from `smithy_query(query="shape",
+/// shape="AdditionalVersionWeights")`) admits only a version number — so the unpublished
+/// version's label, an alias name and anything else that is not one are refused as the bad
+/// requests they are, rather than creating an alias that shifts traffic to a version the map
+/// could never have named. A key outside the SHAPE is a fact of the request, so it is answered
+/// the way the request boundary answers one — the modelled `ValidationException` over the
+/// map-key clause (`crate::state::additional_version_key_shape`) — while the rules about what a
+/// weight MEANS carry Lambda's own `InvalidParameterValueException`.
 #[tokio::test]
 async fn a_second_version_that_is_not_a_version_number_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -776,8 +780,8 @@ async fn a_second_version_that_is_not_a_version_number_is_refused() {
         .await;
         assert_eq!(
             (answer.status, answer.error_code()),
-            (400, "InvalidParameterValueException".to_string()),
-            "case {key:?}: expected 400 InvalidParameterValueException for a second version \
+            (400, "ValidationException".to_string()),
+            "case {key:?}: expected 400 ValidationException for a second version \
              that is not a version number, got {} {}",
             answer.status,
             answer.text()

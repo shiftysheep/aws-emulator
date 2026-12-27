@@ -9,6 +9,12 @@
 //! and a key the resource does not carry is nothing to remove — so the call succeeds and
 //! repeating it changes nothing.
 //!
+//! A key in the reserved `aws:` namespace is NOT the client's to remove, as it is not the
+//! client's to write: `TagKeys`' elements target the very `TagKey` shape a tag's `Key`
+//! does, so the request is refused before the store is consulted
+//! ([`crate::state::validate_tag_keys`]) rather than answered with a success for a removal
+//! this service never performs.
+//!
 //! An ARN of one of the three kinds this service names with no record behind it is refused
 //! as the resource TYPE it names: the modelled `ResourceNotFoundException` shape, answered
 //! at HTTP 400 carrying the `ErrorCode` that names which of this service's resource types
@@ -88,7 +94,10 @@
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `ResourceARN` that identifies no resource of this endpoint at all: one whose region
 //!   segment is not this endpoint's, or whose resource type is none of the three this
-//!   service names. `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
+//!   service names. `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`]. Answered as well,
+//!   with no `ErrorCode` member at all and the constraint sentence the sibling write door
+//!   states ([`crate::state::uncoded_validation_refusal`]), for a `TagKeys` element in the
+//!   reserved key namespace ([`crate::state::validate_tag_keys`]).
 //! * `InternalServerException` (HTTP 500) — the server failure this operation answers when
 //!   the engine it is mounted on holds no store for this service
 //!   ([`crate::state::service_state`] resolves none), so there is no state for the call to
@@ -176,6 +185,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // `ResourceARN`'s length and pattern and every key's own length and pattern are
+        // refused by the boundary validator before `handle` runs. What the model states
+        // only in prose is the reservation of the `aws:` key namespace: those keys are
+        // AWS's own, so a client may neither write one (`crate::state::validate_tags`, for
+        // the members that carry a pair) nor remove one — and `TagKeys`' elements target
+        // the very `TagKey` shape a tag's `Key` does, so the one condition gets the one
+        // answer whichever tag door the key arrives at
+        // (`crate::state::validate_tag_keys`). Were it skipped here, a removal this
+        // service neither can nor does perform would be reported back as a success.
+        //
+        // The reservation is read off the key and off nothing else, so it is a fact of the
+        // REQUEST: it is answered before the store is consulted at all and with nothing
+        // removed, exactly as `crate::state::validate_tags` is answered in
+        // `super::tag_resource`. The sentence is this rule's; the ANSWER around it — the
+        // common `ValidationException` with no `ErrorCode` member, at the 400 that shape's
+        // `@httpError` declares — is the one every uncoded refusal of this service is
+        // composed by (`crate::state::uncoded_validation_refusal`).
+        crate::state::validate_tag_keys(&input.tag_keys).map_err(|message| {
+            crate::state::uncoded_validation_refusal(
+                message,
+                UntagResourceErrorModeled::ValidationException,
+            )
+        })?;
+
         // Every resource this service tags is REGIONAL, and this one `ResourceARN` member
         // names ANY of the three kinds it holds — a gateway, a hypervisor or a virtual
         // machine — so an ARN of another region, and one naming a kind this service does

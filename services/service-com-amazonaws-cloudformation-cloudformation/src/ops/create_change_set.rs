@@ -476,6 +476,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })
             .collect();
+        // "CloudFormation processes the template fragments" an `Fn::Transform` of
+        // `AWS::Include` names BEFORE anything reads the template's resources, and a change
+        // set is a plan over exactly those resources: the Amazon S3 object each `Location`
+        // names is read and spliced in HERE — off the store lock, caller-sized work done the
+        // way `CreateStack` does it — so the document the plan is computed from, and the one
+        // its execution deploys, is the one those snippets are part of and the intrinsic
+        // itself reaches no service that owns a resource. A change set that REUSES the
+        // stack's template submits nothing to process: the stack already holds the document
+        // its own operation spliced.
+        let included = match input.template_body.as_deref() {
+            Some(body) => {
+                crate::state::include::process(
+                    ctx,
+                    &crate::state::request_region(ctx.parts()),
+                    body,
+                )
+                .await
+            }
+            None => crate::state::include::Processed::Unchanged,
+        };
+        // A snippet that could not be read is no plan at all: the change set is still
+        // created and settles `FAILED` with the transform's own reason (below), the same
+        // answer `CreateStack` gives such a template, so nothing is ever offered for
+        // execution over a document nobody spliced.
+        let include_failure = match &included {
+            crate::state::include::Processed::Failed(reason) => Some(reason.clone()),
+            crate::state::include::Processed::Unchanged
+            | crate::state::include::Processed::Expanded(_) => None,
+        };
+        // The body everything below plans from: the submitted one with the snippets spliced
+        // into it where there were any.
+        let submitted_body = match &included {
+            crate::state::include::Processed::Expanded(spliced) => Some(spliced.clone()),
+            crate::state::include::Processed::Unchanged
+            | crate::state::include::Processed::Failed(_) => input.template_body.clone(),
+        };
         // The PROCESSED stage of a submitted body: the document the change set is PLANNED
         // from and the one its execution deploys, so the plan a caller reviews and the
         // deployment that is carried out cannot disagree. Applying a template's transforms
@@ -484,14 +520,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operations see one document. A change set reusing the stack's template takes the
         // stage the stack already stores instead, so nothing expands a template under the
         // lock.
-        let submitted_processed = input.template_body.as_deref().map(|body| {
+        let submitted_processed = submitted_body.as_deref().map(|body| {
             crate::state::template::process_with_parameters(body, &supplied)
         });
         // The same template validation `CreateStack` applies: a change set is a plan over a
         // template CloudFormation would deploy, so a body whose own declarations it cannot
         // resolve is refused before the plan is written.
         if let (Some(body), Some(processed)) =
-            (input.template_body.as_deref(), submitted_processed.as_ref())
+            (submitted_body.as_deref(), submitted_processed.as_ref())
         {
             crate::state::validate_submitted_template(
                 body,
@@ -521,7 +557,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // set reusing the stack's own template submits no body and so declares nothing new.
         let declared_submitted = submitted_processed
             .as_ref()
-            .and_then(|processed| processed.body(input.template_body.as_deref()?))
+            .and_then(|processed| processed.body(submitted_body.as_deref()?))
             .and_then(crate::state::declared_template);
         let values_in_force = declared_submitted.as_ref().map(|declared| {
             let mut values = declared.parameter_defaults();
@@ -565,7 +601,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|stack| stack.is_live())
             {
                 Some(stack) => (
-                    stack.template_body.clone(),
+                    // The document in force is the one the stack DEPLOYS — its submitted
+                    // body with the snippets its own operation spliced in — which is also
+                    // the body the processed stage beside it was computed from.
+                    stack.included_template_body().map(str::to_string),
                     stack.processed_template.clone(),
                     stack.parameters.clone(),
                     stack.notification_arns.clone(),
@@ -582,7 +621,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             }
         };
-        let resolution_body = input.template_body.clone().or(stack_template.clone());
+        let resolution_body = submitted_body.clone().or(stack_template.clone());
         let addressed_values = resolution_body.as_deref().map(|body| {
             let mut values = crate::state::declared_template(body)
                 .map(|declared| declared.parameter_defaults())
@@ -922,6 +961,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against, and the arm below is the one a new stack takes.
         let (
             previous_template,
+            previous_submitted_template,
             previous_processed,
             previous_parameters,
             deployed,
@@ -933,6 +973,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             None => (
                 None,
+                None,
                 crate::state::template::Processed::Same,
                 Vec::new(),
                 Vec::new(),
@@ -940,6 +981,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None,
             ),
             Some(stack) => (
+                // The document in force, which is the one the stack deploys and the one its
+                // processed stage was computed from...
+                stack.included_template_body().map(str::to_string),
+                // ...beside the body the stack was SUBMITTED, which is what a change set
+                // reusing that template records as its own `Original` stage.
                 stack.template_body.clone(),
                 stack.processed_template.clone(),
                 stack.parameters.clone(),
@@ -988,9 +1034,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Whether to reuse the template that's associated with the stack to create the
         // change set." Either way the body and its processed stage travel together, which
         // `zip` is what expresses: a submitted body ALWAYS has the stage computed for it
-        // above the lock, and a reused one takes the stage its stack already stores.
+        // above the lock, and a reused one takes the stage its stack already stores. The
+        // body in hand from here on is the document this change set would DEPLOY — the
+        // submitted one with its `AWS::Include` snippets spliced in — and the body the
+        // request SUBMITTED travels beside it, as the change set's own `Original` stage.
         let (template_body, processed_template) =
-            match input.template_body.clone().zip(submitted_processed) {
+            match submitted_body.clone().zip(submitted_processed) {
                 Some(submitted) => submitted,
                 None => (
                     previous_template.clone().ok_or_else(|| {
@@ -1002,6 +1051,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     previous_processed.clone(),
                 ),
             };
+        let original_template_body = input
+            .template_body
+            .clone()
+            .or_else(|| previous_submitted_template.clone())
+            .unwrap_or_else(|| template_body.clone());
+        // The spliced document, kept beside that original only where the splice changed the
+        // body: a template naming no such transform deploys the body it submitted.
+        let included_template_body =
+            (original_template_body != template_body).then(|| template_body.clone());
         // The MACROS that template invokes which a client has REGISTERED: performing one means
         // invoking the function its `AWS::CloudFormation::Macro` resource names, which is the
         // work creating this change set does — so the creation reports `CREATE_IN_PROGRESS`
@@ -1188,7 +1246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stack holds (which is what comparing against an empty declaration set would
         // read as), because nothing was computed from any document — the change set
         // settles to `FAILED` with the reason instead.
-        let mut changes = if unprocessable.is_some() || transform_failure.is_some() {
+        let mut changes = if unprocessable.is_some()
+            || transform_failure.is_some()
+            || include_failure.is_some()
+        {
             Vec::new()
         } else if imports_resources {
             // An IMPORT change set does not compare templates at all: it adopts exactly the
@@ -1630,6 +1691,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 execution_status::UNAVAILABLE,
                 too_many_macros.clone(),
             ),
+            // A snippet an `AWS::Include` names that could not be read is reported with the
+            // transform's own reason, verbatim: that failure happened while the template was
+            // being processed, before anything could be planned from it, so the change set
+            // offers no plan over a document nobody spliced.
+            _ if include_failure.is_some() => (
+                change_set_status::FAILED,
+                execution_status::UNAVAILABLE,
+                include_failure.clone(),
+            ),
             // A document the Serverless macro fails on is failed with the macro's own
             // diagnostic, verbatim: that sentence IS what the transform reported, so nothing
             // wraps it further, and the change set offers no plan over a document the macro
@@ -1739,7 +1809,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stack_name,
             change_set_type: stored_change_set_type.to_string(),
             description: input.description.clone(),
-            template_body,
+            template_body: original_template_body,
+            included_template_body,
             processed_template,
             parameters,
             capabilities,

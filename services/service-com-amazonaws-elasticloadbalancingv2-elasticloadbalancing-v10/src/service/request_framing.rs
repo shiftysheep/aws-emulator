@@ -41,6 +41,11 @@
 //!
 //! A request whose framing names neither header, or names one well-formed `Content-Length`,
 //! is [`Framing::Compliant`] and is passed on under every mode.
+//!
+//! This reading is the WORKSPACE's: the Classic surface carries the same switch under its own
+//! attribute name and reads a request's framing through the functions below
+//! (`service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::service::desync_mitigation`),
+//! so one answer to "how is this request framed" serves both load balancer surfaces.
 
 use crate::state::LoadBalancerRecord;
 
@@ -52,9 +57,26 @@ const DESYNC_MITIGATION_MODE_ATTRIBUTE: &str = "routing.http.desync_mitigation_m
 const MONITOR_MODE: &str = "monitor";
 const STRICTEST_MODE: &str = "strictest";
 
-/// The two headers that frame a request body.
-const CONTENT_LENGTH_HEADER: &str = "content-length";
-const TRANSFER_ENCODING_HEADER: &str = "transfer-encoding";
+/// The two headers that frame a request body, lower-cased as HTTP field names compare.
+///
+/// Public because the Classic surface reads its own rule over the same two fields (whether a
+/// request states a body at all, on a method that defines none), and the two surfaces must not
+/// drift on what counts as a framing field.
+pub const CONTENT_LENGTH_HEADER: &str = "content-length";
+pub const TRANSFER_ENCODING_HEADER: &str = "transfer-encoding";
+
+/// Whether these header fields STATE A BODY at all — one of the two framing fields is present,
+/// whatever it says — which is a question of the message rather than of any load balancer.
+#[must_use]
+pub fn states_a_body<'a, I>(headers: I) -> bool
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    headers.into_iter().any(|(name, _)| {
+        name.eq_ignore_ascii_case(CONTENT_LENGTH_HEADER)
+            || name.eq_ignore_ascii_case(TRANSFER_ENCODING_HEADER)
+    })
+}
 
 /// The transfer coding that must END a request's `Transfer-Encoding` for its body's length to
 /// be readable at all.
@@ -62,12 +84,12 @@ const CHUNKED_CODING: &str = "chunked";
 
 /// The status a load balancer answers a request whose framing its mode refuses: the request
 /// is answered by the LOAD BALANCER, with no rule evaluated and no target reached.
-pub(super) const REFUSED_FRAMING_STATUS: u16 = 400;
+pub const REFUSED_FRAMING_STATUS: u16 = 400;
 
 /// How much of a non-compliant framing a load balancer refuses: the value its
 /// `routing.http.desync_mitigation_mode` is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mitigation {
+pub enum Mitigation {
     /// Every request is passed on, whatever its framing.
     Monitor,
     /// A framing a recipient can read two ways is refused; one that is merely not written as
@@ -79,7 +101,7 @@ pub(super) enum Mitigation {
 
 /// How a request's framing reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Framing {
+pub enum Framing {
     /// Written as HTTP/1.1 states it: every recipient reads the same message.
     Compliant,
     /// Not written as HTTP/1.1 states it, but still one message for every recipient: nothing
@@ -120,7 +142,7 @@ pub(super) fn mitigation(record: &LoadBalancerRecord) -> Mitigation {
 }
 
 /// Whether a load balancer at `mitigation` refuses a request framed `framing`.
-pub(super) fn refuses(mitigation: Mitigation, framing: Framing) -> bool {
+pub fn refuses(mitigation: Mitigation, framing: Framing) -> bool {
     match mitigation {
         Mitigation::Monitor => false,
         Mitigation::Defensive => framing == Framing::Ambiguous,
@@ -131,7 +153,7 @@ pub(super) fn refuses(mitigation: Mitigation, framing: Framing) -> bool {
 /// How the framing of a request carrying `headers` reads — one `(name, value)` per header
 /// field as it arrived, in order, with the name in any case: a request may carry either
 /// framing header more than once, and each one may itself carry a list.
-pub(super) fn framing<'a, I>(headers: I) -> Framing
+pub fn framing<'a, I>(headers: I) -> Framing
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {

@@ -232,11 +232,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The campaign's lifecycle state is not consulted: unlike the sibling
-        // deletions (`DeleteCampaignCommunicationTime`,
-        // `DeleteCampaignCommunicationLimits`), this operation models no
-        // `InvalidCampaignStateException`, so the deletion turns on the campaign
-        // existing in this region and on nothing else.
+        // The campaign's lifecycle state is not consulted: THIS operation's own model
+        // declares no `InvalidCampaignStateException`, so the deletion turns on the
+        // campaign existing in this region and on nothing else. Which writers of a
+        // campaign the shared configuration-state gate does judge is enumerated once,
+        // on the gate itself (`crate::state`'s `configurable_campaign`) — a list of
+        // them restated here would be a second statement of that membership, free to
+        // name a subset of it — and `tests/all/configuration_gate_membership_is_the_models.rs`
+        // holds the membership to each operation's own declared errors.
         //
         // The whole of the operation's effect: the campaign no longer holds a channel
         // subtype config for the channel the request named. A channel that held none is

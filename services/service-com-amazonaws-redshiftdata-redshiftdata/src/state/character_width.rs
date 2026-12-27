@@ -37,6 +37,11 @@
 //! A `COPY` reads its values out of Amazon S3 rather than from a statement, so
 //! it applies the same rule at the point it reads a field
 //! ([`super::copy_load`]) — one rule, read from here by both.
+//!
+//! The width a declaration may NAME is part of the type as well
+//! ([`undeclarable`]): a character type carries a published maximum, so a column
+//! declared wider than it is no column of that type and the statement declaring
+//! one is refused rather than run.
 
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value, ValueRef};
@@ -107,6 +112,16 @@ const VARYING_TYPE: &str = "character varying";
 /// The widest a `VARCHAR` is, in bytes, which is what the length `MAX` names:
 /// the *Character types* chapter's own maximum for that type.
 const WIDEST_VARYING: usize = 65_535;
+
+/// The widest a `CHAR` is, in bytes: the same chapter's maximum for the
+/// fixed-length family, which it states as 4096 bytes.
+const WIDEST_FIXED: usize = 4_096;
+
+/// How the server's own refusal of a declaration too wide NAMES each family: the
+/// internal name that family carries in the server's catalog of types, which is
+/// what a PostgreSQL-derived server words this refusal with.
+const FIXED_LENGTH_DECLARED: &str = "bpchar";
+const VARYING_DECLARED: &str = "varchar";
 
 /// The length `MAX` a declaration may name instead of a number.
 const WIDEST_LENGTH: &str = "max";
@@ -203,6 +218,33 @@ pub fn too_long_message(declared: &Declared) -> String {
         "value too long for type {}({})",
         declared.type_name, declared.width
     )
+}
+
+/// How the warehouse refuses a declaration whose length is PAST the maximum its
+/// character type allows, or `None` for every declaration it accepts.
+///
+/// A character type's maximum is part of the type: "up to 65535 bytes" for the
+/// variable-length family and 4096 for the fixed-length one (the *Character
+/// types* chapter), so a declaration naming more names no column of that type at
+/// all and the server refuses the statement rather than creating one. The
+/// sentence is the one a PostgreSQL-derived server states it with, naming the
+/// family and its maximum; the severity every statement error carries is added
+/// where the sentence is reported ([`super::engine_messages`]).
+///
+/// Only a declaration that NAMES a length can name one past the maximum: one
+/// that names none takes the documented default, which is inside it, and `MAX`
+/// names the maximum itself.
+#[must_use]
+pub fn undeclarable(written: &str) -> Option<String> {
+    let declaration = declared(written)?;
+    let (_name, length) = split(written);
+    let length = length?;
+    let (named, widest) = if declaration.type_name == FIXED_LENGTH_TYPE {
+        (FIXED_LENGTH_DECLARED, WIDEST_FIXED)
+    } else {
+        (VARYING_DECLARED, WIDEST_VARYING)
+    };
+    (length > widest).then(|| format!("length for type {named} cannot exceed {widest}"))
 }
 
 /// Register the constraint on `connection`, so a statement the rewriting below
@@ -526,6 +568,61 @@ mod tests {
             assert_eq!(
                 message, expected,
                 "case {written:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// Which declarations name a width the type cannot carry, and how the
+    /// warehouse refuses one.
+    ///
+    /// The rows span both families: each published maximum, one byte past it,
+    /// and well past it; the spellings that name no length and the one that
+    /// names the maximum itself; and the types that declare no character width
+    /// at all.
+    #[test]
+    fn a_declaration_past_the_types_maximum_is_refused() {
+        let cases = [
+            // The published maximum of each family, which is declarable.
+            ("VARCHAR(65535)", None),
+            ("CHAR(4096)", None),
+            // One byte past it, and well past it.
+            (
+                "VARCHAR(65536)",
+                Some("length for type varchar cannot exceed 65535"),
+            ),
+            (
+                "varchar(70000)",
+                Some("length for type varchar cannot exceed 65535"),
+            ),
+            (
+                "CHARACTER VARYING(100000)",
+                Some("length for type varchar cannot exceed 65535"),
+            ),
+            (
+                "CHAR(4097)",
+                Some("length for type bpchar cannot exceed 4096"),
+            ),
+            (
+                "character(9000)",
+                Some("length for type bpchar cannot exceed 4096"),
+            ),
+            // A declaration that names no length takes the documented default,
+            // and `MAX` names the maximum itself.
+            ("VARCHAR", None),
+            ("TEXT", None),
+            ("CHAR", None),
+            ("VARCHAR(MAX)", None),
+            // Not character types: they carry no character width to exceed.
+            ("INTEGER", None),
+            ("DECIMAL(10,2)", None),
+            ("VARBYTE(100000)", None),
+        ];
+        for (written, expected) in cases {
+            let refused = undeclarable(written);
+            assert_eq!(
+                refused.as_deref(),
+                expected,
+                "case {written:?}: expected {expected:?}, got {refused:?}"
             );
         }
     }

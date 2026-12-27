@@ -27,8 +27,9 @@
 //!   in for a row's own;
 //! * two rows of one class whose sentences are worded differently, one a plain measured
 //!   phrase and one a TOTAL, in different units;
-//! * a row whose own sentence no source available here states, which publishes none at all,
-//!   beside the sibling plane of the same class whose sentence IS stated.
+//! * the two ARTIFACT planes of one workflow action, whose sentences differ only in the
+//!   direction the artifacts move, so a class constructor cannot answer one with the other's
+//!   text.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of each
 //! `ServiceCode`, which states the sentence, the limit and the usage series published under
@@ -189,10 +190,9 @@ const ROWS: &[Row] = &[
     // The source-REPOSITORY plane of a space, whose counted phrase names the SOURCE
     // repositories it bounds rather than the package repositories this service's other
     // repository rows count; the REFERENCES of one push, whose counted phrase names the three
-    // kinds of reference change a push covers; and the OUTPUT ARTIFACTS of one workflow
-    // action, the row of this table whose own published sentence no source available here
-    // states, which publishes none — beside the INPUT artifacts of an action, whose own
-    // sentence is stated, so a class constructor cannot answer one with the other's text.
+    // kinds of reference change a push covers; and the two ARTIFACT planes of one workflow
+    // action, asserted together, whose sentences differ only in the direction the artifacts
+    // move, so a class constructor cannot answer one with the other's text.
     plane(
         "codecatalyst",
         "L-16D06E6F",
@@ -225,7 +225,7 @@ const ROWS: &[Row] = &[
         "Workflows output artifacts per action",
         10.0,
         false,
-        None,
+        Some("The maximum number of output artifacts per action in a workflow."),
     ),
     // datapipeline — two rows of ONE class, the UTF-8 byte-size planes of a pipeline
     // definition. Their sentences differ only in the qualifier the published text closes the
@@ -487,7 +487,6 @@ fn the_pinned_table_spans_the_shapes_the_rule_covers() {
         ROWS.iter().map(|row| row.service_code).collect();
     let units: std::collections::BTreeSet<&str> = ROWS.iter().map(|row| row.unit).collect();
     let rates = ROWS.iter().filter(|row| row.period.is_some()).count();
-    let undescribed = ROWS.iter().filter(|row| row.description.is_none()).count();
     let closed_with_a_stop = ROWS
         .iter()
         .filter_map(|row| row.description)
@@ -498,23 +497,38 @@ fn the_pinned_table_spans_the_shapes_the_rule_covers() {
         .filter_map(|row| row.description)
         .filter(|sentence| sentence.contains('('))
         .count();
-    let described = ROWS.len() - undescribed;
+    let described = ROWS.iter().filter(|row| row.description.is_some()).count();
 
     assert!(
         services.len() == 4
             && units.len() == 4
             && rates >= 5
             && rates < ROWS.len()
-            && undescribed == 1
             && closed_with_a_stop < described
             && parenthesised >= 4,
-        "the table must span the services, units, windows, stops, parentheticals and unstated \
-         sentences the rule generalises over, got {} services, {} units, {rates} rates, \
-         {undescribed} unstated, {closed_with_a_stop} closed with a stop and {parenthesised} \
-         parenthesised of {} rows",
+        "the table must span the services, units, windows, stops and parentheticals the rule \
+         generalises over, got {} services, {} units, {rates} rates, {closed_with_a_stop} \
+         closed with a stop and {parenthesised} parenthesised of {} rows",
         services.len(),
         units.len(),
         ROWS.len()
+    );
+
+    // The two ARTIFACT planes of one workflow action, whose published sentences differ only in
+    // the direction the artifacts move: without a pair like this the suite could not tell a
+    // class constructor that answers one plane with its sibling's text.
+    let artifacts: Vec<&str> = ROWS
+        .iter()
+        .filter(|row| {
+            row.quota_name.starts_with("Workflows ")
+                && row.quota_name.ends_with(" artifacts per action")
+        })
+        .filter_map(|row| row.description)
+        .collect();
+    assert!(
+        artifacts.len() == 2 && artifacts[0] != artifacts[1],
+        "the table must pin both artifact planes of an action with their own sentences, got \
+         {artifacts:?}"
     );
 
     // Two rows of ONE class whose published sentences differ: without a pair like this the

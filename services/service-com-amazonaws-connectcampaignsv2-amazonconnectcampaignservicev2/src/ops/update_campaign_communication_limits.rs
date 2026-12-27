@@ -12,6 +12,12 @@
 //! record carries as no `communicationLimitsOverride` at all — the same state
 //! `DeleteCampaignCommunicationLimits` leaves behind when the last member goes.
 //!
+//! The `instanceLimitsHandling` that config carries is an enumerated string, so it is
+//! held to the model's own `InstanceLimitsHandling` catalog before anything is looked up
+//! or stored (`crate::state::enum_value_violation`, the one place this service weighs a
+//! scalar enum member), and anything outside it is the modelled `ValidationException`
+//! (HTTP 400) naming the member and its value set.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -179,6 +185,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::communication_limits_violation(
             "communicationLimitsOverride.allChannelSubtypes.communicationLimitsList",
             input.communication_limits_override.all_channel_subtypes.as_ref(),
+        ) {
+            return Err(
+                UpdateCampaignCommunicationLimitsErrorModeled::ValidationException(
+                    ValidationException {
+                        message,
+                        x_amz_error_type: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The other member of the same config names how the campaign treats the
+        // instance's own limits, and it is an enumerated string, so it is held to the
+        // model's `InstanceLimitsHandling` catalog through the one shared check this
+        // service weighs a scalar enum member by — before anything is looked up or
+        // stored, exactly as the nested enum members of the other operations that reach
+        // into a structure of their own request are. Without it this operation's
+        // contract for the member would rest on the boundary walk alone, and the record
+        // — and every `DescribeCampaign` that projects it — would carry whatever
+        // arrived. The member is optional, so a config carrying no handling at all has
+        // nothing to weigh.
+        if let Some(message) = crate::state::enum_value_violation(
+            "communicationLimitsOverride.instanceLimitsHandling",
+            INSTANCE_LIMITS_HANDLING_VALUES,
+            input
+                .communication_limits_override
+                .instance_limits_handling
+                .as_deref(),
         ) {
             return Err(
                 UpdateCampaignCommunicationLimitsErrorModeled::ValidationException(

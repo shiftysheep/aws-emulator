@@ -273,17 +273,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // `INSUFFICIENT_DATA` is what Config derives for a rule it could not
-            // evaluate, never a verdict a caller delivers, so it is a bad parameter here
-            // even though the enum publishes it.
+            // evaluate, never a verdict a caller delivers, so it is a value this
+            // operation does not allow even though the enum publishes it — refused with
+            // the sentence Config answers a compliance type it does not allow with,
+            // listing the values this operation does
+            // ([`crate::state::compliance_type_not_allowed_message`]).
             if !crate::state::EXTERNAL_EVALUATION_COMPLIANCE_TYPES
                 .contains(&delivered.compliance_type.as_str())
             {
                 return Err(
                     PutExternalEvaluationErrorModeled::InvalidParameterValueException(
                         InvalidParameterValueException {
-                            message: Some(crate::state::unaccepted_value_message(
-                                "ExternalEvaluation.ComplianceType",
-                                &delivered.compliance_type,
+                            message: Some(crate::state::compliance_type_not_allowed_message(
                                 &crate::state::EXTERNAL_EVALUATION_COMPLIANCE_TYPES,
                             )),
                         },

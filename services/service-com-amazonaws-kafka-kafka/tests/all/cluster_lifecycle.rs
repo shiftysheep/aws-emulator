@@ -19,8 +19,8 @@ use serde_json::Value;
 use service_com_amazonaws_kafka_kafka::state::MAX_CLUSTERS_PER_REGION;
 
 use crate::kafka_harness::{
-    assert_name_already_exists, pct, sleep_past_activation, ClusterRequest, Emulator, ACCOUNT,
-    REGION,
+    assert_name_already_exists, pct, poll_until_deleted, sleep_past_activation, ClusterRequest,
+    Emulator, ACCOUNT, REGION,
 };
 
 /// Every bootstrap-broker member the model declares, so a suite can assert that a
@@ -847,12 +847,53 @@ async fn delete_is_observable_by_every_later_reader() {
         reply.body
     );
 
-    // Every later reader answers as if it never existed.
+    // The deletion is ASYNCHRONOUS, so the state the delete answered with is one a
+    // read corroborates: the cluster is still this endpoint's and still listed,
+    // reported in the state it is leaving through.
+    let deleting = emulator.describe(&arn).await;
+    assert_eq!(
+        (deleting.status, deleting.at("/clusterInfo/state").as_str()),
+        (200, Some("DELETING")),
+        "expected the read after the delete to report DELETING, got {} {}",
+        deleting.status,
+        deleting.body
+    );
+    let listed_while_deleting = emulator.list("").await;
+    assert_eq!(
+        listed_while_deleting.at("/clusterInfoList/0/clusterArn").as_str(),
+        Some(arn.as_str()),
+        "expected ListClusters to still carry the cluster being deleted, got {}",
+        listed_while_deleting.body
+    );
+    // A cluster the service is already taking out takes no second delete: it is
+    // refused on its state, with the registry untouched.
+    let while_deleting = emulator
+        .call("DELETE", &format!("/v1/clusters/{}", pct(&arn)), None)
+        .await;
+    assert_eq!(
+        (
+            while_deleting.status,
+            while_deleting.error_code(),
+            while_deleting.error_message()
+        ),
+        (
+            400,
+            "BadRequestException",
+            "You can't delete cluster in DELETING state."
+        ),
+        "expected a delete during the deletion to be refused on the state, got {} {}",
+        while_deleting.status,
+        while_deleting.body
+    );
+
+    // Once the removal the clock owed the cluster is due, every later reader
+    // answers as if it never existed. Polled for the condition.
+    poll_until_deleted(&emulator, &arn, "doomed").await;
     let described = emulator.describe(&arn).await;
     assert_eq!(
         (described.status, described.error_code()),
         (404, "NotFoundException"),
-        "expected a 404 NotFoundException after the delete, got {} {}",
+        "expected a 404 NotFoundException once the deletion completed, got {} {}",
         described.status,
         described.body
     );

@@ -3,19 +3,19 @@
 //! The refusals `UpdatePlanExecutionStep` makes because of the state the execution or the
 //! step it addresses is IN, and the error shape each of them carries.
 //!
-//! THE RULE UNDER TEST: a request this service refuses because the current state of the
-//! resource it addresses does not allow the operation to proceed is answered with the
-//! service's own modelled `IllegalStateException` (HTTP 400) — the shape the model
-//! documents for exactly that — and never with the synthetic `smithy.framework` shape,
-//! which this service's model does not declare. Neither which state refuses (a step the
-//! clock has not reached, a step that has already ended whatever it ended as, an execution
-//! that has ended) nor which `UpdatePlanExecutionStepAction` asks changes the shape; each
-//! refusal carries its own sentence.
+//! THE RULE UNDER TEST: a request this service refuses because the LIFECYCLE of the
+//! resource it addresses has moved past the operation — the step has already ended, or the
+//! whole execution has — is answered with the service's own modelled `IllegalStateException`
+//! (HTTP 400), the shape the model documents for exactly that, and never with the synthetic
+//! `smithy.framework` shape, which this service's model does not declare. Neither which
+//! ended status refuses (`completed`, `skipped`) nor which ended execution state, nor which
+//! `UpdatePlanExecutionStepAction` asks, changes the shape; each refusal carries its own
+//! sentence. A step the clock has not reached YET is the other bucket — the request names a
+//! step the action is not valid for — and lives in `skip_of_a_not_started_step`.
 //!
 //! The table spans what the rule generalises over: the status the step is refused from
-//! (`notStarted`, `completed`, `skipped`), the execution state it is refused from, and
-//! both actions the `UpdatePlanExecutionStepAction` enum declares — beside the case the
-//! same state ADMITS, so the refusal is pinned to the state and not to the operation.
+//! (`completed`, `skipped`), the execution state it is refused from, and both actions the
+//! `UpdatePlanExecutionStepAction` enum declares.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:
@@ -115,10 +115,6 @@ async fn refused_by_state(
     );
 }
 
-/// The message a `skip` of a step the clock has not reached carries: fixed text, because
-/// the step is the one the caller named and what the caller has to do is wait.
-const STEP_NOT_STARTED_REFUSAL: &str = "Wait for the step to start before skipping";
-
 /// The message a step that has already ended is refused with, for the status it ended as
 /// and what the update would have done to it.
 fn step_ended_message(step_name: &str, execution_id: &str, status: &str, effect: &str) -> String {
@@ -134,66 +130,6 @@ fn effect_of(action: &str) -> &'static str {
         "skip" => "skipped",
         _ => "switched to ungraceful mode",
     }
-}
-
-/// A step the clock has not reached is refused the MODELLED state error for `skip` —
-/// whichever of the unreached steps is named — while the same step admits the action that
-/// only re-points it, so the refusal belongs to the state the step is in.
-#[tokio::test]
-async fn a_step_the_clock_has_not_reached_is_refused_the_modelled_state_error() {
-    let case = "an execution waiting on its first of three gates";
-    let emulator = Emulator::new();
-    let plan_arn = plan_with_steps(
-        &emulator,
-        case,
-        "unreached-step",
-        vec![
-            approval_step("First"),
-            approval_step("Second"),
-            approval_step("Third"),
-        ],
-    )
-    .await;
-    let execution_id = start_execution(&emulator, case, &plan_arn, TARGET_REGION).await;
-    poll_until_steps(
-        &emulator,
-        case,
-        &plan_arn,
-        &execution_id,
-        &["pendingApproval", "notStarted", "notStarted"],
-    )
-    .await;
-
-    // Both steps behind the one the execution stands on are at `notStarted`: the clock has
-    // reached neither, so neither is one to take out of the way yet.
-    for step_name in ["Second", "Third"] {
-        refused_by_state(
-            &emulator,
-            &format!("{case}, skipping the not-started {step_name}"),
-            &plan_arn,
-            &execution_id,
-            step_name,
-            "skip",
-            STEP_NOT_STARTED_REFUSAL,
-        )
-        .await;
-    }
-
-    // The contrast: the same not-started step is ADMITTED the action that only re-points
-    // it, so what the refusal above answers is the state plus the action, and 400 is not
-    // this operation's answer for every call about an unreached step.
-    let (status, body) = update_step(
-        &emulator,
-        &plan_arn,
-        &execution_id,
-        "Third",
-        "switchToUngraceful",
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: re-pointing the not-started Third expected 200, got {status} with {body}"
-    );
 }
 
 /// A step that has already ended is refused the MODELLED state error, for every status it

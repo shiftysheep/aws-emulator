@@ -99,6 +99,19 @@ fn unissued_handle_sentence(value: &str, dead_letter: bool) -> String {
 const RECORD_NOT_AVAILABLE: &str =
     "The record does not exist or is not available for visibility timeout update.";
 
+/// The receive that serves the queue's OWN record path, as the API names it.
+const RECEIVE_QUEUE_RECORDS: &str = "ReceiveQueueRecords";
+
+/// The visibility update that addresses the records of that path.
+const UPDATE_QUEUE_RECORDS_VISIBILITY: &str = "UpdateQueueRecordsVisibility";
+
+/// The visibility update that addresses the dead-letter ones.
+const UPDATE_DEAD_LETTER_QUEUE_RECORDS_VISIBILITY: &str =
+    "UpdateDeadLetterQueueRecordsVisibility";
+
+/// The receive that serves its DEAD-LETTER record path.
+const RECEIVE_DEAD_LETTER_QUEUE_RECORDS: &str = "ReceiveDeadLetterQueueRecords";
+
 /// The `@length` maximum of `QueueARN` (`smithy_query(query="shape",shape="QueueARN")` -> len
 /// 1..2048, pattern `^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`).
 const MAX_QUEUE_ARN_LENGTH: usize = 2048;
@@ -200,15 +213,19 @@ async fn put(emulator: &Emulator, case: &str, stream_arn: &str, partition_key: &
 async fn receive_handles(
     emulator: &Emulator,
     case: &str,
+    operation: &str,
     queue_arn: &str,
     keys: &[&str],
 ) -> Vec<(String, String)> {
     let held: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
-    poll_until(case, "every record of the stream delivered", || async {
+    // The receive the records are awaited through names the wait, so a case that never sees them
+    // says WHICH of the two record paths stalled.
+    let awaited = format!("every record {operation} serves delivered");
+    poll_until(case, &awaited, || async {
         let served = emulator
             .ok(
                 case,
-                "ReceiveQueueRecords",
+                operation,
                 &json!({
                     "QueueARN": queue_arn,
                     "Limit": 10,
@@ -328,6 +345,81 @@ fn unusable_handles(acknowledged: &[String], superseded: &str) -> Vec<(String, S
     rows
 }
 
+/// Drive `rows` — each `(the row, the handle the entry carries, the sentence it earns)` — through
+/// `operation` on `queue_arn`: every unusable handle ALONE, then all of them in ONE batch beside
+/// `served`, the handle naming a record the queue can act on, which stays the only one served.
+///
+/// ONE driver for both record paths, so the two visibility operations are held to the same
+/// expectations: the sentence belongs to the ENTRY and not to the batch it travelled in, nor to how
+/// many entries that batch carried.
+async fn each_row_then_the_batch(
+    emulator: &Emulator,
+    case: &str,
+    operation: &str,
+    queue_arn: &str,
+    rows: &[(String, String, String)],
+    served: &str,
+) {
+    for (row, handle, expected) in rows {
+        let case = format!("{case} / {row}");
+        let answered = emulator
+            .ok(
+                &case,
+                operation,
+                &json!({
+                    "QueueARN": queue_arn,
+                    "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }],
+                }),
+            )
+            .await;
+        assert_eq!(
+            successful_handles(&case, &answered),
+            Vec::<String>::new(),
+            "case {case:?}: expected nothing served, got {answered}"
+        );
+        assert_eq!(
+            failed_entries(&case, &answered),
+            vec![(
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                expected.clone(),
+            )],
+            "case {case:?}: expected {expected:?}, got {answered}"
+        );
+    }
+
+    let case = format!("{case} / every unusable handle beside one in flight");
+    let mut entries: Vec<Value> = rows
+        .iter()
+        .map(|(_, handle, _)| json!({ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }))
+        .collect();
+    entries.push(json!({ "ReceiptHandle": served, "VisibilityTimeoutSeconds": 0 }));
+    let answered = emulator
+        .ok(
+            &case,
+            operation,
+            &json!({ "QueueARN": queue_arn, "Entries": entries }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(&case, &answered),
+        vec![served.to_string()],
+        "case {case:?}: expected only the handle naming a record the queue can act on to be \
+         served, got {answered}"
+    );
+    assert_eq!(
+        failed_entries(&case, &answered),
+        rows.iter()
+            .map(|(_, handle, expected)| (
+                handle.clone(),
+                ENTRY_INVALID_ARGUMENT.to_string(),
+                expected.clone(),
+            ))
+            .collect::<Vec<_>>(),
+        "case {case:?}: expected each entry reported with its own sentence, got {answered}"
+    );
+}
+
 /// RULE (the queue's own record path): `UpdateQueueRecordsVisibility` tells a handle this queue
 /// never issued from one it DID issue whose record has left flight, reporting each in its own fixed
 /// sentence inside a 200 while a sibling entry naming a record still in flight is served.
@@ -343,6 +435,7 @@ async fn a_visibility_update_tells_an_unissued_handle_from_a_record_that_left_fl
     let served = receive_handles(
         &emulator,
         case,
+        RECEIVE_QUEUE_RECORDS,
         &queue_arn,
         &["first", "second", "kept", "redelivered"],
     )
@@ -382,7 +475,14 @@ async fn a_visibility_update_tells_an_unissued_handle_from_a_record_that_left_fl
             }),
         )
         .await;
-    let redelivered = receive_handles(&emulator, case, &queue_arn, &["redelivered"]).await;
+    let redelivered = receive_handles(
+        &emulator,
+        case,
+        RECEIVE_QUEUE_RECORDS,
+        &queue_arn,
+        &["redelivered"],
+    )
+    .await;
     let fresh = handle_for(case, &redelivered, "redelivered");
     assert_ne!(
         fresh, superseded,
@@ -390,70 +490,27 @@ async fn a_visibility_update_tells_an_unissued_handle_from_a_record_that_left_fl
     );
 
     let rows = unusable_handles(&[first.clone(), second.clone()], &superseded);
-    // Each unusable handle alone, then every one of them in ONE batch beside the handle the queue
-    // can act on: the sentence belongs to the entry and not to the batch it travelled in.
-    for (row, handle, expected) in &rows {
-        let case = format!("{case} / {row}");
-        let answered = emulator
-            .ok(
-                &case,
-                "UpdateQueueRecordsVisibility",
-                &json!({
-                    "QueueARN": &queue_arn,
-                    "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }],
-                }),
-            )
-            .await;
-        assert_eq!(
-            successful_handles(&case, &answered),
-            Vec::<String>::new(),
-            "case {case:?}: expected nothing served, got {answered}"
-        );
-        assert_eq!(
-            failed_entries(&case, &answered),
-            vec![(
-                handle.clone(),
-                ENTRY_INVALID_ARGUMENT.to_string(),
-                expected.clone(),
-            )],
-            "case {case:?}: expected {expected:?}, got {answered}"
-        );
-    }
-
-    let case = format!("{case} / every unusable handle beside one in flight");
-    let mut entries: Vec<Value> = rows
-        .iter()
-        .map(|(_, handle, _)| json!({ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }))
-        .collect();
-    entries.push(json!({ "ReceiptHandle": &kept, "VisibilityTimeoutSeconds": 0 }));
-    let answered = emulator
-        .ok(
-            &case,
-            "UpdateQueueRecordsVisibility",
-            &json!({ "QueueARN": &queue_arn, "Entries": entries }),
-        )
-        .await;
-    assert_eq!(
-        successful_handles(&case, &answered),
-        vec![kept.clone()],
-        "case {case:?}: expected only the handle in flight served, got {answered}"
-    );
-    assert_eq!(
-        failed_entries(&case, &answered),
-        rows.iter()
-            .map(|(_, handle, expected)| (
-                handle.clone(),
-                ENTRY_INVALID_ARGUMENT.to_string(),
-                expected.clone(),
-            ))
-            .collect::<Vec<_>>(),
-        "case {case:?}: expected each entry reported with its own sentence, got {answered}"
-    );
+    each_row_then_the_batch(
+        &emulator,
+        case,
+        UPDATE_QUEUE_RECORDS_VISIBILITY,
+        &queue_arn,
+        &rows,
+        &kept,
+    )
+    .await;
 }
 
 /// RULE (the dead-letter record path): `UpdateDeadLetterQueueRecordsVisibility` tells the same two
 /// faults apart in the same words, so the pair of visibility operations cannot word one of them
 /// differently.
+///
+/// The rows span every way a handle THIS queue issued on that path stops naming a record a
+/// visibility change can reach — the record acknowledged, its dead-letter delivery replaced by a
+/// later one, the handle spent by a restore — against every way a value can name no record this
+/// queue ever issued a handle under, a handle a SIBLING queue of the same stream issued included,
+/// since "a new receipt handle is issued each time the record is received"
+/// (`QueueRecord$ReceiptHandle`) out of the queue that delivered.
 #[tokio::test]
 async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
     let emulator = Emulator::new();
@@ -462,11 +519,15 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
     // A ceiling of one, so a single delivery takes a record to it: what then puts the record on the
     // dead-letter path is that delivery being over.
     let queue_arn = active_queue(&emulator, case, "dead-handle-classes", &stream_arn, 1).await;
-    for key in ["discarded", "held"] {
+    // A SIBLING queue on the same stream: it delivers the same records under handles of its own, so
+    // none of its handles is one the queue under test ever issued.
+    let sibling_arn = active_queue(&emulator, case, "sibling-handle-classes", &stream_arn, 1).await;
+    let keys = ["discarded", "superseded", "restored", "held"];
+    for key in keys {
         put(&emulator, case, &stream_arn, key).await;
     }
-    let served = receive_handles(&emulator, case, &queue_arn, &["discarded", "held"]).await;
-    // Both deliveries are ended at once, which is what takes the records onto the dead-letter path.
+    let served = receive_handles(&emulator, case, RECEIVE_QUEUE_RECORDS, &queue_arn, &keys).await;
+    // Every delivery is ended at once, which is what takes the records onto the dead-letter path.
     for (_, handle) in &served {
         emulator
             .ok(
@@ -480,30 +541,22 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
             .await;
     }
 
-    let dead: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
-    poll_until(case, "both records on the dead-letter path", || async {
-        let answered = emulator
-            .ok(
-                case,
-                "ReceiveDeadLetterQueueRecords",
-                &json!({
-                    "QueueARN": &queue_arn,
-                    "Limit": 10,
-                    "WaitTimeSeconds": WAIT_FOR_RECORDS,
-                    "VisibilityTimeoutSeconds": IN_FLIGHT_FOR,
-                }),
-            )
-            .await;
-        remember(case, &dead, &answered);
-        dead.borrow().len() == 2
-    })
+    let dead = receive_handles(
+        &emulator,
+        case,
+        RECEIVE_DEAD_LETTER_QUEUE_RECORDS,
+        &queue_arn,
+        &keys,
+    )
     .await;
-    let dead = dead.into_inner();
     let discarded = handle_for(case, &dead, "discarded");
+    let superseded = handle_for(case, &dead, "superseded");
+    let restored = handle_for(case, &dead, "restored");
     let held = handle_for(case, &dead, "held");
 
-    // "Acknowledging a dead-letter record discards it" (`ReceiveDeadLetterQueueRecords`), so that
-    // handle is one this queue issued whose record has left flight.
+    // One record leaves flight by being acknowledged: "Acknowledging a dead-letter record discards
+    // it" (`ReceiveDeadLetterQueueRecords`), so that handle is one this queue issued whose record
+    // has left flight.
     let acknowledged = emulator
         .ok(
             case,
@@ -520,53 +573,110 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
         "case {case:?}: expected the dead-letter record discarded, got {acknowledged}"
     );
 
+    // One leaves it the OTHER way: its dead-letter delivery is ended and the record delivered again
+    // on the same path, so the queue has issued a later handle for it and the earlier one names
+    // nothing.
+    emulator
+        .ok(
+            case,
+            "UpdateDeadLetterQueueRecordsVisibility",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &superseded, "VisibilityTimeoutSeconds": 0 }],
+            }),
+        )
+        .await;
+    let redelivered = receive_handles(
+        &emulator,
+        case,
+        RECEIVE_DEAD_LETTER_QUEUE_RECORDS,
+        &queue_arn,
+        &["superseded"],
+    )
+    .await;
+    let fresh = handle_for(case, &redelivered, "superseded");
+    assert_ne!(
+        fresh, superseded,
+        "case {case:?}: expected a fresh handle on a later dead-letter delivery, got {fresh:?}"
+    );
+
+    // And one leaves the dead-letter path altogether: a restore "clears its dead-letter state and
+    // resets its receive count" (`RestoreDeadLetterQueueRecords`), which spends the handle that
+    // dead-letter delivery was issued under.
+    let restored_record = emulator
+        .ok(
+            case,
+            "RestoreDeadLetterQueueRecords",
+            &json!({
+                "QueueARN": &queue_arn,
+                "Entries": [{ "ReceiptHandle": &restored }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        successful_handles(case, &restored_record),
+        vec![restored.clone()],
+        "case {case:?}: expected the dead-letter record restored, got {restored_record}"
+    );
+
+    // A handle of the sibling queue's own delivery of the same records: a genuine handle of this
+    // service that THIS queue never issued.
+    let by_the_sibling = receive_handles(
+        &emulator,
+        case,
+        RECEIVE_QUEUE_RECORDS,
+        &sibling_arn,
+        &["held"],
+    )
+    .await;
+    let sibling_handle = handle_for(case, &by_the_sibling, "held");
+    assert_ne!(
+        sibling_handle, held,
+        "case {case:?}: expected the sibling queue to issue its own handle, got {sibling_handle:?}"
+    );
+
     // (the row, the entry's handle, the sentence it earns)
-    let rows: Vec<(&str, String, String)> = vec![
+    let rows: Vec<(String, String, String)> = vec![
         (
-            "a dead-letter handle whose record was acknowledged",
+            "a dead-letter handle whose record was acknowledged".to_string(),
             discarded.clone(),
             RECORD_NOT_AVAILABLE.to_string(),
         ),
         (
-            "a word no receive ever handed out",
+            "a dead-letter handle whose delivery a later delivery replaced".to_string(),
+            superseded.clone(),
+            RECORD_NOT_AVAILABLE.to_string(),
+        ),
+        (
+            "a dead-letter handle a restore spent".to_string(),
+            restored.clone(),
+            RECORD_NOT_AVAILABLE.to_string(),
+        ),
+        (
+            "a handle a sibling queue of the same stream issued".to_string(),
+            sibling_handle.clone(),
+            unissued_handle_sentence(&sibling_handle, true),
+        ),
+        (
+            "a word no receive ever handed out".to_string(),
             "handle-this-queue-never-issued".to_string(),
             HANDLE_NOT_VALID.to_string(),
         ),
         (
-            "an encoded token no receive handed out",
+            "an encoded token no receive handed out".to_string(),
             "Zm9yZ2VkLXR3bw==".to_string(),
             not_a_valid_handle("Zm9yZ2VkLXR3bw=="),
         ),
     ];
-    let mut entries: Vec<Value> = rows
-        .iter()
-        .map(|(_, handle, _)| json!({ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }))
-        .collect();
-    entries.push(json!({ "ReceiptHandle": &held, "VisibilityTimeoutSeconds": 0 }));
-    let answered = emulator
-        .ok(
-            case,
-            "UpdateDeadLetterQueueRecordsVisibility",
-            &json!({ "QueueARN": &queue_arn, "Entries": entries }),
-        )
-        .await;
-    assert_eq!(
-        successful_handles(case, &answered),
-        vec![held.clone()],
-        "case {case:?}: expected only the dead-letter record still held to be served, got \
-         {answered}"
-    );
-    assert_eq!(
-        failed_entries(case, &answered),
-        rows.iter()
-            .map(|(_, handle, expected)| (
-                handle.clone(),
-                ENTRY_INVALID_ARGUMENT.to_string(),
-                expected.clone(),
-            ))
-            .collect::<Vec<_>>(),
-        "case {case:?}: expected each entry reported with its own sentence, got {answered}"
-    );
+    each_row_then_the_batch(
+        &emulator,
+        case,
+        UPDATE_DEAD_LETTER_QUEUE_RECORDS_VISIBILITY,
+        &queue_arn,
+        &rows,
+        &held,
+    )
+    .await;
 }
 
 /// RULE: every clause of the `QueueARN` grammar a handler of the record surface refuses an

@@ -160,19 +160,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_USER_PROFILES_PER_DOMAIN, OWNER_DOES_NOT_EXIST_MESSAGE,
         };
 
-        // `newOwner` targets a plain `String` (smithy_query operation=
-        // "UpdateRootDomainUnitOwner"), so the request walk checks nothing about it: text
-        // with no principal in it names no value for the member, which is the refusal this
-        // service words for a member it requires a value for.
-        if input.new_owner.trim().is_empty() {
-            return Err(UpdateRootDomainUnitOwnerErrorModeled::ValidationException(
-                ValidationException {
-                    message: required_member_message("newOwner"),
-                },
-            )
-            .into());
-        }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateRootDomainUnitOwnerErrorModeled::InternalServerException(
                 InternalServerException {
@@ -184,13 +171,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = now_ms();
         store.settle_clock(now);
 
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(UpdateRootDomainUnitOwnerErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // `newOwner` targets a plain `String` (smithy_query operation=
+        // "UpdateRootDomainUnitOwner"), so the request walk checks nothing about it: text
+        // with no principal in it names no value for the member, which is the refusal this
+        // service words for a member it requires a value for.
+        if input.new_owner.trim().is_empty() {
+            return Err(UpdateRootDomainUnitOwnerErrorModeled::ValidationException(
+                ValidationException {
+                    message: required_member_message("newOwner"),
                 },
             )
             .into());

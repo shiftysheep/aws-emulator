@@ -18,7 +18,7 @@
 //! record set `ClaimPhoneNumber` writes, `DescribePhoneNumber` projects and
 //! `ReleasePhoneNumber` removes.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -247,7 +247,8 @@ pub use refusals::{
     duplicate_routing_profile_name, duplicate_username,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_date, invalid_enum_value, invalid_parameter,
-    invalid_parameter_value, invalid_request, limit_exceeded,
+    invalid_parameter_value, invalid_request, limit_exceeded, limit_exceeded_request,
+    invalid_entity_type,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
     length_at_most_rule,
     kms_key_not_found,
@@ -256,7 +257,7 @@ pub use refusals::{
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
     not_null_rule, page_size_below_minimum, prompt_not_found, quoted_constraint_violation_clause,
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
-    resource_not_found_without_a_sentence,
+    resource_not_found_without_a_sentence, security_profile_in_use, security_profile_not_found,
     specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
     storage_type_not_supported,
     user_not_found,
@@ -395,7 +396,9 @@ pub use routing_profiles::{
 /// `crate::state` like everything else here.
 mod security_profiles;
 pub use security_profiles::{
+    applied_granular_access_control, associated_security_profile_ids, entity_arn_is_of_type,
     unsupported_hierarchy_restricted_resource, SecurityProfileRecord,
+    AI_AGENT_ASSOCIATIONS_PER_INSTANCE_QUOTA, ENTITY_TYPE_AI_AGENT, ENTITY_TYPE_USER,
     HIERARCHY_RESTRICTED_RESOURCE_NAMES, SECURITY_PROFILES_PER_INSTANCE_QUOTA,
     SECURITY_PROFILE_SEGMENT, SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED,
 };
@@ -1569,6 +1572,18 @@ pub struct InstanceRecord {
     /// works under, which are the ones above, so a user cannot be stored naming a profile this
     /// instance does not hold. Bounded by [`USERS_PER_INSTANCE_QUOTA`].
     pub users: BTreeMap<String, UserRecord>,
+    /// The security profiles each AI AGENT of this instance is associated with, keyed by the
+    /// agent's `EntityArn` and holding the identifiers of profiles of this instance — the
+    /// association `AssociateSecurityProfiles` writes and `DisassociateSecurityProfiles` takes
+    /// back for the `AI_AGENT` member of the modelled `EntityType`. Bounded by
+    /// [`AI_AGENT_ASSOCIATIONS_PER_INSTANCE_QUOTA`], because an `EntityArn` is a value the caller
+    /// chooses; released by disassociating every profile an entity holds.
+    ///
+    /// The `USER` member of that enum is NOT kept here: a user's profiles live on the user's
+    /// own record ([`UserRecord::security_profile_ids`]), which is what `DescribeUser` reports,
+    /// so an association of a user is written there and the service keeps one copy of it — and
+    /// is bounded with the users ([`USERS_PER_INSTANCE_QUOTA`]).
+    pub ai_agent_security_profiles: BTreeMap<String, BTreeSet<String>>,
     /// This instance's analytics dashboards, keyed by dashboard id — the records
     /// `CreateAnalyticsDashboard` writes and `DescribeAnalyticsDashboard` projects. The
     /// widgets a dashboard LINKS are the ones above, so a dashboard cannot be stored naming a
@@ -1628,6 +1643,7 @@ impl InstanceRecord {
             routing_profiles: BTreeMap::new(),
             security_profiles: BTreeMap::new(),
             users: BTreeMap::new(),
+            ai_agent_security_profiles: BTreeMap::new(),
             analytics_widgets: BTreeMap::new(),
             analytics_dashboards: BTreeMap::new(),
         }
@@ -2602,6 +2618,24 @@ pub fn is_resource_id(value: &str) -> bool {
             .all(|(length, group)| {
                 group.len() == *length && group.chars().all(|c| c.is_ascii_hexdigit())
             })
+}
+
+/// Whether an identifier label carries an Amazon Resource NAME rather than the identifier
+/// itself: a value `service_common::arn::parse` reads as a well-formed ARN.
+///
+/// An operation whose identifier member publishes the optional ARN prefix the instance-plane
+/// members carry
+/// (`^(arn:(aws|aws-us-gov):connect:…:instance/)?[a-f0-9]{8}-…$`,
+/// `smithy_query(query="operation",operation="CreateTestCase")` -> `InstanceId`) takes BOTH
+/// forms; an operation whose member publishes no such prefix — `InstanceId` on the contact
+/// plane's own calls is `@length` 1..100 with no expression at all
+/// (`smithy_query(query="operation",operation="StartContactMediaProcessing")`) — takes the
+/// identifier, so a label carrying a resource name names no identifier of that resource at
+/// all, whatever the account holds, and is reported as the member it arrived in rather than
+/// looked up.
+#[must_use]
+pub fn carries_an_arn(label: &str) -> bool {
+    ::service_common::arn::parse(label).is_some()
 }
 
 /// How many lowercase hex digits an instance-association token carries

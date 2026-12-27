@@ -54,8 +54,7 @@ fn committed_layers(
     state::service_state(&**engine)
         .expect("the ecr-public store is reachable from the engine the router was built over")
         .lock()
-        .repositories
-        .get(repository)
+        .repository_by_name(repository)
         .map(|stored| {
             stored
                 .layers

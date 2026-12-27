@@ -169,7 +169,7 @@ const BOUND: &[Bound] = &[
         "Workflows output artifacts per action",
         10.0,
         false,
-        None,
+        Some("The maximum number of output artifacts per action in a workflow."),
     ),
     // databrew — the two planes of the JOB class, which are separate quotas under separate
     // codes, and the per-ruleset RULE plane.
@@ -812,18 +812,23 @@ async fn a_published_quota_names_one_code_and_a_displaced_plane_names_none() {
     let rates = BOUND.iter().filter(|row| row.period.is_some()).count();
     let fixed = BOUND.iter().filter(|row| !row.adjustable).count();
     let measured = BOUND.iter().filter(|row| row.unit != "None").count();
-    let undescribed = BOUND.iter().filter(|row| row.description.is_none()).count();
+    let artifact_planes: Vec<&str> = BOUND
+        .iter()
+        .filter(|row| row.quota_name.ends_with(" artifacts per action"))
+        .filter_map(|row| row.description)
+        .collect();
     assert!(
         services.len() == 7
             && rates >= 2
             && rates < BOUND.len()
             && fixed >= 2
             && measured >= 1
-            && undescribed >= 1,
+            && artifact_planes.len() == 2
+            && artifact_planes[0] != artifact_planes[1],
         "case the pinned table: expected rows spanning every service code, both kinds of \
-         window, both adjustabilities, a measured unit and a row with no stated sentence, got \
-         {} services, {rates} rates, {fixed} fixed, {measured} measured and {undescribed} \
-         undescribed of {} rows",
+         window, both adjustabilities, a measured unit and two sibling planes of one class with \
+         their own sentences, got {} services, {rates} rates, {fixed} fixed, {measured} \
+         measured and the sentences {artifact_planes:?} of {} rows",
         services.len(),
         BOUND.len()
     );

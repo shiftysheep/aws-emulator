@@ -194,7 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // shares with the update that stores another version of one, so the
         // two cannot drift in what they accept. This operation models the
         // limit error, so a body past the rule cap answers that.
-        if let Some(refusal) = crate::state::rejected_backup_plan_body(&plan) {
+        if let Some(refusal) =
+            crate::state::rejected_backup_plan_body(&plan, crate::state::tag_key_origin(ctx))
+        {
             return Err(match refusal {
                 crate::state::RejectedBackupPlanBody::Value(refusal) => {
                     CreateBackupPlanErrorModeled::InvalidParameterValueException(refusal)

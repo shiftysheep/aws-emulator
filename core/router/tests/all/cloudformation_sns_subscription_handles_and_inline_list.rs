@@ -526,15 +526,19 @@ async fn an_output_reading_a_write_only_property_fails_the_deployment() {
                     "case {case:?}: a rolled-back stack publishes no output, got {described}"
                 );
                 // What the deployment failed on is on the stack's own event: the attribute the
-                // output read, which a resource of this type does not have.
+                // output read, which the schema has as an input and not as a readable property.
                 let events =
                     cloudformation(case, &router, "DescribeStackEvents", &[("StackName", &stack)])
                         .await;
                 let said = elements(&events, "ResourceStatusReason");
+                let expected = format!(
+                    "Requested attribute {read} must be a readonly property in schema for \
+                     AWS::SNS::Subscription"
+                );
                 assert!(
-                    said.iter()
-                        .any(|reason| reason.contains(&format!("Attribute '{read}' does not exist"))),
-                    "case {case:?}: the failure must say the attribute does not exist, got {said:?}"
+                    said.iter().any(|reason| reason.contains(&expected)),
+                    "case {case:?}: the failure must say the attribute is not a readonly \
+                     property, expected {expected:?}, got {said:?}"
                 );
             }
         }

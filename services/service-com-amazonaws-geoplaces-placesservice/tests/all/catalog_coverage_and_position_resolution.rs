@@ -351,20 +351,17 @@ async fn a_country_filter_selects_the_homonym_in_that_country() {
 async fn every_place_type_the_catalog_holds_is_selectable_and_reported() {
     // `GeocodeFilterPlaceType`, the enum `GeocodeFilter$IncludePlaceTypes` targets,
     // split into the types this catalog seeds a record at and the types it does not.
-    const SELECTABLE_AND_SEEDED: [&str; 6] = [
+    const SELECTABLE_AND_SEEDED: [&str; 7] = [
         "Country",
         "Region",
         "Locality",
+        "Intersection",
         "PointAddress",
         "PointOfInterest",
         "SecondaryAddress",
     ];
-    const SELECTABLE_AND_NOT_SEEDED: [&str; 4] = [
-        "PostalCode",
-        "Intersection",
-        "Street",
-        "InterpolatedAddress",
-    ];
+    const SELECTABLE_AND_NOT_SEEDED: [&str; 3] =
+        ["PostalCode", "Street", "InterpolatedAddress"];
     /// Levels the catalog seeds and `PlaceType` names, which the geocode filter's
     /// own enum cannot name: they are REPORTED, not selected.
     const SEEDED_AND_NOT_SELECTABLE: [&str; 2] = ["SubRegion", "District"];
@@ -605,13 +602,13 @@ async fn widening_the_query_radius_reaches_more_places() {
             case: "space-needle-block",
             anchor: [-122.3493, 47.6205],
             ladder: &[20, 40, 85, 2_000],
-            expected: &[2, 3, 5, 16],
+            expected: &[2, 3, 6, 17],
         },
         RadiusRow {
             case: "seattle-city",
             anchor: [-122.330_062, 47.603_832],
             ladder: &[100, 2_000, 20_000],
-            expected: &[2, 12, 20],
+            expected: &[2, 12, 21],
         },
         RadiusRow {
             case: "paris-city",

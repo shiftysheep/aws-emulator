@@ -57,6 +57,9 @@ sa_schema_and_codec!(
 /// the model requires an RFC 3339 string — the same way the batch read of that threat reports
 /// it. Same reason, same machinery as the other `date-time`-bearing shapes of this service —
 /// see `super::wire_shape`.
+///
+/// Beside those two, the recorded wire of a listing carries each threat's `numericId`, which
+/// the `ThreatSummary` shape does not declare at all, so it goes in the `recorded:` list.
 #[derive(Debug, Clone, Default)]
 pub struct ThreatSummary {
     pub threat_id: Option<String>,
@@ -70,6 +73,9 @@ pub struct ThreatSummary {
     pub updated_by: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
+    /// Recorded, not modelled: the service's own numeric handle for the threat, the one
+    /// member a recorded listing carries beyond the shape the model declares.
+    pub numeric_id: String,
 }
 
 sa_schema_and_codec!(
@@ -91,6 +97,6 @@ sa_schema_and_codec!(
         (M_CREATED_AT, created_at, "createdAt", 9, opt, date_time),
         (M_UPDATED_AT, updated_at, "updatedAt", 10, opt, date_time),
     ],
-    recorded: [],
+    recorded: [(M_NUMERIC_ID, numeric_id, "numericId", 11, req, string)],
 );
 

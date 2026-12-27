@@ -459,9 +459,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
             committed_at,
         )
         .await;
-        // The commit's own metadata file, written BEFORE the catalog row is repointed at it:
-        // a row naming an object that is not there is a table no Iceberg reader could open, so
-        // a location the object store cannot take the file at is refused with nothing written.
+        // The commit's own metadata file, written BEFORE the catalog row is repointed at it,
+        // and written as the CALLER: a row naming an object that is not there is a table no
+        // Iceberg reader could open, so a location the object store cannot take the file at —
+        // and a caller that store does not permit the write to — is refused with nothing
+        // written.
         if let Some(message) =
             crate::state::unwritable_metadata_location(ctx, &region, &commit.metadata_location)
                 .await
@@ -474,7 +476,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
             )
             .into());
         }
-        if let Err(detail) = crate::state::write_table_metadata(
+        if let Err(answered) = crate::state::write_table_metadata(
+            &*self.engine,
             ctx,
             &region,
             &commit.metadata_location,
@@ -482,9 +485,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
         )
         .await
         {
+            // The commit's file was not written, so the table is left standing in the one it was
+            // read from: the refusal is the sentence this service states for a metadata file it
+            // could not write, quoting what the object store answered — and a write NOTHING
+            // answered is still a file this commit would repoint the row at, so it refuses the
+            // commit too rather than recording a row pointing at an object no write produced.
             return Err(UpdateTableErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::messages::iceberg_metadata_not_written(&detail)),
+                    message: Some(crate::state::messages::iceberg_metadata_not_written(
+                        answered.answered(),
+                    )),
                     from_federation_source: None,
                 },
             )

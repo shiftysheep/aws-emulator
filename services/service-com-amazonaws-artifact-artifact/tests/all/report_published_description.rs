@@ -61,17 +61,31 @@ const ACCESSIBILITY_DESCRIPTION_NO_BREAK: &str =
      information and communications technology including: Section 508 (U.S.), EN 301 549 \
      (EU), and W3C/WAI WCAG.";
 
+/// The text every row of the class the recording KEYS without disclosing a published member
+/// of carries: it says that the report is published under the id the entry names and that
+/// the publisher's own text for the document is not reproduced. One text for that class, the
+/// way the accessibility-conformance class publishes one text about its template, which is
+/// why the rows below share it; `src/state/keyed_reports.rs` states it for the class.
+const KEYED_DESCRIPTION: &str =
+    "This report is published in the AWS Artifact catalog under the report id this entry \
+     names, at the versions the catalog holds for it. The title and the description AWS \
+     publishes for the document itself are not reproduced here: the published record this \
+     catalog reads its inventory from names the report and the versions it publishes \
+     without disclosing that text.";
+
 /// The published description of every report in the catalog, keyed by its `ReportId`.
 ///
 /// Source for `report-073F0fUCdVVNKJrF` and `report-5eevElBv6MyRmQsD`: the recorded
 /// `ListReports` body for those reports, as the issues named in this file's header quote
 /// it. The accessibility-conformance rows carry that class's one published description,
-/// also recorded. Every row of the catalog is a report whose published identity a recording
-/// discloses (see `programme_reports`, `accessibility_reports` and `nda_reports` in
-/// `src/state.rs`); for `report-ACMviMe3x6fbaA9b`, `report-Cd8YrsCXl2dESBcz` and
+/// also recorded. Every row of the catalog is a report a recording of a live `ListReports`
+/// KEYS (see `programme_reports`, `accessibility_reports`, `nda_reports` and `keyed_reports`
+/// in `src/state.rs`); for `report-ACMviMe3x6fbaA9b`, `report-Cd8YrsCXl2dESBcz` and
 /// `report-Ci1od57vfDdFobb2` the
 /// recording discloses the id, the version count, the category and the acceptance class
-/// only, so their description is the one the catalog states for the document that id names.
+/// only, so their description is the one the catalog states for the document that id names,
+/// and for the keys it discloses nothing else about at all the description is the one text
+/// their class states ([`KEYED_DESCRIPTION`]).
 const PUBLISHED: &[(&str, &str)] = &[
     (
         "report-073F0fUCdVVNKJrF",
@@ -181,6 +195,54 @@ const PUBLISHED: &[(&str, &str)] = &[
          according to Circular No. 285 issued by the Bank of Italy on December 17th, 2013 \
          (\u{201C}Circular 285\u{201D}), as amended from time to time.",
     ),
+    (
+        // TRANSCRIBED from the recorded catalog entry keyed
+        // `…/report/report-AgbrChD2I7XfDGTs:7`, which discloses the description AWS publishes
+        // this certificate under — the repeated article included, because a published
+        // description is reported as published.
+        "report-AgbrChD2I7XfDGTs",
+        "This certification, issued by an independent third-party auditor, demonstrates that \
+         AWS meets the the ISO 42001 standard for the Artificial intelligence Management \
+         system.",
+    ),
+    // The keys the recorded listing names while disclosing no published member of them: each
+    // carries the one text its class states (see this file's `KEYED_DESCRIPTION`).
+    ("report-2qxiJVQcB8Y6i4h4", KEYED_DESCRIPTION),
+    ("report-4y9GefzXYQ9Akd9A", KEYED_DESCRIPTION),
+    ("report-9RNhIQWolrSBhJxz", KEYED_DESCRIPTION),
+    ("report-DqSUP2IRJj2cKe6w", KEYED_DESCRIPTION),
+    ("report-EDeEjVGX4MLA2dAZ", KEYED_DESCRIPTION),
+    ("report-F4SvcHaoI6BDjNk7", KEYED_DESCRIPTION),
+    ("report-LIE0oFai46aosWjf", KEYED_DESCRIPTION),
+    ("report-Lp48Ohx8OLFSTTWT", KEYED_DESCRIPTION),
+    ("report-NLA8MHchjPXwUepK", KEYED_DESCRIPTION),
+    ("report-NLRDCoa1e9TWSmU0", KEYED_DESCRIPTION),
+    ("report-OFftmmcKOnaBCVxb", KEYED_DESCRIPTION),
+    ("report-PNCmhRXJDTe5l0na", KEYED_DESCRIPTION),
+    ("report-Qkuzy9w83mWdvBdQ", KEYED_DESCRIPTION),
+    ("report-Rc5aqCV2uF6KMfiX", KEYED_DESCRIPTION),
+    ("report-RnPJYy3ZfXeCO9tx", KEYED_DESCRIPTION),
+    ("report-S7DWZKRNsZRr2XhM", KEYED_DESCRIPTION),
+    ("report-Uwv3bgJchwOtKyff", KEYED_DESCRIPTION),
+    ("report-YqH0I3h2duVCCe5N", KEYED_DESCRIPTION),
+    ("report-a0ZbPJTGOMtrezay", KEYED_DESCRIPTION),
+    ("report-dOnbHSbqi1Wpco4F", KEYED_DESCRIPTION),
+    ("report-dnvDmaVUXFt5N4ZJ", KEYED_DESCRIPTION),
+    ("report-dtu65Skvph7SOGMV", KEYED_DESCRIPTION),
+    ("report-e6IIVwXArAieqo1R", KEYED_DESCRIPTION),
+    ("report-f5YazP77z5C7Urto", KEYED_DESCRIPTION),
+    ("report-fKrDN0SZZokcr6rx", KEYED_DESCRIPTION),
+    ("report-ig8j78ju8n2l2d3o", KEYED_DESCRIPTION),
+    ("report-n0igy4PijhPKnsIF", KEYED_DESCRIPTION),
+    ("report-nxC25NXo3fOkPSG3", KEYED_DESCRIPTION),
+    ("report-oCvIwaMbY3AkM3rz", KEYED_DESCRIPTION),
+    ("report-oSb1cpkvkB2w1GDc", KEYED_DESCRIPTION),
+    ("report-pMuIoxgVQUTXLcGa", KEYED_DESCRIPTION),
+    ("report-tM4OILzSqSvXmk06", KEYED_DESCRIPTION),
+    ("report-toXMAUq5hU4Vur08", KEYED_DESCRIPTION),
+    ("report-vgfbgyx4XYCEhanh", KEYED_DESCRIPTION),
+    ("report-xyc0nJFcDsfKvSV7", KEYED_DESCRIPTION),
+    ("report-yAXlZy0I5WGmD1TV", KEYED_DESCRIPTION),
 ];
 
 /// The published description this suite expects for `id`.

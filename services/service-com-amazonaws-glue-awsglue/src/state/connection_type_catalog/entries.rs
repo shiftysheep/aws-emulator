@@ -1420,7 +1420,7 @@ const fn rest_connector(connection_type: &'static str) -> ConnectionTypeEntry {
         family: ConnectionFamily::RestSource,
         vendor: None,
         categories: REST_INTEGRATION,
-        authentication_types: API_TOKEN,
+        authentication_types: rest_connector_authentication_types(connection_type),
         data_operations: READ_ONLY,
         compute_environments: SPARK,
         supports_catalog_federation: false,
@@ -1429,4 +1429,20 @@ const fn rest_connector(connection_type: &'static str) -> ConnectionTypeEntry {
         supports_resource_retrieval: false,
         rest_integration: true,
     }
+}
+
+/// The authentication types a connection of such a type may be created with: the connector is
+/// reached by calling the provider's own API, and WHICH credential that API takes is the
+/// connector's own published data — a connector whose row records the endpoints of the
+/// provider's own authorization server is authorized through that server
+/// ([`authorized_through_the_providers_server`](super::provider_api_connectors::authorized_through_the_providers_server)),
+/// and every other is reached with the key its provider issued, whose keys the connector itself
+/// defines.
+const fn rest_connector_authentication_types(
+    connection_type: &'static str,
+) -> &'static [&'static str] {
+    if super::provider_api_connectors::authorized_through_the_providers_server(connection_type) {
+        return OAUTH2_ONLY;
+    }
+    API_TOKEN
 }

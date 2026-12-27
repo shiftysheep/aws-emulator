@@ -45,6 +45,21 @@
 //! addresses are read off the account's EC2 inventory at the instant the name is resolved — the
 //! same records `DescribeNetworkInterfaces` answers with — and never minted here.
 //!
+//! A ZONAL SHIFT takes one zone out of the answer. "When you start a zonal shift, traffic for the
+//! resource is no longer routed to the Availability Zone" (Amazon Application Recovery
+//! Controller's `StartZonalShift`), and the answer this load balancer's own name resolves to is
+//! where that happens: a client resolves the name and sends to the addresses it is given, so a
+//! zone traffic is shifted away from is a zone whose node addresses the name no longer carries,
+//! and a shift that is cancelled or has expired restores them. The shifts are ARC's records, in
+//! ARC's store, which this service cannot read, so which zones are out of rotation is read off
+//! the ONE shared register ARC records them in ([`::service_common::arc_zonal_shifts`]) at the
+//! instant the name is resolved — the same fact ARC reports as a zero `appliedWeights` entry for
+//! that zone. Only a value standing for the WHOLE load balancer is narrowed: a zonal name names
+//! the nodes of ONE zone and is how a client addresses that zone deliberately, so what it stands
+//! for is decided by whether the load balancer has a node there and by nothing else. A shift moves
+//! traffic to the zones that are LEFT, so a load balancer with no other zone to move it to keeps
+//! answering with the zone it has.
+//!
 //! The names are answered through the register the owning service records itself in
 //! ([`::service_common::published_resource_names`]), which is what the resolvers of this
 //! emulator ask: the service is recorded when it is mounted ([`register_published_names`]) and
@@ -56,19 +71,21 @@
 //! [`super::load_balancer_endpoint`], and what a request addressed there is answered with is
 //! [`crate::service::data_plane`].
 //!
-//! LOCK ORDER: this service's store is taken first and released before EC2's, exactly as
-//! [`super::service_interfaces`] takes them — EC2 never reaches this service, so no cycle
-//! exists.
+//! LOCK ORDER: this service's store is taken first and released before ARC's register and then
+//! EC2's, exactly as [`super::service_interfaces`] takes the two it reads — neither ARC nor EC2
+//! reaches this service, and no guard is held while the next store is taken, so no cycle exists.
 
 use ::std::net::IpAddr;
 use ::std::sync::Arc;
 
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
+use ::service_common::arc_zonal_shifts::ZonalTrafficShiftRegister;
 use ::service_common::published_resource_names::{
     PublishedNameAnswer, PublishedResourceNameRegister, PublishedResourceNames, ZoneAuthority,
 };
 
 use super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
+use super::ZonePlacement;
 
 /// Record this service as the publisher of its load balancers' names on `engine`, so every
 /// resolver of this emulator answers them out of this service's own store.
@@ -88,6 +105,7 @@ pub fn register_published_names<Eng: Send + Sync + 'static>(engine: &Eng) {
         Arc::new(PublishedLoadBalancerNames {
             state,
             interfaces: ec2::service_state(engine),
+            shifts: ZonalTrafficShiftRegister::of(engine),
         }),
     );
 }
@@ -102,20 +120,33 @@ struct PublishedLoadBalancerNames {
     /// ([`super::service_interfaces`]); `None` on an engine that holds none, and then a node's
     /// address is the one address this emulator serves the load balancer at.
     interfaces: Option<::engine::ServiceState<ec2::ComAmazonawsEc2Amazonec2State>>,
+    /// Which of a load balancer's Availability Zones traffic is SHIFTED AWAY FROM right now, read
+    /// off the register the service holding the zonal shifts records them in
+    /// ([`::service_common::arc_zonal_shifts`]); `None` on an engine that vends none, where no
+    /// shift is in effect anywhere and every zone the load balancer has a node in answers.
+    shifts: Option<ZonalTrafficShiftRegister>,
 }
 
 /// What ONE load balancer's published names come to for the name asked about: which of its own
 /// node interfaces the name names, and whether their public or their private addresses are what
 /// it resolves to.
 struct Asked {
+    /// The load balancer's own ARN, which is the identifier the service holding a zonal shift for
+    /// it names it by ([`PublishedLoadBalancerNames::serving_zones`]).
+    arn: String,
     /// The interfaces this load balancer holds in the account's inventory
     /// ([`super::LoadBalancerRecord::network_interface_ids`]) — its OWN nodes, so an interface
     /// of the account in one of the same subnets, and the node of another load balancer beside
     /// it, is never answered as one of this load balancer's.
     interfaces: Vec<String>,
-    /// The subnets whose nodes the name names: every subnet the load balancer is attached to for
-    /// its own name, and the one subnet of a zone for that zone's name.
-    subnets: Vec<String>,
+    /// The zones whose nodes the name names, each with the subnet that put the load balancer
+    /// there: every zone the load balancer is attached to for a value naming the WHOLE load
+    /// balancer, and the one zone for that zone's own name.
+    zones: Vec<ZonePlacement>,
+    /// Whether the value asked about stands for the WHOLE load balancer — its own name, and the
+    /// value the control plane published for it — rather than for one zone's nodes. A zonal shift
+    /// narrows the first and not the second ([`PublishedLoadBalancerNames::serving_zones`]).
+    whole_resource: bool,
     /// Whether this load balancer's nodes carry PUBLIC addresses, which is what its scheme
     /// decides ([`super::internet_facing_placement::placement_needs_internet_gateway`], this
     /// crate's one reading of that rule).
@@ -175,7 +206,7 @@ impl PublishedLoadBalancerNames {
             if published_value(record).is_some_and(|published| published == asked) {
                 return Some(Named::Nodes(
                     asked.to_string(),
-                    nodes_of(record, every_subnet(record)),
+                    nodes_of(record, every_zone(record), true),
                 ));
             }
             // And every NAME this load balancer publishes for a client to reach it by
@@ -192,37 +223,54 @@ impl PublishedLoadBalancerNames {
                 }) else {
                     continue;
                 };
-                let subnets: Vec<String> = match zonal {
+                let zones: Vec<ZonePlacement> = match zonal {
                     // The load balancer's own name: every node it has.
-                    None => every_subnet(record),
+                    None => every_zone(record),
                     // One zone's name: the node in that zone alone, and nothing at all for a
                     // zone this load balancer is not attached to.
                     Some(label) => record
                         .availability_zones
                         .iter()
                         .filter(|zone| zone.zone_name.eq_ignore_ascii_case(label))
-                        .map(|zone| zone.subnet_id.clone())
+                        .map(|zone| ZonePlacement {
+                            subnet_id: zone.subnet_id.clone(),
+                            zone_name: zone.zone_name.clone(),
+                        })
                         .collect(),
                 };
-                if subnets.is_empty() {
+                if zones.is_empty() {
                     // A name under this load balancer's own name that it publishes nothing
                     // under: the zone its name sits in is what says so.
                     return Some(Named::Absent(published));
                 }
-                return Some(Named::Nodes(published, nodes_of(record, subnets)));
+                // A value naming the whole load balancer is the one a zonal shift narrows; a
+                // zonal name names one zone and stands for its nodes whatever is in effect.
+                let whole_resource = zonal.is_none();
+                return Some(Named::Nodes(
+                    published,
+                    nodes_of(record, zones, whole_resource),
+                ));
             }
         }
         None
     }
 
-    /// The addresses the nodes of `asked` in its subnets answer at: the public address of each
+    /// The addresses the nodes of `asked` in its zones answer at: the public address of each
     /// node for a load balancer whose scheme gives its nodes one, and the private address of
     /// each otherwise, read off the account's own inventory.
+    ///
+    /// The zones are the ones still CARRYING traffic ([`Self::serving_zones`]), so a zone a zonal
+    /// shift has taken out of rotation contributes no node address — and a load balancer every
+    /// one of whose zones a shift covers still answers with the zones it has, so the narrowing
+    /// cannot empty the answer of a load balancer that has a node somewhere.
     ///
     /// A load balancer the inventory holds no interface for — one placed where there was no
     /// inventory to put one in — is answered at the one address this emulator serves it at,
     /// which is where its nodes are reached here.
     fn node_addresses(&self, asked: &Asked) -> Vec<IpAddr> {
+        // Read before the inventory is taken, and with this service's own store already
+        // released, so no guard is held across either reading.
+        let serving = self.serving_zones(asked);
         let mut addresses: Vec<IpAddr> = Vec::new();
         if let Some(state) = &self.interfaces {
             let store = state.lock();
@@ -231,10 +279,9 @@ impl PublishedLoadBalancerNames {
                     .interfaces
                     .iter()
                     .any(|held| held == network_interface_id)
-                    && interface
-                        .subnet_id
-                        .as_deref()
-                        .is_some_and(|subnet| asked.subnets.iter().any(|held| held == subnet));
+                    && interface.subnet_id.as_deref().is_some_and(|subnet| {
+                        serving.iter().any(|zone| zone.subnet_id == subnet)
+                    });
                 if !is_a_node {
                     continue;
                 }
@@ -262,6 +309,82 @@ impl PublishedLoadBalancerNames {
         // IPv4 first, as a resolver that prefers it answers.
         addresses.sort_by_key(|address| (address.is_ipv6(), address.to_string()));
         addresses
+    }
+
+    /// The zones of `asked` whose nodes the value asked about still answers with: every zone it
+    /// names, less the ones traffic is SHIFTED AWAY FROM for this load balancer right now.
+    ///
+    /// "When you start a zonal shift, traffic for the resource is no longer routed to the
+    /// Availability Zone" (Amazon Application Recovery Controller's `StartZonalShift`), so while a
+    /// shift is in effect the name a client resolves carries the addresses of the remaining zones'
+    /// nodes alone, and a shift that is cancelled or has expired carries them all again. Which
+    /// zones those are is ARC's own record, read off the shared register at the instant the name
+    /// is resolved ([`::service_common::arc_zonal_shifts`]) and never accumulated here.
+    ///
+    /// A ZONE HAS TWO IDENTIFIERS — the account-independent ID (`usw2-az1`) ARC names one by and
+    /// the account-scoped name this store holds for the subnet — so the zone is matched under
+    /// either, which is exactly the pair this service registers a managed resource's zones under
+    /// ([`super::zonal_shift_registration`]): the ID Amazon EC2 reports for the subnet, and the
+    /// zone name for a subnet EC2 reports no ID for.
+    ///
+    /// Only a value naming the WHOLE load balancer is narrowed ([`Asked::whole_resource`]): a
+    /// zonal name names the nodes of one zone, which is how a client addresses that zone
+    /// deliberately, so a shift leaves it exactly as the load balancer's placement makes it.
+    ///
+    /// A shift moves traffic to the zones that are LEFT — "traffic for the resource is instead
+    /// moved to other Availability Zones in the Amazon Web Services Region"
+    /// (`StartZonalShiftRequest$awayFrom`) — so a load balancer that has no other zone to move it
+    /// to keeps answering with the zone it has: the narrowing never empties the answer of a load
+    /// balancer that has a node somewhere, which would publish its name as one that does not
+    /// exist.
+    fn serving_zones(&self, asked: &Asked) -> Vec<ZonePlacement> {
+        let Some(shifts) = self.shifts.as_ref().filter(|_| asked.whole_resource) else {
+            return asked.zones.clone();
+        };
+        if shifts.zones_shifted_away(&asked.arn).is_empty() {
+            return asked.zones.clone();
+        }
+        let zone_ids = self.zone_ids_of(asked);
+        let serving: Vec<ZonePlacement> = asked
+            .zones
+            .iter()
+            .filter(|zone| {
+                let zone_id = zone_ids
+                    .get(&zone.subnet_id)
+                    .map_or("", |zone_id| zone_id.as_str());
+                // Under EITHER identifier the zone carries, which is the pair a registration of
+                // this resource's zones is made under.
+                !shifts.shifted_away_from(&asked.arn, &[zone_id, zone.zone_name.as_str()])
+            })
+            .cloned()
+            .collect();
+        match serving.is_empty() {
+            true => asked.zones.clone(),
+            false => serving,
+        }
+    }
+
+    /// The Availability Zone ID Amazon EC2 reports for each subnet of `asked`, keyed by subnet id
+    /// — the account-independent identifier ARC names a zone by, which only EC2 holds the pairing
+    /// for. A subnet EC2 reports no ID for is simply left out, and the caller then has the zone
+    /// NAME this store holds, which is what it falls back to.
+    fn zone_ids_of(&self, asked: &Asked) -> ::std::collections::BTreeMap<String, String> {
+        let Some(state) = &self.interfaces else {
+            return ::std::collections::BTreeMap::new();
+        };
+        let store = state.lock();
+        asked
+            .zones
+            .iter()
+            .filter_map(|zone| {
+                let zone_id = store
+                    .subnets
+                    .get(&zone.subnet_id)?
+                    .availability_zone_id
+                    .clone()?;
+                Some((zone.subnet_id.clone(), zone_id))
+            })
+            .collect()
     }
 }
 
@@ -297,23 +420,36 @@ fn published_value(record: &super::LoadBalancerRecord) -> Option<String> {
     (!published.is_empty() && published != normalized(&record.published_host)).then_some(published)
 }
 
-/// Every subnet ONE load balancer has a node in, which is what a value naming the WHOLE load
-/// balancer — its own name, and the value the control plane published for it — stands for.
-fn every_subnet(record: &super::LoadBalancerRecord) -> Vec<String> {
+/// Every zone ONE load balancer has a node in, with the subnet that put it there, which is what a
+/// value naming the WHOLE load balancer — its own name, and the value the control plane published
+/// for it — stands for.
+fn every_zone(record: &super::LoadBalancerRecord) -> Vec<ZonePlacement> {
     record
         .availability_zones
         .iter()
-        .map(|zone| zone.subnet_id.clone())
+        .map(|zone| ZonePlacement {
+            subnet_id: zone.subnet_id.clone(),
+            zone_name: zone.zone_name.clone(),
+        })
         .collect()
 }
 
-/// What the nodes of `record` in `subnets` come to for the value asked about ([`Asked`]) — the one
+/// What the nodes of `record` in `zones` come to for the value asked about ([`Asked`]) — the one
 /// reading both the VALUE this load balancer publishes and each NAME it publishes are answered
 /// through, so the two cannot stand for different nodes.
-fn nodes_of(record: &super::LoadBalancerRecord, subnets: Vec<String>) -> Asked {
+///
+/// `whole_resource` is whether the value stands for the WHOLE load balancer, which is what decides
+/// whether a zonal shift narrows the answer ([`PublishedLoadBalancerNames::serving_zones`]).
+fn nodes_of(
+    record: &super::LoadBalancerRecord,
+    zones: Vec<ZonePlacement>,
+    whole_resource: bool,
+) -> Asked {
     Asked {
+        arn: record.arn.clone(),
         interfaces: record.network_interface_ids.clone(),
-        subnets,
+        zones,
+        whole_resource,
         public_nodes: super::internet_facing_placement::placement_needs_internet_gateway(
             record.family(),
             record.scheme.as_deref().unwrap_or_default(),

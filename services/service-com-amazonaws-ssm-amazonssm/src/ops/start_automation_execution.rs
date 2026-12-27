@@ -292,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // For example, they may not match the set of parameters permitted for the
         // specified Automation document" (`InvalidAutomationExecutionParametersException`).
         // The same reading every document-running operation of this service applies.
-        let supplied: ::std::collections::BTreeMap<String, Vec<String>> = input
+        let supplied: crate::state::automation::ParameterMap = input
             .parameters
             .clone()
             .unwrap_or_default()

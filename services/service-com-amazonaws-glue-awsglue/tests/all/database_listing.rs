@@ -634,7 +634,7 @@ async fn max_results_is_served_at_and_past_its_modelled_bounds() {
 }
 
 #[tokio::test]
-async fn a_continuation_token_resumes_strictly_after_the_name_it_names() {
+async fn a_continuation_token_resumes_strictly_after_the_position_it_names() {
     let router = emulator();
     let created: Vec<String> = (0..6).map(|index| format!("page_db_{index}")).collect();
     for name in &created {
@@ -667,10 +667,28 @@ async fn a_continuation_token_resumes_strictly_after_the_name_it_names() {
 
     // A token naming a database in the middle resumes at the first name strictly after it,
     // whatever the stored set does between calls — including after that database is gone.
+    // The token is the one the listing itself handed out for that position: a page of four
+    // serves `default`, `page_db_0`, `page_db_1` and `page_db_2`, so its token names
+    // `page_db_2`.
+    let fourth = ok(&router, "GetDatabases", &json!({ "MaxResults": 4 })).await;
+    assert_eq!(
+        listed_names(&fourth),
+        vec![
+            CARRIED_DATABASE.to_string(),
+            "page_db_0".to_string(),
+            "page_db_1".to_string(),
+            "page_db_2".to_string(),
+        ],
+        "a page of four must stop at page_db_2, got {fourth}"
+    );
+    let after_page_db_2 = fourth["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a page that stops short must carry a NextToken, got {fourth}"))
+        .to_string();
     let page = ok(
         &router,
         "GetDatabases",
-        &json!({ "MaxResults": 2, "NextToken": "page_db_2" }),
+        &json!({ "MaxResults": 2, "NextToken": &after_page_db_2 }),
     )
     .await;
     assert_eq!(
@@ -682,7 +700,7 @@ async fn a_continuation_token_resumes_strictly_after_the_name_it_names() {
     let page = ok(
         &router,
         "GetDatabases",
-        &json!({ "MaxResults": 2, "NextToken": "page_db_2" }),
+        &json!({ "MaxResults": 2, "NextToken": &after_page_db_2 }),
     )
     .await;
     assert_eq!(

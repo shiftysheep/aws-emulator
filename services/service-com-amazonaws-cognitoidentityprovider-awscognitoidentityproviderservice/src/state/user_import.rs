@@ -167,29 +167,37 @@ pub enum ImportRefusal {
 
 /// The file one accepted start will read, paired with the template it is judged
 /// against by the same lock that recorded the start.
-#[derive(Debug)]
+///
+/// It is HELD on the started job until the clock makes that job's import due, because
+/// a job that was started "has not begun importing users yet" while it is `Pending`
+/// (`UserImportJobStatusType` in this service's model) — so a job stopped before that
+/// instant places none of the file's rows.
+#[derive(Debug, Clone)]
 pub struct AcceptedImport {
     /// The pool's own import template, read while the pool was locked, which the
     /// file's header row is judged against.
-    template: Vec<String>,
+    pub template: Vec<String>,
     /// The file itself, as it was read back from the job's upload target.
-    csv: Vec<u8>,
+    pub csv: Vec<u8>,
 }
 
 /// Accept the start of the user import job `job_id` of `user_pool_id` at `now`
 /// with `uploaded`, the file read back from the address the job published
 /// ([`uploaded_user_import_csv`]), under ONE short lock: check the preconditions a
-/// start has to meet and record the start ([`UserImportJob::start`]), so the job
-/// is `Pending` — and no longer startable — before the import runs.
+/// start has to meet and record the start together with the file it accepted
+/// ([`UserImportJob::start`]), so the job is `Pending` — and no longer startable —
+/// before the import runs. It answers the job as the start leaves it, rendered from
+/// the STORED record.
 ///
-/// [`run_user_import`] then places the file's rows.
+/// The file's rows are placed once the clock has made this job's import due
+/// ([`place_due_user_imports`]) rather than here.
 pub fn begin_user_import(
     state: &ServiceStore,
     user_pool_id: &str,
     job_id: &str,
     uploaded: UploadedCsv,
     now: SystemTime,
-) -> Result<AcceptedImport, ImportRefusal> {
+) -> Result<UserImportJobType, ImportRefusal> {
     let mut guard = state.lock();
     let pool = guard
         .pool_mut(user_pool_id)
@@ -225,8 +233,8 @@ pub fn begin_user_import(
         UploadedCsv::Absent => return Err(ImportRefusal::NoCsvUploaded),
         UploadedCsv::TooLarge => return Err(ImportRefusal::CsvTooLarge),
     };
-    job.start(now, log_group);
-    Ok(AcceptedImport { template, csv })
+    job.start(now, log_group, AcceptedImport { template, csv });
+    Ok(job.to_moved_user_import_job_type(now))
 }
 
 /// What one finished run of a job's import leaves behind: the stored job as every read
@@ -336,6 +344,55 @@ pub async fn run_user_import(
         log_region,
         records,
     })
+}
+
+/// Place the rows of every user import job whose import the clock has made DUE, and
+/// answer what each run did so its per-line reports can be delivered ([`ImportRun`]).
+///
+/// A started job "has not begun importing users yet" while it is `Pending`, is
+/// `InProgress` while "the job is currently importing users" and reaches its terminal
+/// status once the import is over (`UserImportJobStatusType` in this service's model),
+/// and this emulator stores the instant the clock owes each of those moves rather than
+/// sleeping for it ([`UserImportJob::start`]). The file's users are therefore placed at
+/// the instant the import is OVER — which is owed at that instant whether or not
+/// anybody called — and a job whose stop arrived before it imports nobody, exactly as
+/// the counters such a job reports state ([`UserImportJob::stop`]).
+///
+/// The file is TAKEN off the job under one short lock, so one accepted import runs
+/// once however many requests reach this service at the same instant; its rows are then
+/// placed by the run itself ([`run_user_import`]), which holds the store for one pass
+/// at a time.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn place_due_user_imports(state: &ServiceStore, now: SystemTime) -> Vec<ImportRun> {
+    let due = state.lock().take_due_user_imports(now);
+    let mut runs = Vec::with_capacity(due.len());
+    for (user_pool_id, job_id, accepted) in due {
+        if let Some(run) = run_user_import(state, &user_pool_id, &job_id, accepted, now).await {
+            runs.push(run);
+        }
+    }
+    runs
+}
+
+impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
+    /// Take the accepted file of every job whose import the clock has made due, with
+    /// the pool and the job it belongs to ([`UserImportJob::take_due_import`]).
+    ///
+    /// Taking it is what makes one run happen ONCE: a job hands its file out to one
+    /// caller and holds none afterwards.
+    fn take_due_user_imports(&mut self, now: SystemTime) -> Vec<(String, String, AcceptedImport)> {
+        let mut due = Vec::new();
+        for pool in self.user_pools.values_mut() {
+            let user_pool_id = pool.id.clone();
+            for job in pool.user_import_jobs.values_mut() {
+                if let Some(accepted) = job.take_due_import(now) {
+                    due.push((user_pool_id.clone(), job.job_id.clone(), accepted));
+                }
+            }
+        }
+        due
+    }
 }
 
 /// The file one run will place: the columns its header row names — `None` when the

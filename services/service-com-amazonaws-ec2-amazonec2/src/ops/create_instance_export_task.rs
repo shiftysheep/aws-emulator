@@ -207,17 +207,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the instance" (`InstanceId`): the task exports THAT instance, so an id
         // this account holds no instance for has nothing to export. This operation reads such
         // a value as a parameter it cannot accept rather than as a resource that is missing,
-        // which is what it is recorded answering — in the sentence EC2 words for an instance
-        // id that resolves to nothing: it states that the id provided does not exist and what
-        // the caller is to do about it, the only part built from the request being the id
-        // echoed back.
-        if state::instance_record_in_region(&store, &region, &input.instance_id).is_none() {
-            return Err(invalid_parameter(format!(
-                "The instance ID provided ({instance_id}) does not exist. Please make sure the \
-                 ID is correct.",
-                instance_id = state::echoed_resource_id(&input.instance_id),
-            )));
-        }
+        // which is what it is recorded answering — through the crate's one resolution of this
+        // surface's instance ([`crate::state::require_exportable_instance`]), which is also
+        // the one `crate::service::resolution_order` states ahead of the framework's
+        // constraint walk, so a request that both names an absent instance and carries a
+        // nested value outside its catalog is answered for the instance either way.
+        state::require_exportable_instance(&store, &region, &input.instance_id)?;
 
         // Running the export itself — the task, its progress and the object it writes to the
         // bucket — is still unwritten, so the operation answers the scaffold's 501 rather

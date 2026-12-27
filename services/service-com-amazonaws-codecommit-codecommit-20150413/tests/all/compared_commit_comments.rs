@@ -260,10 +260,19 @@ async fn a_posted_comment_is_read_back_from_the_comparison_it_was_filed_under() 
     for (index, case) in comment_cases().into_iter().enumerate() {
         let label = case.label;
         let comparison = comparison(&router, &format!("comments-{index}")).await;
+        // The after side the row is filed under: a comparison that names no before
+        // side is only admissible on the repository's INITIAL commit, which is the
+        // commit the fixture's first write created, so such a row is filed there
+        // and the file's after blob is that commit's version of it.
+        let (after_commit_id, after_blob_id) = if case.with_before {
+            (&comparison.after_commit_id, &comparison.after_blob_id)
+        } else {
+            (&comparison.before_commit_id, &comparison.before_blob_id)
+        };
 
         let mut post_input = json!({
             "repositoryName": comparison.repository,
-            "afterCommitId": comparison.after_commit_id,
+            "afterCommitId": after_commit_id,
             "content": case.content,
         });
         if case.with_before {
@@ -284,7 +293,7 @@ async fn a_posted_comment_is_read_back_from_the_comparison_it_was_filed_under() 
             .then(|| comparison.before_commit_id.clone());
         let expected_before_blob = (case.on_file && case.with_before)
             .then(|| comparison.before_blob_id.clone());
-        let expected_after_blob = case.on_file.then(|| comparison.after_blob_id.clone());
+        let expected_after_blob = case.on_file.then(|| after_blob_id.clone());
         assert_eq!(
             posted.get("repositoryName").and_then(Value::as_str),
             Some(comparison.repository.as_str()),
@@ -292,7 +301,7 @@ async fn a_posted_comment_is_read_back_from_the_comparison_it_was_filed_under() 
         );
         assert_eq!(
             posted.get("afterCommitId").and_then(Value::as_str),
-            Some(comparison.after_commit_id.as_str()),
+            Some(after_commit_id.as_str()),
             "case {label:?}: afterCommitId in {posted}"
         );
         assert_eq!(
@@ -384,7 +393,7 @@ async fn a_posted_comment_is_read_back_from_the_comparison_it_was_filed_under() 
         // under, computed from state rather than echoed from this request.
         let mut get_input = json!({
             "repositoryName": comparison.repository,
-            "afterCommitId": comparison.after_commit_id,
+            "afterCommitId": after_commit_id,
         });
         if case.with_before {
             get_input["beforeCommitId"] = json!(comparison.before_commit_id);
@@ -454,17 +463,23 @@ async fn a_read_reports_only_the_comments_of_the_comparison_it_names() {
     let (router, engine) = emulator_with_engine();
     let comparison = comparison(&router, "filtered").await;
 
-    // Three comments: two on the before→after comparison, one on the after commit
-    // alone (no before side).
+    // Three comments: two on the before→after comparison, one on the repository's
+    // initial commit alone, which is the one comparison a request may name with no
+    // before side.
     let mut posted: Vec<(&str, String)> = Vec::new();
     for (case, with_before) in [
         ("paired-one", true),
         ("paired-two", true),
         ("initial-only", false),
     ] {
+        let after_commit_id = if with_before {
+            &comparison.after_commit_id
+        } else {
+            &comparison.before_commit_id
+        };
         let mut input = json!({
             "repositoryName": comparison.repository,
-            "afterCommitId": comparison.after_commit_id,
+            "afterCommitId": after_commit_id,
             "content": case,
             "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
@@ -510,28 +525,9 @@ async fn a_read_reports_only_the_comments_of_the_comparison_it_names() {
         "case \"before+after\": only the comments on that pair, oldest first: {paired}"
     );
 
-    // No before commit: every comment posted on that after commit.
+    // No before commit: every comment posted on the initial commit as its own
+    // comparison, and nothing from the pair.
     let all = ok(
-        &router,
-        "GetCommentsForComparedCommit",
-        &json!({
-            "repositoryName": comparison.repository,
-            "afterCommitId": comparison.after_commit_id,
-        }),
-    )
-    .await;
-    assert_eq!(
-        contents(&all),
-        vec![
-            "paired-one".to_string(),
-            "paired-two".to_string(),
-            "initial-only".to_string()
-        ],
-        "case \"after only\": every comment on that after commit: {all}"
-    );
-
-    // Another commit of the same repository carries none of them.
-    let other = ok(
         &router,
         "GetCommentsForComparedCommit",
         &json!({
@@ -541,9 +537,27 @@ async fn a_read_reports_only_the_comments_of_the_comparison_it_names() {
     )
     .await;
     assert_eq!(
+        contents(&all),
+        vec!["initial-only".to_string()],
+        "case \"initial commit, no before side\": only the comment filed there: {all}"
+    );
+
+    // The same two commits the other way round are another comparison, and nobody
+    // posted on it.
+    let other = ok(
+        &router,
+        "GetCommentsForComparedCommit",
+        &json!({
+            "repositoryName": comparison.repository,
+            "beforeCommitId": comparison.after_commit_id,
+            "afterCommitId": comparison.before_commit_id,
+        }),
+    )
+    .await;
+    assert_eq!(
         contents(&other),
         Vec::<String>::new(),
-        "case \"other after commit\": no comment was posted on it: {other}"
+        "case \"the reversed pair\": no comment was posted on it: {other}"
     );
 
     // Every comment is one record in the repository's own state.
@@ -691,6 +705,7 @@ async fn paging_follows_max_results_and_its_published_bounds() {
             "GetCommentsForComparedCommit",
             &json!({
                 "repositoryName": comparison.repository,
+                "beforeCommitId": comparison.before_commit_id,
                 "afterCommitId": comparison.after_commit_id,
                 "maxResults": max_results,
             }),
@@ -709,6 +724,7 @@ async fn paging_follows_max_results_and_its_published_bounds() {
         "GetCommentsForComparedCommit",
         &json!({
             "repositoryName": comparison.repository,
+            "beforeCommitId": comparison.before_commit_id,
             "afterCommitId": comparison.after_commit_id,
             "nextToken": "not-a-token",
         }),
@@ -879,6 +895,9 @@ async fn a_comment_the_comparison_cannot_carry_is_refused_with_the_modeled_error
             "before version of a comparison with no before commit",
             post(json!({
                 "beforeCommitId": null,
+                // The comparison a request may name with no before side at all: the
+                // repository's initial commit.
+                "afterCommitId": comparison.before_commit_id,
                 "location": {
                     "filePath": FILE_PATH,
                     "filePosition": 1,
@@ -933,6 +952,7 @@ async fn a_comment_the_comparison_cannot_carry_is_refused_with_the_modeled_error
         "GetCommentsForComparedCommit",
         &json!({
             "repositoryName": comparison.repository,
+            "beforeCommitId": comparison.before_commit_id,
             "afterCommitId": comparison.after_commit_id,
         }),
     )

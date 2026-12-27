@@ -264,6 +264,73 @@ pub fn wire_verb(verb: &str) -> String {
 /// record (`UpdateMethod`), so the set is resolved in one place.
 pub const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &["CUSTOM", "COGNITO_USER_POOLS", "JWT"];
 
+/// Every `authorizationType` a `Method` can carry, each in the CANONICAL spelling it is
+/// stored under.
+///
+/// "The method's authorization type. Valid values are `NONE` for open access, `AWS_IAM` for
+/// using AWS IAM permissions, `CUSTOM` for using a custom authorizer, or
+/// `COGNITO_USER_POOLS` for using a Cognito user pool" (`Method$authorizationType`), beside
+/// the `JWT` type a method guarded by an `Authorizer` of that type carries
+/// ([`AUTHORIZATION_BY_AUTHORIZER`]). The member is modelled as a bare `String` with no
+/// enumerated type behind it, so the set is published by its documentation rather than by the
+/// model and is checked here.
+///
+/// `pub` because the operation that PATCHES a method holds the record to the same catalog
+/// (`UpdateMethod`), through [`canonical_authorization_type`].
+pub const AUTHORIZATION_TYPE_VALUES: &[&str] =
+    &["NONE", "AWS_IAM", "CUSTOM", "COGNITO_USER_POOLS", "JWT"];
+
+/// The same catalog as the refusal for a value outside it LISTS it: the four values
+/// `Method$authorizationType`'s own documentation publishes, in the order it publishes them.
+///
+/// It is the member's own list rather than the admitted set: `JWT` is the type a method guarded
+/// by an `Authorizer` of that type carries ([`AUTHORIZATION_BY_AUTHORIZER`]) and that
+/// documentation names none of it, so the sentence lists what the member lists — exactly as
+/// the verb catalog has a spelling of its own for the sentence that lists it
+/// ([`HTTP_METHODS_AS_LISTED`]).
+const AUTHORIZATION_TYPES_AS_LISTED: &[&str] =
+    &["NONE", "AWS_IAM", "CUSTOM", "COGNITO_USER_POOLS"];
+
+/// The entry of [`AUTHORIZATION_TYPE_VALUES`] `written` names, or `None` for a value the
+/// catalog does not hold.
+///
+/// The comparison is case-insensitive and the answer is the CATALOG's own spelling, because
+/// the type is a fixed value set rather than caller text: a method configured with one
+/// spelling of a type is the same method as one configured with another, and it is reported
+/// back under the one spelling every reader of the record compares against
+/// ([`AUTHORIZATION_BY_AUTHORIZER`], the data plane's own reading in
+/// `crate::service::invoke`).
+#[must_use]
+pub fn canonical_authorization_type(written: &str) -> Option<&'static str> {
+    AUTHORIZATION_TYPE_VALUES
+        .iter()
+        .copied()
+        .find(|admitted| admitted.eq_ignore_ascii_case(written))
+}
+
+/// The refusal a method record carrying an `authorizationType` outside
+/// [`AUTHORIZATION_TYPE_VALUES`] earns, wherever that member is written.
+///
+/// API Gateway's sentence for a value outside one of this operation's own catalogs is ENTIRELY
+/// FIXED text: it states the member in the record's spelling and then lists the catalog,
+/// comma-separated with no spaces, in the order the member's documentation publishes it — which
+/// is what the sentence for a verb outside the other catalog of this very operation states
+/// ([`invalid_http_method`]). The submitted value is NOT part of it: the caller has to pick one
+/// of the options, which the sentence names in full, and the request already carries the value
+/// it sent.
+///
+/// A value outside the set configures an authorization no part of this service can take, so the
+/// record is refused rather than stored — a method deployed with a typo'd type would be served
+/// as though it declared open access. The sentence belongs to the MEMBER rather than to the call
+/// that wrote it, so the create and the patch of `/authorizationType` answer the same one.
+#[must_use]
+pub fn invalid_authorization_type() -> String {
+    format!(
+        "Invalid AuthorizationType specified. Valid options are {}",
+        AUTHORIZATION_TYPES_AS_LISTED.join(",")
+    )
+}
+
 /// The prefix of a method request parameter mapping expression: "a key defines a method
 /// request parameter name matching the pattern of `method.request.{location}.{name}`"
 /// (`Method$requestParameters`).
@@ -410,10 +477,17 @@ pub fn authorizer_in_use(method: &MethodEntry) -> Option<&str> {
 /// with the api's borrow already given up (as [`crate::state::unknown_model_name`] takes the
 /// model names).
 pub fn validate_method(
-    method: &MethodEntry,
+    method: &mut MethodEntry,
     api_authorizer_ids: &::std::collections::BTreeSet<String>,
     api_request_validator_ids: &::std::collections::BTreeSet<String>,
 ) -> Result<(), String> {
+    // `authorizationType` publishes its own value set ([`AUTHORIZATION_TYPE_VALUES`]), so a
+    // record carrying anything else is refused before it is stored and one carrying another
+    // spelling of an admitted value is stored under the catalog's own.
+    match canonical_authorization_type(&method.authorization_type) {
+        Some(canonical) => method.authorization_type = canonical.to_string(),
+        None => return Err(invalid_authorization_type()),
+    }
     // Read in key order, so a record carrying several malformed keys is refused with the
     // same one every time.
     for key in method.request_parameters.keys() {
@@ -647,7 +721,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let entry = MethodEntry {
+        let mut entry = MethodEntry {
             http_method: verb.clone(),
             authorization_type: input.authorization_type,
             authorizer_id: input.authorizer_id,
@@ -676,7 +750,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the records its `authorizerId` and `requestValidatorId` have to name — BEFORE it
         // is stored, so a refused request leaves the resource's methods as they
         // were. The same check holds a patched method ([`validate_method`]).
-        validate_method(&entry, &api_authorizer_ids, &api_request_validator_ids).map_err(
+        validate_method(&mut entry, &api_authorizer_ids, &api_request_validator_ids).map_err(
             |message| {
                 PutMethodErrorModeled::BadRequestException(BadRequestException {
                     message: Some(message),

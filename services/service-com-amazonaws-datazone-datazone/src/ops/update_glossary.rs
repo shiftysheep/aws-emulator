@@ -174,6 +174,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             caller_user_id, now_ms, GLOSSARY_STATUS_DISABLED, GLOSSARY_STATUS_ENABLED,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateGlossaryErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the update is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateGlossaryErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `GlossaryStatus` is DISABLED | ENABLED (smithy_query shape="GlossaryStatus").
         // The enum is modelled, so the boundary validator has already refused anything
         // outside it; a value that reached here nonetheless names a status this service
@@ -190,27 +213,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            UpdateGlossaryErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // update is denied before any resource lookup rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(UpdateGlossaryErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
         }
 
         // The documented prerequisites, read under one lock before anything is written.

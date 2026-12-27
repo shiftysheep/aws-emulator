@@ -7,18 +7,17 @@
 //!
 //! The RULE this suite asserts, over a table rather than one recorded request:
 //! such an operation RESOLVES that cluster before it judges the VALUE of
-//! anything the request BODY carries, and before it reads any ARN that body
-//! carries either — so a request whose `{ClusterArn}`
+//! anything the request BODY carries — so a request whose `{ClusterArn}`
 //! resolves to no cluster of this endpoint is refused on the absent resource
 //! whatever values the body carries, and the very same request against a cluster
 //! the endpoint DOES hold is refused (or served) about the body member instead.
 //! What is decided EARLIER is only what is a function of the request alone AND
 //! names no resource to resolve: the SHAPE of the path reference itself
-//! (`cluster_arn_refusal.rs`), and WHICH members the request carries.
-//! Where the body's own ARNs are read
-//! (`BatchAssociateScramSecret`'s `secretArnList`,
-//! `scram_secret_reference_order.rs`) that reading sits behind the resolution,
-//! ahead of every other gate taken off the cluster record.
+//! (`cluster_arn_refusal.rs`), WHICH members the request carries, and the SHAPE
+//! of a reference the body itself carries — a value that is not a reference of
+//! its kind at all names nothing to resolve, so it is refused ahead of the
+//! cluster (`BatchAssociateScramSecret`'s `secretArnList`,
+//! `scram_secret_reference_order.rs`).
 //!
 //! An operation whose model binds `NotFoundException` answers the absence as
 //! HTTP 404 with the service's one fixed not-found sentence; one whose model
@@ -53,7 +52,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use super::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// A Secrets Manager secret ARN of the form `SecretArnList` carries, so a batch
@@ -80,13 +79,21 @@ enum Resolved {
 }
 
 /// How the operation refuses a path reference it resolves no cluster for, which
-/// is decided by whether its model binds `NotFoundException`.
+/// is decided by whether its model binds `NotFoundException` — unless the
+/// request was not readable in the first place.
 enum Absent {
     /// HTTP 404 `NotFoundException`, the service's one fixed not-found sentence.
     NotFound,
     /// HTTP 400 `BadRequestException`, the service's generic parameter sentence:
     /// the operation models no `NotFoundException`.
     Parameter,
+    /// HTTP 400 `BadRequestException` about a BODY reference whose shape the
+    /// operation reads before it resolves anything: the member it blames and the
+    /// fixed sentence it blames it in.
+    Unreadable {
+        member: &'static str,
+        message: &'static str,
+    },
 }
 
 /// One row: an operation that names its cluster in the `{ClusterArn}` path
@@ -112,12 +119,20 @@ fn rows(current_version: &str) -> Vec<Row> {
         suffix: "/scram-secrets",
         body: json!({ "secretArnList": list }),
         // The association reads every entry as a Secrets Manager secret
-        // reference, but only once the cluster it is addressed to resolves: a
-        // batch against a cluster this endpoint holds none of is answered as that
-        // absence whatever its entries are. The disassociation reads none — every
-        // entry that names no association of the cluster is answered per item in
-        // its one 200 — so for it the cluster is what answers either way.
-        absent: Absent::NotFound,
+        // reference before it resolves anything: an entry it cannot read names no
+        // secret whichever cluster the batch is addressed to, so that is what
+        // answers even for a cluster this endpoint holds none of. The
+        // disassociation reads none — every entry that names no association of the
+        // cluster is answered per item in its one 200 — so for it the cluster is
+        // what answers either way.
+        absent: if method == "POST" {
+            Absent::Unreadable {
+                member: "secretArnList",
+                message: SECRET_ARN_INVALID_MESSAGE,
+            }
+        } else {
+            Absent::NotFound
+        },
         resolved: if method == "POST" {
             Resolved::Refused("secretArnList")
         } else {
@@ -286,6 +301,9 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
         "expected DeleteCluster to answer 200, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what an unresolvable cluster reference answers.
+    poll_until_deleted(&emulator, &doomed, "body-order-deleted").await;
 
     let never_created = ghost_cluster("body-order-ghost");
     let unresolvable: [(&str, &str); 3] = [
@@ -336,6 +354,23 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
                         reply.error_message()
                     );
                     "clusterArn"
+                }
+                Absent::Unreadable { member, message } => {
+                    assert_eq!(
+                        (reply.status, reply.error_code()),
+                        (400, "BadRequestException"),
+                        "case {case}: expected the refusal of a body reference the operation \
+                         reads before it resolves anything, got {} {}",
+                        reply.status,
+                        reply.body
+                    );
+                    assert_eq!(
+                        reply.error_message(),
+                        message,
+                        "case {case}: expected that member's fixed sentence, got {:?}",
+                        reply.error_message()
+                    );
+                    member
                 }
             };
             assert_blames(&reply, &case, blamed);

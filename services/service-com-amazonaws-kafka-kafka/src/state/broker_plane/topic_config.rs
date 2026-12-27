@@ -18,22 +18,31 @@
 //! key that is not named here is one this catalog says nothing about, so its value is
 //! taken as it stands.
 
-/// Apache Kafka's documented topic-level configuration DEFAULTS: the value in force
-/// for a key the topic itself does not set ("Topic-Level Configs", Apache Kafka
-/// documentation, in that document's alphabetical order), with the one value Amazon
+/// The topic-level configuration DEFAULTS Amazon MSK's brokers run a topic at: the
+/// value in force for a key the topic itself does not set, in the alphabetical order
+/// a reader of one topic is answered them in.
+///
+/// The KEY SET is the one MSK's own broker software defines at the topic level, not
+/// Apache Kafka's at large: it is Apache Kafka's published topic-level configuration
+/// ("Topic-Level Configs", Apache Kafka documentation) as the build MSK runs defines
+/// it, so it carries the key MSK adds for its own brokers
+/// ([`crate::state::server_properties`] exposes the same tiered-storage disable
+/// policy at the broker level) and carries no key of an Apache release MSK does not
+/// run. Each key's value is that build's default — Apache Kafka's, with the ones
 /// MSK's own default broker configuration decides instead (the Amazon MSK Developer
 /// Guide, "Amazon MSK default configuration").
 ///
-/// Every key Apache Kafka defines at the topic level is here, because the
+/// Every key that build defines at the topic level is here, because the
 /// configuration a topic RUNS WITH is every one of those keys: a reader of a topic's
-/// configuration is answered each key's effective value, and a key left out of this
-/// table is one such a reader is told nothing about. A value a topic's own `Configs`
-/// sets overrides the entry here ([`super::topic_configuration`]), and for the data
-/// plane an entry a client did not ask about is not reported.
+/// configuration is answered each key's effective value, so a key left out of this
+/// table is one such a reader is told nothing about and a key added to it that the
+/// brokers do not define is one a client reads as defined. A value a topic's own
+/// `Configs` sets overrides the entry here ([`super::topic_configuration`]), and for
+/// the data plane an entry a client did not ask about is not reported.
 ///
 /// Written out rather than derived, for the reason the rest of this file is: the keys
-/// and their defaults are Apache Kafka's published topic-level configuration, and
-/// nothing in this emulator's state implies them.
+/// and their defaults are the broker software's published topic-level configuration,
+/// and nothing in this emulator's state implies them.
 pub const TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
     ("cleanup.policy", "delete"),
     ("compression.gzip.level", "-1"),
@@ -51,6 +60,10 @@ pub const TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
     ("local.retention.bytes", "-2"),
     ("local.retention.ms", "-2"),
     ("max.compaction.lag.ms", "9223372036854775807"),
+    // The ceiling the broker reads a compressed batch out to, which Amazon MSK's
+    // brokers define at the topic level and leave unbounded — the largest value the
+    // 32-bit byte count of a record batch carries — until a topic sets it.
+    ("max.decompressed.message.bytes", "2147483647"),
     ("max.message.bytes", "1048588"),
     ("message.downconversion.enable", "true"),
     // Deprecated in Apache Kafka 3.0 and still reported for a topic of a cluster
@@ -64,8 +77,13 @@ pub const TOPIC_CONFIG_DEFAULTS: &[(&str, &str)] = &[
     ("min.compaction.lag.ms", "0"),
     ("min.insync.replicas", "1"),
     ("preallocate", "false"),
-    ("remote.log.copy.disable", "false"),
-    ("remote.log.delete.on.disable", "false"),
+    // Amazon MSK's brokers carry ONE topic-level switch for what becomes of a
+    // topic's tiered-storage segments when tiered storage is turned off — the same
+    // property its broker configuration exposes
+    // ([`crate::state::server_properties`]) — instead of the per-topic remote-log
+    // disable switches Apache Kafka 4.x defines, and it keeps those segments until
+    // a topic says otherwise.
+    ("remote.log.msk.disable.policy", "Retain"),
     ("remote.storage.enable", "false"),
     ("retention.bytes", "-1"),
     ("retention.ms", "604800000"),

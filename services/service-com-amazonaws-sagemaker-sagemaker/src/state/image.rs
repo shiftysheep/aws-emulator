@@ -69,10 +69,10 @@ pub fn image_does_not_exist(image_arn: &str) -> String {
 }
 
 /// The message a `ResourceNotFound` carries for an image version the request identifies
-/// by its number but the stored image holds no such version of: that version's own ARN inside
-/// the sentence this service refuses a missing resource with, the way [`image_does_not_exist`]
-/// carries the image's. A request that selects a version of an image NO store holds is refused
-/// about the image instead ([`ImageVersionSelector::not_found_message`]).
+/// by its number but no store holds: that version's own ARN inside the sentence this service
+/// refuses a missing resource with, the way [`image_does_not_exist`] carries the image's.
+/// Which of the two a request that resolves neither is refused with is the calling operation's
+/// ([`MissingVersionSubject`]).
 ///
 /// Stated once so every refusal that reports a MISSING IMAGE VERSION words it the same
 /// way: the `DescribeImageVersion` reader, the `UpdateImageVersion` and the
@@ -105,6 +105,23 @@ pub fn image_version_arn(region: &str, image_name: &str, version: i32) -> String
         "image-version",
         &format!("{}/{version}", image_name.to_lowercase()),
     )
+}
+
+/// WHICH resource a refusal names when the request selected a version of an image and NEITHER
+/// the image nor the version is stored: the two operations that resolve such a selection word
+/// this one fact differently, so each handler states which of them it is.
+///
+/// The parent image is what the readers and the delete resolve first — there is no version of a
+/// nonexistent image to be missing, and a client reading the message is told the image is what
+/// it has to create. The UPDATE instead refuses about the very version the request addressed,
+/// whether or not the image behind it exists.
+#[derive(Debug, Clone, Copy)]
+pub enum MissingVersionSubject {
+    /// The refusal names the PARENT IMAGE when that image is not stored.
+    ParentImage,
+    /// The refusal names the image version the request ADDRESSED, whether or not the parent
+    /// image is stored.
+    AddressedVersion,
 }
 
 /// How a request names ONE version of an image: by its NUMBER, by an ALIAS attached to it,
@@ -141,20 +158,27 @@ impl<'request> ImageVersionSelector<'request> {
 
     /// The message a `ResourceNotFound` carries when this selection resolves to no stored
     /// image version, for `image_name` in `region`, given whether the image ITSELF is
-    /// stored.
+    /// stored and which resource the calling operation refuses about when it is not
+    /// ([`MissingVersionSubject`]).
     ///
-    /// A refusal names the resource that is MISSING, and the outermost missing resource is
-    /// what a caller has to create first: an image no store holds is named by the image's own
-    /// ARN whichever way the request selected a version of it, because there is no version of
-    /// a nonexistent image to be missing and a client reading the message is told the image is
-    /// what it has to create. Only where the image IS stored does the selection decide the
-    /// rest: a `Version` is named by that version's own ARN, and a selection that determines
-    /// no version ARN at all — an alias, or the latest version — is named as what of the
-    /// stored image could not be resolved.
+    /// Where the image IS stored the selection decides the sentence for every operation: a
+    /// `Version` is named by that version's own ARN, and a selection that determines no version
+    /// ARN at all — an alias, or the latest version — is named as what of the stored image could
+    /// not be resolved. Where it is NOT stored, the subject decides: an operation that resolves
+    /// the parent image first names the image's own ARN, while one that refuses about the
+    /// addressed resource names the ARN of the version the request numbered — and a selection
+    /// carrying no version NUMBER determines no version ARN either way, so there is nothing but
+    /// the image left to name.
     #[must_use]
-    pub fn not_found_message(&self, region: &str, image_name: &str, image_exists: bool) -> String {
+    pub fn not_found_message(
+        &self,
+        subject: MissingVersionSubject,
+        region: &str,
+        image_name: &str,
+        image_exists: bool,
+    ) -> String {
         let image_arn = resource_arn(region, IMAGE_ARN_KIND, image_name);
-        if !image_exists {
+        if !image_exists && matches!(subject, MissingVersionSubject::ParentImage) {
             return image_does_not_exist(&image_arn);
         }
         match self {
@@ -163,10 +187,11 @@ impl<'request> ImageVersionSelector<'request> {
                 image_name,
                 *version,
             )),
-            Self::Alias(alias) => {
+            Self::Alias(alias) if image_exists => {
                 image_version_not_resolved(&image_arn, &format!("alias \"{alias}\""))
             }
-            Self::Latest => image_version_not_resolved(&image_arn, "any version"),
+            Self::Latest if image_exists => image_version_not_resolved(&image_arn, "any version"),
+            Self::Alias(_) | Self::Latest => image_does_not_exist(&image_arn),
         }
     }
 }

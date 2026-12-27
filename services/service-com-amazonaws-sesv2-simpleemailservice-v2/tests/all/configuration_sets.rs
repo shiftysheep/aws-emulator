@@ -32,29 +32,26 @@ use smithy_server_runtime::MultiServiceRouter;
 /// write of it configured.
 ///
 /// Shared with the sibling suites of this test target, so every case that reads a set's
-/// delivery configuration expects it the same way. EVERY set is read back with the structure:
-/// a set whose delivery nothing configured follows the account's delivery behaviour, which the
-/// read states as the shared-pool delivery mode alone. Inside the structure, that mode is
-/// always stated: `SharedPoolDeliveryMode` documents that "if you don't specify a value, the
-/// configuration set uses the shared pool delivery mode of your account" — which is exactly
-/// what its `ACCOUNT` value names — so a configuration that states no mode reads back under
-/// that value. The members the model gives no such value for (`TlsPolicy`, `SendingPoolName`,
-/// `MaxDeliverySeconds`) are reported only where a write stated them.
+/// delivery configuration expects it the same way. A set's delivery options are a SUB-RESOURCE
+/// it either CONFIGURES or does not: a set may carry the structure while configuring nothing in
+/// it — every set recorded on THIS surface carries it from the moment it exists, and a write of
+/// either surface that states no member leaves it configuring nothing — and such a set overrides
+/// no delivery behaviour, so a read of it reports no member at all (`Value::Null` here). Inside
+/// a structure the set does configure, a member is reported only where a write stated it: the
+/// shared-pool delivery mode a set states none of is the ACCOUNT's — `SharedPoolDeliveryMode`
+/// documents that "if you don't specify a value, the configuration set uses the shared pool
+/// delivery mode of your account" — so it is reported where the account holds it and not
+/// synthesised onto the set, exactly as `TlsPolicy`, `SendingPoolName` and
+/// `MaxDeliverySeconds` are reported only where a write stated them.
 pub(crate) fn reported_delivery_options(stated: Value) -> Value {
-    let mut reported = stated;
-    let members = reported
-        .as_object_mut()
+    let members = stated
+        .as_object()
         .expect("the stated delivery members are a JSON object");
-    members
-        .entry("SharedPoolDeliveryMode")
-        .or_insert_with(|| json!(DEFAULTED_SHARED_POOL_DELIVERY_MODE));
-    reported
+    if members.is_empty() {
+        return Value::Null;
+    }
+    stated
 }
-
-/// `SharedPoolDeliveryMode`'s value for a set that states none of its own: "the
-/// configuration set uses the shared pool delivery mode of your account"
-/// (`smithy_query(query="shape",shape="DeliveryOptions",member="SharedPoolDeliveryMode")`).
-pub(crate) const DEFAULTED_SHARED_POOL_DELIVERY_MODE: &str = "ACCOUNT";
 
 /// One answered request: the status, the error shape when there was one, and the parsed
 /// body.

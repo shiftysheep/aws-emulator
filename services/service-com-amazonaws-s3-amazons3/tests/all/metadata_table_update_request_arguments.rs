@@ -3,13 +3,14 @@
 //! WHEN the ARGUMENTS an S3 Metadata table call states are judged, relative to the
 //! configuration the call addresses and to the state that configuration is in.
 //!
-//! The rule: what the request DOCUMENT alone decides — an ARN outside the form its member
-//! publishes, a pair of members one of which rules the other out, a member the state it asks for
-//! requires — can be judged with nothing but the request, so S3 answers it before it resolves the
-//! bucket's metadata configuration; only a rule that needs the CONFIGURATION itself — the status
-//! its journal table is in, the role it already carries — is judged afterwards, against the
-//! configuration the call acts on, and a document that breaks no rule of its own is what a bucket
-//! carrying no configuration is answered about. A caller told "there is no configuration here"
+//! The rule: what a request's own ARGUMENTS decide — an ARN outside the form its member
+//! publishes, a member the algorithm it names requires — can be judged with nothing but the
+//! request and is wrong on every configuration, so S3 answers it before it resolves the bucket's
+//! metadata configuration; a rule about the STATE a configuration is asked to take — an
+//! encryption container beside a state that leaves no table behind — and a rule that needs the
+//! CONFIGURATION itself — the status its journal table is in, the role it already carries — are
+//! judged afterwards, against the configuration the call acts on, so a bucket carrying none is
+//! answered about the configuration. A caller told "there is no configuration here"
 //! where the real fault is the ARN in the request it just sent goes on to create state it did not
 //! need, and one told to wait for a table where its KMS key ARN is malformed waits forever.
 //!
@@ -245,9 +246,8 @@ fn argument_rows() -> Vec<Argument> {
 }
 
 /// The rows whose document breaks a rule of its own that is not about a value being wrong in
-/// itself: the member the KMS algorithm requires, and an encryption container beside a state that
-/// leaves no table to encrypt. Each needs nothing but the request to judge, so each is answered
-/// about the DOCUMENT wherever the configuration stands.
+/// itself: the member the KMS algorithm requires. Each needs nothing but the request to judge, so
+/// each is answered about the DOCUMENT wherever the configuration stands.
 fn state_rows() -> Vec<Argument> {
     vec![
         Argument {
@@ -265,6 +265,23 @@ fn state_rows() -> Vec<Argument> {
             subresource: "metadataInventoryTable",
             payload: inventory_updates("ENABLED", Some(encryption_of("aws:kms", None))),
             message: KMS_KEY_REQUIRED_MESSAGE,
+        },
+    ]
+}
+
+/// The rows whose document breaks a rule about the STATE the configuration is asked to take: an
+/// encryption container beside a state that leaves no table to encrypt. Such a rule is about a
+/// table of a configuration, so it is judged on the FAR SIDE of that configuration — a bucket
+/// carrying none is answered about the configuration instead.
+fn configuration_state_rows() -> Vec<Argument> {
+    vec![
+        Argument {
+            case: "the annotation table, an encryption configuration beside a disable",
+            subresource: "metadataAnnotationTable",
+            payload: annotation_updates("DISABLED", None, Some(encryption_of("AES256", None))),
+            message: "When you're disabling an annotation table, you can't change its encryption \
+                      configuration. To disable the annotation table, remove the encryption \
+                      configuration from the request, and then try again.",
         },
         Argument {
             case: "the inventory table, an encryption configuration beside a disable",
@@ -380,9 +397,9 @@ async fn an_argument_wrong_in_itself_is_answered_before_the_configuration() {
     }
 }
 
-/// RULE (the other side of it): every rule the DOCUMENT alone decides is answered about the
-/// document, on a bucket that carries no metadata configuration at all — and the refusal records
-/// nothing.
+/// RULE (the other side of it): every rule the request's own ARGUMENTS decide is answered about
+/// the document, on a bucket that carries no metadata configuration at all — and the refusal
+/// records nothing.
 #[tokio::test]
 async fn a_rule_the_document_alone_decides_is_answered_before_the_configuration() {
     let router = router();
@@ -414,30 +431,39 @@ async fn a_rule_the_document_alone_decides_is_answered_before_the_configuration(
     }
 }
 
-/// RULE: a document that breaks no rule of its own is the one answered about the CONFIGURATION:
-/// on a bucket carrying none, such an update is refused about that, naming the bucket it
-/// addressed. The rows span the two tables whose updates carry an encryption container and both
-/// states a document may ask for.
+/// RULE: a document that breaks no rule of its ARGUMENTS is the one answered about the
+/// CONFIGURATION: on a bucket carrying none, such an update is refused about that, naming the
+/// bucket it addressed. The rows span the two tables whose updates carry an encryption container,
+/// both states a document may ask for, and a rule about the state the configuration is asked to
+/// take.
 #[tokio::test]
 async fn a_document_breaking_no_rule_is_answered_about_the_configuration() {
     let router = router();
-    let clean: [(&str, &str, String); 3] = [
+    let mut clean: Vec<(String, &str, String)> = vec![
         (
-            "the annotation table, a disable that breaks no rule",
+            "the annotation table, a disable that breaks no rule".to_string(),
             "metadataAnnotationTable",
             annotation_updates("DISABLED", None, None),
         ),
         (
-            "the inventory table, a disable that breaks no rule",
+            "the inventory table, a disable that breaks no rule".to_string(),
             "metadataInventoryTable",
             inventory_updates("DISABLED", None),
         ),
         (
-            "the annotation table, an enable whose role is an IAM role ARN",
+            "the annotation table, an enable whose role is an IAM role ARN".to_string(),
             "metadataAnnotationTable",
             annotation_updates("ENABLED", Some(ANNOTATION_ROLE), None),
         ),
     ];
+    // A document breaking a rule about the STATE the configuration is asked to take is answered
+    // about the configuration too: that rule is about a table of a configuration, and a bucket
+    // carrying none has no such table.
+    clean.extend(
+        configuration_state_rows()
+            .into_iter()
+            .map(|row| (row.case.to_string(), row.subresource, row.payload)),
+    );
     for (index, (case, subresource, payload)) in clean.iter().enumerate() {
         let bucket = format!("metadata-no-rule-broken-{index}");
         given_a_bucket(&router, case, &bucket).await;
@@ -571,8 +597,9 @@ async fn the_same_arguments_are_refused_on_a_configured_bucket_and_write_nothing
     }
 
     // And each state rule, which the configuration's absence stood in front of above, is what
-    // the very same document earns here.
-    for row in state_rows() {
+    // the very same document earns here — the rules the request alone decides, and the rules
+    // about the state this configuration is asked to take alike.
+    for row in state_rows().into_iter().chain(configuration_state_rows()) {
         let refused = send(
             &router,
             "PUT",

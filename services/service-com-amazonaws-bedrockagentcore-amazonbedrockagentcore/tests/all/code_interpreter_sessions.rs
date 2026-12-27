@@ -400,7 +400,8 @@ async fn session_status_follows_the_time_to_live_the_request_asked_for() {
 
 /// `clientToken` is an `@idempotencyToken` on an `@idempotent` operation: replaying one with
 /// the SAME request answers with the session it already started, and starts nothing new,
-/// while a token replayed with a DIFFERENT request is no replay of it at all and is refused.
+/// while a token replayed with a DIFFERENT request is no replay of it at all and CONFLICTS
+/// with the session that token already created, named in the refusal.
 /// Two starts that carry no token are two sessions.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_session_it_already_started() {
@@ -474,14 +475,25 @@ async fn a_replayed_client_token_answers_with_the_session_it_already_started() {
             );
         } else {
             assert_eq!(
-                status, 400,
+                status, 409,
                 "case {case:?}: expected the spent token carrying another request to be \
                  refused, got {status} with {replayed:?}"
             );
             assert_eq!(
-                (error_code(&replayed), text(&replayed, "reason")),
-                ("ValidationException", "IdempotentParameterMismatchException"),
-                "case {case:?}: expected the idempotency mismatch, got {replayed:?}"
+                (
+                    error_code(&replayed),
+                    text(&replayed, "message").to_string()
+                ),
+                (
+                    "ConflictException",
+                    format!(
+                        "Same client token used with different request parameters for resource \
+                         id: {}",
+                        text(&started, "sessionId")
+                    )
+                ),
+                "case {case:?}: expected the conflict naming the session the token already \
+                 started, got {replayed:?}"
             );
         }
         assert_eq!(

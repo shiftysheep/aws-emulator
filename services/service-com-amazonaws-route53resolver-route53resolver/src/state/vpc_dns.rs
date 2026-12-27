@@ -491,6 +491,7 @@ impl VpcDnsView {
     fn resolved_name(&self, asked: &str, record_type: &str) -> Answer {
         self.zone_answer(asked, record_type)
             .or_else(|| self.vpc_endpoint_answer(asked, record_type))
+            .or_else(|| self.published_resource_answer(asked, record_type))
             .or_else(|| self.published_endpoint_answer(asked, record_type))
             .or_else(|| standard_public_answer(asked, record_type))
             .or_else(|| self.recursed(asked, record_type))
@@ -537,6 +538,60 @@ impl VpcDnsView {
             answered.authoritative = answered.authoritative && next.authoritative;
             answered.records.extend(next.records);
         }
+    }
+
+    /// What a name a SERVICE of this emulator PUBLISHED for one of its own resources stands for
+    /// inside this VPC — a load balancer's own DNS name, the per-Availability-Zone name beside it:
+    /// the addresses that service's own records hold for the name at the instant the query is
+    /// carried, which for a load balancer are its node interfaces' addresses in the zones carrying
+    /// its traffic.
+    ///
+    /// Such a name is one a control plane HANDED a client to resolve and then send traffic to, and
+    /// the fact behind it is the OWNING service's: it is read out of the register that service
+    /// records itself in ([`::service_common::published_resource_names`], reached through the same
+    /// handle a recursion is), so a resource that has gained a node, had a zone taken out of
+    /// rotation by a zonal shift or been deleted is answered out of what that service holds now.
+    ///
+    /// `None` for a name no service of this emulator published anything under, which leaves the
+    /// query to the steps after it. A name a service's own zone covers and that publishes NOTHING
+    /// under it — the zonal name of a zone the resource has no node in — is answered as the name
+    /// that does not exist its publisher says it is. A query about a family the name holds no
+    /// address of is a successful answer carrying no record, because the name itself exists.
+    ///
+    /// NOT authoritative: the authority for the name is the publishing service's zone rather than
+    /// this VPC's Resolver.
+    fn published_resource_answer(&self, asked: &str, record_type: &str) -> Option<Answer> {
+        if record_type != TYPE_A && record_type != TYPE_AAAA {
+            return None;
+        }
+        let plane = self.stores.as_ref()?.recursion.as_ref()?;
+        // Asked in the spelling a resolver hands a name server — the canonical name without the
+        // root dot this store's own form terminates one with.
+        let name = asked.trim_end_matches('.');
+        let addresses = plane.published_resource_addresses(name);
+        if addresses.is_empty() {
+            return plane.published_name_authority(name).map(|_authority| Answer {
+                code: ResponseCode::NxDomain,
+                authoritative: false,
+                records: Vec::new(),
+            });
+        }
+        Some(Answer {
+            code: ResponseCode::NoError,
+            authoritative: false,
+            records: addresses
+                .into_iter()
+                .filter_map(|address| {
+                    let kind = if address.is_ipv4() { TYPE_A } else { TYPE_AAAA };
+                    (kind == record_type).then(|| AnsweredRecord {
+                        name: route53::canonical_dns_name(asked),
+                        ttl: DEFAULT_TTL,
+                        record_type: kind.to_string(),
+                        value: address.to_string(),
+                    })
+                })
+                .collect(),
+        })
     }
 
     /// What a name an ENDPOINT this emulator PUBLISHED for a resource's own data plane is reached

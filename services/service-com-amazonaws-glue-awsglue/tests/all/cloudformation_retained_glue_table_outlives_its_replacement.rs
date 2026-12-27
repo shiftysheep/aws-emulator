@@ -136,7 +136,7 @@ const SETTLE_PASSES: usize = 32;
 
 /// CloudFormation and AWS Glue over ONE shared engine, as `core/router/src/lib.rs` mounts them —
 /// so the tables a stack creates are the tables this suite's own AWS Glue calls reach.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -162,7 +162,7 @@ fn authorization(service: &str) -> String {
 }
 
 /// One CloudFormation operation over its awsQuery wire.
-async fn cloudformation(
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(String, String)],
@@ -188,7 +188,7 @@ async fn cloudformation(
 }
 
 /// One request member, as the pair [`cloudformation`] takes.
-fn member(key: &str, value: &str) -> (String, String) {
+pub(crate) fn member(key: &str, value: &str) -> (String, String) {
     (key.to_string(), value.to_string())
 }
 
@@ -203,7 +203,7 @@ fn parameter(value: &str) -> Vec<(String, String)> {
 
 /// One AWS Glue operation (`sigv4Name: glue`, service shape `AWSGlue`, which speaks
 /// `awsJson1_1`).
-async fn glue(router: &MultiServiceRouter, operation: &str, request: &Value) -> (u16, Value) {
+pub(crate) async fn glue(router: &MultiServiceRouter, operation: &str, request: &Value) -> (u16, Value) {
     let http_request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -337,7 +337,7 @@ async fn table_gone(
 /// SETTLED on — the first status that is not an operation in flight. Each pass makes every
 /// transition the store owes due NOW and then reads, so the case drives the stack's own clock
 /// rather than waiting for it.
-async fn settled_status(
+pub(crate) async fn settled_status(
     case: &str,
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,

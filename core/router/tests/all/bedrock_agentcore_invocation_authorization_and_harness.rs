@@ -607,8 +607,8 @@ impl Probe {
     /// what it addressed does not exist.
     ///
     /// The runtime plane names the alias it looked for and the agent it looked on — one
-    /// sentence for an invocation and a session stop alike — while a harness invocation
-    /// names the HARNESS the caller addressed, which is the resource it asked for. The
+    /// sentence for an invocation and a session stop alike — while a harness invocation states
+    /// FIXED text naming the resource kind it addressed and no part of the request. The
     /// memory-records API words its container level after the item store the container is
     /// held in, with no variable part at all.
     fn absent_resource_message(self) -> String {
@@ -621,7 +621,7 @@ impl Probe {
                 "No endpoint or agent found with qualifier 'DEFAULT' for agent '{}'",
                 self.resource()
             ),
-            Self::InvokeHarness => format!("Harness {} not found.", self.resource()),
+            Self::InvokeHarness => "Harness not found.".to_string(),
         }
     }
 }
@@ -1050,9 +1050,9 @@ async fn an_invocation_that_cannot_be_served_is_refused_in_its_own_class(
     );
     assert_eq!(
         message(&refused),
-        format!("Harness {configured} not found."),
-        "case \"a qualifier naming no endpoint\": expected the harness to be named as not \
-         found, got {:?}",
+        "Harness not found.",
+        "case \"a qualifier naming no endpoint\": expected the surface's fixed not-found \
+         sentence, got {:?}",
         message(&refused)
     );
 

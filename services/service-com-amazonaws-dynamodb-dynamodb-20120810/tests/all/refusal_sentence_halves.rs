@@ -7,14 +7,10 @@
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged is refused with the
 //!    invalid-token sentence ("The provided starting key is invalid"): that sentence is the
-//!    whole message for a token that states NO key element at all, and for an INDEX cursor
-//!    SHORT of an element either schema declares, while a token that states a key element the
-//!    schema does not match — an attribute it declares no key for, a spare attribute beside the
-//!    key, a declared element left out, or one in another type — carries the key schema's own
-//!    mismatch
-//!    behind it on the read that DETAILS a mismatch (`Scan`) and that sentence alone on the
-//!    read that does not (`Query`); nothing of the token, the key schema or the index is named
-//!    either way;
+//!    whole message however the token differs from that schema — one that states NO key element
+//!    at all, an INDEX cursor SHORT of an element either schema declares, an attribute the
+//!    schema declares no key for, a spare attribute beside the key, a declared element left out,
+//!    and one in another type — and nothing of the token, the key schema or the index is named;
 //! 2. a text an `N` carries that denotes no number is refused with that class's fixed text
 //!    ("The parameter cannot be converted to a numeric value"), with the text the request sent
 //!    named behind it as `: <text>` — the separator belongs to that fixed text, so a request
@@ -48,13 +44,9 @@ use crate::emulator::{
 /// here as a literal so the WORDING is what these rows are held to.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns, which rule 1 asserts is
-/// carried behind the sentence above only where the read details a mismatch.
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which rule 1 asserts a
+/// refused resume token never carries.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
-
-/// The whole message that read states for such a token: the two halves, joined.
-const START_KEY_MISMATCH_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The sibling sentence a token that IS that key but falls outside the query's own sort-key
 /// comparison earns, read back so rule 1 does not collapse the two classes into one.
@@ -197,44 +189,40 @@ fn paged_request(table: &str, index: Option<&str>, operation: &str, token: &Valu
 async fn a_cursor_that_is_no_key_of_the_table_states_the_invalid_token_sentence_alone() {
     let router = paged_table().await;
 
-    // Each row: HOW the token fails to be a key of this schema, and the whole message each
-    // read states for it — the one that details a mismatch against the key schema (`Scan`)
-    // and the one that states the token invalid for every token it cannot place (`Query`).
+    // Each row: HOW the token fails to be a key of this schema. Every one of them earns the
+    // one fixed sentence, whichever read carries it.
     let tokens: Vec<(&str, Value, &str)> = vec![
         (
             "an attribute the schema declares no key for",
             json!({"nope": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a declared key attribute left out",
             json!({"pk": {"S": "one"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a spare attribute beside the key",
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the sort key carrying the partition key's type",
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the partition key carrying the sort key's type",
             json!({"pk": {"N": "1"}, "sk": {"N": "1"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         ("no attribute at all", json!({}), START_KEY_INVALID),
     ];
 
-    for (case, token, by_scan) in tokens {
+    for (case, token, stated_for_it) in tokens {
         for operation in ["Query", "Scan"] {
-            let expected = match operation {
-                "Query" => START_KEY_INVALID,
-                _ => by_scan,
-            };
+            let expected = stated_for_it;
             let case = format!("{case} on {operation}");
             let request = paged_request(PAGED, None, operation, &token);
             let stated = refusal(&router, &case, operation, request).await;
@@ -313,58 +301,49 @@ async fn a_cursor_that_is_no_key_of_the_table_states_the_invalid_token_sentence_
 async fn a_cursor_that_is_no_key_of_an_index_states_the_invalid_token_sentence_alone() {
     let router = indexed_table().await;
 
-    // Each row: the index being paged, a token that is no cursor of it — the table's half
+    // Each row: the index being paged and a token that is no cursor of it — the table's half
     // missing, the index's own half missing, a spare attribute beside both halves, and no
-    // attribute at all — and the whole message the read that DETAILS a mismatch states for it.
-    let tokens: Vec<(&str, &str, Value, bool)> = vec![
+    // attribute at all. Every one of them earns the one fixed sentence.
+    let tokens: Vec<(&str, &str, Value)> = vec![
         (
             "a global cursor missing the table's half",
             GLOBAL_INDEX,
             json!({"gpk": {"S": "g"}, "gsk": {"N": "2"}}),
-            false,
         ),
         (
             "a global cursor missing the index's sort key",
             GLOBAL_INDEX,
             json!({"gpk": {"S": "g"}, "pk": {"S": "one"}, "sk": {"N": "1"}}),
-            false,
         ),
         (
             "a global cursor carrying an attribute neither schema declares",
             GLOBAL_INDEX,
             json!({"gpk": {"S": "g"}, "gsk": {"N": "2"}, "pk": {"S": "one"},
                    "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            true,
         ),
         (
             "a local cursor missing the index's sort key",
             LOCAL_INDEX,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}}),
-            false,
         ),
         (
             "a local cursor carrying an attribute neither schema declares",
             LOCAL_INDEX,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "lsk": {"N": "3"},
                    "spare": {"S": "x"}}),
-            true,
         ),
-        ("a cursor of no attribute at all", GLOBAL_INDEX, json!({}), false),
+        ("a cursor of no attribute at all", GLOBAL_INDEX, json!({})),
     ];
 
-    for (case, index, token, states_a_mismatched_element) in tokens {
+    for (case, index, token) in tokens {
         for operation in ["Query", "Scan"] {
             let case = format!("{case} on {operation}");
             let request = paged_request(INDEXED, Some(index), operation, &token);
             let stated = refusal(&router, &case, operation, request).await;
-            // An attribute NEITHER schema declares a key for is a key element the order being
-            // paged does not match, which the read that details a mismatch tells behind the
-            // sentence; a cursor SHORT of an element keeps the sentence alone on either read.
-            let detailed = states_a_mismatched_element && operation == "Scan";
-            let expected = match detailed {
-                true => START_KEY_MISMATCH_DETAILED,
-                false => START_KEY_INVALID,
-            };
+            // Every way a cursor can fail to be a key of the order being paged — an attribute
+            // NEITHER schema declares a key for, and a cursor SHORT of an element — earns the
+            // one sentence, on either read.
+            let expected = START_KEY_INVALID;
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
@@ -375,11 +354,10 @@ async fn a_cursor_that_is_no_key_of_an_index_states_the_invalid_token_sentence_a
                     "case {case:?}: the sentence must not carry {borrowed:?}, got {stated:?}"
                 );
             }
-            assert_eq!(
-                stated.contains(KEY_SCHEMA_MISMATCH),
-                detailed,
-                "case {case:?}: the mismatch clause stands behind the sentence only where the \
-                 read details one, got {stated:?}"
+            assert!(
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the mismatch clause belongs to a `Key` member rather than \
+                 behind the sentence, got {stated:?}"
             );
         }
     }

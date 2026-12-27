@@ -68,7 +68,17 @@ pub struct LaunchTemplateSpecificationOverride {
     pub userdata_type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.batch#Ec2Configuration")]
+// `skip_validation = ["imageType"]`: the AMI SELECTION a compute environment carries is stored
+// as the request wrote it. The model declares `@length(min: 1, max: 256)` on this member, but
+// the service does not hold the value to that bound — a create carrying an `imageType` of 256
+// and of 257 characters is accepted, settles, and reads both values back verbatim from
+// `DescribeComputeEnvironments` — so the member reaches the handler and is stored rather than
+// refused at the boundary. The entry's `imageKubernetesVersion` keeps the model's constraints
+// and is judged beside the window Batch supports (`crate::state::kubernetes_versions`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.batch#Ec2Configuration",
+    skip_validation = ["imageType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Ec2Configuration {
     pub image_type: String,

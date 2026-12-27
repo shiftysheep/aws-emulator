@@ -6,14 +6,21 @@
 //! `InvokeAgentRuntimeCommand` carries "the shell command to execute on the agent runtime.
 //! This command is executed in the runtime environment and its output is streamed back to
 //! the caller" (`smithy_query(query="doc", shape="InvokeAgentRuntimeCommandRequestBody",
-//! member="command")`), so the command is PERFORMED here rather than stored: by the one
-//! bounded, session-local POSIX shell this workspace drives for every service whose API
-//! carries caller-supplied shell text (`service_common::posix_shell_session`), which
-//! tokenizes and parses the line with the POSIX/bash grammar and performs its commands in
-//! this process. NO HOST PROCESS IS STARTED — nothing here names `std::process::Command` or
-//! any other spawn — no host `PATH` is resolved, no host file is opened and no socket is
-//! reached: a command naming a program that session does not provide does not run at all and
-//! is reported the way a shell reports that.
+//! member="command")`), so the command is PERFORMED here rather than stored.
+//!
+//! The line is an ARGUMENT VECTOR rather than shell text: its words are read with POSIX
+//! quoting (`shell-words`, the reader this workspace reads every other caller-supplied command
+//! line with) and the first of them names the PROGRAM the runtime runs, with the words after it
+//! as its arguments — RECORDED: nothing in a word is expanded, split or globbed, and no
+//! operator in one sequences anything, because the runtime runs the words and no shell stands
+//! between it and them. A caller that wants a shell's own evaluation names a shell and hands it
+//! a program (`/bin/sh -c '<program>'`), and THAT program is performed by the one bounded,
+//! session-local POSIX shell this workspace drives for every service whose API carries
+//! caller-supplied shell text (`service_common::posix_shell_session`), which parses it with the
+//! POSIX/bash grammar and performs its commands in this process. NO HOST PROCESS IS STARTED —
+//! nothing here names `std::process::Command` or any other spawn — no host `PATH` is resolved,
+//! no host file is opened and no socket is reached: a command naming a program that session
+//! does not provide does not run at all and is reported the way a shell reports that.
 //!
 //! What the command can reach is the RUNTIME SESSION it runs in and nothing else: the
 //! session's own filesystem ([`super::RuntimeSessionRecord::session_files`]), handed to the
@@ -70,10 +77,49 @@ pub const MAX_COMMAND_TIMEOUT_SECONDS: i64 = 3_600;
 ///
 /// EMULATOR bounds, not modelled ones: the lines travel in this process's memory on their way
 /// to the stream, so what a one-line command can make it hold and send is bounded here rather
-/// than by the command.
+/// than by the command. One LINE may carry as much as a whole run may hold
+/// ([`MAX_PRODUCED_OUTPUT_BYTES`]), because a command whose output is one block of bytes
+/// (`head -c <n> /dev/zero`) writes it as one line with no newline in it at all — and that
+/// allowance, not this ceiling, is what bounds the run.
 const MAX_OUTPUT_LINES: usize = 2_048;
 /// See [`MAX_OUTPUT_LINES`].
-const MAX_OUTPUT_LINE_BYTES: usize = 8 * 1024;
+const MAX_OUTPUT_LINE_BYTES: usize = MAX_PRODUCED_OUTPUT_BYTES;
+
+/// The most bytes one invocation's ANSWER may carry, both streams together.
+///
+/// RECORDED: a command whose output comes to more than this is not answered with a stream at
+/// all — the runtime reports the total it came to and refuses it
+/// ([`response_past_the_cap_message`]).
+pub const MAX_RESPONSE_BYTES: usize = 104_857_600;
+
+/// How this plane words a run whose output is past [`MAX_RESPONSE_BYTES`].
+///
+/// RECORDED, and the whole sentence is fixed text around the two numbers in it: `total` is what
+/// the run's own output came to, and the maximum is the published cap itself.
+#[must_use]
+pub fn response_past_the_cap_message(total: usize) -> String {
+    format!(
+        "Total response size of {total} bytes exceeds the maximum allowed size of \
+         {MAX_RESPONSE_BYTES} bytes"
+    )
+}
+
+/// How many bytes one command may HOLD for its answer, over everything one run holds at once.
+///
+/// An EMULATOR ceiling, and the one figure every bound of a run's bytes below is set from: it is
+/// the delivery cap plus the margin that lets a run PAST the cap be seen as past it (a run is
+/// refused by its own total, so the total has to be observed before it can be reported, and a
+/// ceiling at the cap itself would clip every over-cap run to exactly the cap and leave nothing
+/// to report).
+///
+/// It is a per-RUN allowance rather than a ceiling per place a run holds bytes
+/// ([`::service_common::posix_shell_session::ShellSession::holding_at_most`]): a caller's own
+/// line chooses how many of those places are live — a pipeline's stages, a substitution nested
+/// inside another — so one allowance over all of them is what makes the figure the line cannot
+/// multiply. With the run slots this endpoint performs at once
+/// (`MAX_CONCURRENT_COMMANDS`, 4), the whole command plane of this service holds at most four
+/// times this much at once.
+const MAX_PRODUCED_OUTPUT_BYTES: usize = MAX_RESPONSE_BYTES + 8 * 1024 * 1024;
 
 /// The longest command line one invocation may carry, which is the published maximum of the
 /// member that carries it (`InvokeAgentRuntimeCommandRequestBody$command`, `@length` 1..65536;
@@ -151,6 +197,20 @@ impl RuntimeCommandRun {
             COMMAND_COMPLETED
         }
     }
+
+    /// How many bytes this run's answer would carry: both streams together, which is what the
+    /// response-size cap is about ([`MAX_RESPONSE_BYTES`]).
+    #[must_use]
+    pub fn response_bytes(&self) -> usize {
+        self.stdout.len().saturating_add(self.stderr.len())
+    }
+
+    /// Whether this run produced more than one answer may carry, and so is refused rather than
+    /// streamed.
+    #[must_use]
+    pub fn past_the_response_cap(&self) -> bool {
+        self.response_bytes() > MAX_RESPONSE_BYTES
+    }
 }
 
 /// How long one command invocation is allowed: what it asked for, inside the published
@@ -188,10 +248,56 @@ pub struct SessionFilesystem {
     pub directories: BTreeSet<String>,
 }
 
+/// The names a POSIX shell provides as SPECIAL BUILT-IN utilities, which are the shell's own
+/// and name no program a filesystem holds: "break", ":", "continue", ".", "eval", "exec",
+/// "exit", "export", "readonly", "return", "set", "shift", "times", "trap", "unset" (POSIX
+/// XCU, "Special Built-In Utilities").
+///
+/// A command LINE is an argument vector rather than shell text ([`run_runtime_command`]), so the
+/// first word of one names a program to run: a word naming one of these names nothing the
+/// runtime can run at all, because the name belongs to a shell and not to an executable. A
+/// caller that means the built-in invokes a shell explicitly and writes it in that shell's
+/// program.
+const SHELL_SPECIAL_BUILT_INS: [&str; 15] = [
+    "break", ":", "continue", ".", "eval", "exec", "exit", "export", "readonly", "return", "set",
+    "shift", "times", "trap", "unset",
+];
+
+/// What the runtime reports on standard error for a command line whose program it could not
+/// run, which is `execvp`'s own `ENOENT`.
+const NO_SUCH_PROGRAM: &str = "No such file or directory";
+
+/// The status such a command line ends with.
+///
+/// RECORDED: a line naming a program nothing can be executed for writes a diagnostic on
+/// standard error, writes nothing on standard output and the stream closes `COMPLETED` with
+/// this code — the runtime reports the failure of its own attempt to run the line rather than a
+/// shell's command-search status.
+const EXEC_FAILED_EXIT_CODE: i32 = 1;
+
+/// The WORDS `command` names, as POSIX quoting spells an argument vector — and `None` for a
+/// line whose quoting does not close, out of which no vector can be read.
+///
+/// `shell-words` is the maintained reader of that quoting, and the one this workspace reads
+/// every other caller-supplied command line with. Nothing is EXPANDED: a parameter, a
+/// substitution or an operator inside a word stays the characters it is, because the words are
+/// an argument vector and not a program.
+#[must_use]
+fn command_words(command: &str) -> Option<Vec<String>> {
+    ::shell_words::split(command).ok()
+}
+
 /// Perform `command` in the runtime session whose filesystem is `filesystem`, with
 /// `environment` as the environment the runtime gives it, `mounts` as the paths the
 /// deployment's filesystems are mounted at, allowing it `allowed` of the time its own waits
 /// state it took.
+///
+/// The command line is an ARGUMENT VECTOR, not shell text: its words are read with POSIX
+/// quoting ([`command_words`]) and the first of them names the program the runtime runs, with
+/// the words after it as that program's arguments. There is no implicit shell, so nothing in a
+/// word is expanded, split or globbed and no operator in one sequences anything — a caller that
+/// wants a shell's own evaluation names a shell and hands it a program
+/// (`/bin/sh -c '<program>'`), which the session then performs as that shell would.
 ///
 /// `filesystem` is left holding the filesystem as the command left it, so the next call of the
 /// same session reads what this one wrote, walks the directories it made and finds a removal
@@ -219,6 +325,31 @@ pub fn run_runtime_command(
     mounts: &[String],
     allowed: Duration,
 ) -> RuntimeCommandRun {
+    // The vector the line names. A word naming one of the shell's own special built-ins names
+    // no program at all, so nothing is run for it: the runtime reports what its attempt to run
+    // the line came to, and the session's filesystem is left exactly as it was.
+    let words = command_words(command);
+    if let Some(program) = words.as_ref().and_then(|words| words.first()) {
+        if SHELL_SPECIAL_BUILT_INS.contains(&program.as_str()) {
+            return RuntimeCommandRun {
+                stdout: String::new(),
+                stderr: format!("{program}: {NO_SUCH_PROGRAM}\n"),
+                exit_code: EXEC_FAILED_EXIT_CODE,
+                unresolved_program: None,
+                timed_out: false,
+                slept: Duration::ZERO,
+            };
+        }
+    }
+    // The line the session performs: the vector's own words, each quoted so the session reads
+    // back exactly the word the vector holds and expands nothing of it — the one rendering of
+    // an argument vector as a line this workspace uses. A line no vector could be read out of
+    // is handed to the session as it was written, which reports it the way a shell reports a
+    // line it could not read.
+    let line = match words.as_ref() {
+        Some(words) => ::shell_words::join(words.iter().map(String::as_str)),
+        None => command.to_string(),
+    };
     let mut tree = ShellVolume::new(VolumeLimits {
         // What the session's filesystem may hold, which is what the records of a session hold
         // between its calls.
@@ -226,7 +357,12 @@ pub fn run_runtime_command(
         bytes: MAX_COMMAND_TREE_BYTES,
         directories: MAX_COMMAND_DIRECTORIES,
         ..VolumeLimits::default()
-    });
+    })
+    // One COUNTED read of a character device (`head -c <n> /dev/zero`) answers what it asked
+    // for, up to as much as one command of this session may produce at all: an answer of this
+    // API carries up to [`MAX_RESPONSE_BYTES`], so a command reading a block that size out of a
+    // device is a command this runtime performs.
+    .reading_devices_up_to(MAX_PRODUCED_OUTPUT_BYTES);
     tree.add_discarding_device(NULL_DEVICE);
     tree.make_directories(COMMAND_WORKING_DIRECTORY);
     // The filesystems the deployment configures are mounted at the paths it names, so those
@@ -257,6 +393,14 @@ pub fn run_runtime_command(
                 tree_bytes: MAX_COMMAND_TREE_BYTES,
                 command_bytes: MAX_COMMAND_BYTES,
                 sleep_seconds: u64::try_from(MAX_COMMAND_TIMEOUT_SECONDS).unwrap_or(0),
+                // What ONE stage of a pipeline hands the stage after it. As much as one
+                // command may hold at all: the whole point of a pipeline here is to carry a
+                // command's output to the next program, and an answer of this API may carry
+                // up to [`MAX_RESPONSE_BYTES`] of it, so a stage producing that much is one
+                // this runtime performs rather than one the pipe drops. What bounds the SUM
+                // of the live captures, however many a line opens, is the run's own allowance
+                // ([`MAX_PRODUCED_OUTPUT_BYTES`], applied below).
+                substitution_bytes: MAX_PRODUCED_OUTPUT_BYTES,
                 ..Bounds::default()
             },
             output: Some(OutputLimits {
@@ -272,6 +416,11 @@ pub fn run_runtime_command(
     // `stdout` and `stderr` apart — so a diagnostic is kept on the stream it was written to
     // rather than also put on the one console a container's log file is.
     .reporting_both_streams()
+    // What one command may hold for its answer at once, over the whole of one run: the
+    // captures of its pipelines and its substitutions and both streams it writes, together
+    // ([`MAX_PRODUCED_OUTPUT_BYTES`]) — so no form of a caller's line multiplies a ceiling.
+    // The line ceiling above admits a single block that size, and this is what bounds the run.
+    .holding_at_most(MAX_PRODUCED_OUTPUT_BYTES)
     .allowing_time(allowed);
 
     // The programs the CONTAINER provides, which a command naming one of them runs: a runtime
@@ -281,7 +430,7 @@ pub fn run_runtime_command(
         session = session.with_environment_programs(programs);
     }
 
-    let status = session.run(command);
+    let status = session.run(&line);
     let exit_code = session.exit_status().unwrap_or(status);
     let timed_out = session.ended_for_time();
 
@@ -367,7 +516,7 @@ mod tests {
         let mut filesystem = SessionFilesystem::default();
 
         let wrote = run_runtime_command(
-            "echo \"$AGENT_STAGE\" > stage.txt",
+            "/bin/sh -c 'echo \"$AGENT_STAGE\" > stage.txt'",
             PYTHON_RUNTIME,
             &environment,
             &mut filesystem,
@@ -420,7 +569,7 @@ mod tests {
             "case \"a directory the command made\": got {made:?}"
         );
         let under = run_runtime_command(
-            "printf '%s' held > /tmp/kept/note.txt",
+            "/bin/sh -c 'printf %s held > /tmp/kept/note.txt'",
             PYTHON_RUNTIME,
             &environment,
             &mut filesystem,
@@ -470,20 +619,24 @@ mod tests {
         let mounts = vec!["/mnt/ws".to_string(), "/mnt/shared/data".to_string()];
         // (case, the command line, whether it succeeds)
         let rows: [(&str, &str, bool); 4] = [
-            ("a write at a mount's own root", "printf '%s' held > /mnt/ws/note.txt", true),
+            (
+                "a write at a mount's own root",
+                "/bin/sh -c 'printf %s held > /mnt/ws/note.txt'",
+                true,
+            ),
             (
                 "a write under a nested mount path",
-                "printf '%s' held > /mnt/shared/data/note.txt",
+                "/bin/sh -c 'printf %s held > /mnt/shared/data/note.txt'",
                 true,
             ),
             (
                 "a directory made under a mount",
-                "mkdir /mnt/ws/work && printf '%s' held > /mnt/ws/work/note.txt",
+                "/bin/sh -c 'mkdir /mnt/ws/work && printf %s held > /mnt/ws/work/note.txt'",
                 true,
             ),
             (
                 "a write under a path no mount and no command made",
-                "printf '%s' held > /mnt/absent/note.txt",
+                "/bin/sh -c 'printf %s held > /mnt/absent/note.txt'",
                 false,
             ),
         ];
@@ -525,19 +678,20 @@ mod tests {
             ),
             (
                 "a relative path after a change of directory",
-                "mkdir -p /tmp/work && cd /tmp/work && printf '%s' held > note.txt",
+                "/bin/sh -c 'mkdir -p /tmp/work && cd /tmp/work && printf %s held > note.txt'",
                 "",
                 Some("/tmp/work/note.txt"),
             ),
             (
                 "a directory the command made, written under by absolute path",
-                "mkdir -p /tmp/work/deeper && printf '%s' held > /tmp/work/deeper/note.txt",
+                "/bin/sh -c 'mkdir -p /tmp/work/deeper && printf %s held > \
+                 /tmp/work/deeper/note.txt'",
                 "",
                 Some("/tmp/work/deeper/note.txt"),
             ),
             (
                 "a stream sent to the null device",
-                "echo discarded > /dev/null",
+                "/bin/sh -c 'echo discarded > /dev/null'",
                 "",
                 None,
             ),
@@ -723,7 +877,7 @@ mod tests {
         let environment = BTreeMap::new();
         let mut filesystem = SessionFilesystem::default();
         let run = run_runtime_command(
-            "echo before; sleep 30; echo after",
+            "/bin/sh -c 'echo before; sleep 30; echo after'",
             PYTHON_RUNTIME,
             &environment,
             &mut filesystem,
@@ -785,7 +939,7 @@ mod tests {
             Interpreted {
                 case: "a program read on standard input",
                 runtime: PYTHON_RUNTIME,
-                line: "python3 - <<'PROGRAM'\nprint('read-on-stdin')\nPROGRAM\n",
+                line: "/bin/sh -c 'python3 - <<PROGRAM\nprint(\"read-on-stdin\")\nPROGRAM\n'",
                 stdout: "read-on-stdin\n",
                 exit_code: 0,
                 unresolved: None,
@@ -794,8 +948,8 @@ mod tests {
             Interpreted {
                 case: "a program held as a file of the session's filesystem",
                 runtime: PYTHON_RUNTIME,
-                line: "printf '%s\\n' \"print('from-a-file')\" > /tmp/program.py && python3 \
-                       /tmp/program.py",
+                line: "/bin/sh -c \"printf '%s\\n' \\\"print('from-a-file')\\\" > \
+                       /tmp/program.py && python3 /tmp/program.py\"",
                 stdout: "from-a-file\n",
                 exit_code: 0,
                 unresolved: None,
@@ -813,7 +967,8 @@ mod tests {
             Interpreted {
                 case: "a program writing a file of the session's filesystem",
                 runtime: PYTHON_RUNTIME,
-                line: "python3 -c 'open(\"/tmp/mark\", \"w\").write(\"kept\\n\")' && cat /tmp/mark",
+                line: "/bin/sh -c \"python3 -c 'open(\\\"/tmp/mark\\\", \\\"w\\\")\
+                       .write(\\\"kept\\\\n\\\")' && cat /tmp/mark\"",
                 stdout: "kept\n",
                 exit_code: 0,
                 unresolved: None,
@@ -822,7 +977,8 @@ mod tests {
             Interpreted {
                 case: "a program reading the stage before it in a pipeline",
                 runtime: PYTHON_RUNTIME,
-                line: "echo piped | python3 -c 'import sys; print(sys.stdin.read().strip())'",
+                line: "/bin/sh -c \"echo piped | python3 -c 'import sys; \
+                       print(sys.stdin.read().strip())'\"",
                 stdout: "piped\n",
                 exit_code: 0,
                 unresolved: None,
@@ -887,6 +1043,285 @@ mod tests {
                     "case {case:?}: expected nothing left in the session's filesystem, got \
                      {files:?}"
                 ),
+            }
+        }
+    }
+
+    /// RULE: a command LINE is an argument vector, not shell text: its words name the program
+    /// the runtime runs and that program's arguments, so nothing in a word is expanded, split
+    /// or globbed and no operator in one sequences a second command — and a word naming one of
+    /// the shell's own special built-ins names nothing executable at all, so the line did not
+    /// run.
+    ///
+    /// The rows span what the rule generalises over: what a word carries that a shell would
+    /// have read (a parameter, an operator, a pattern, a quote), whether the line names a shell
+    /// explicitly, and whether the program it names is executable at all.
+    #[test]
+    fn a_command_line_is_an_argument_vector_and_not_shell_text() {
+        let environment: BTreeMap<String, String> =
+            [("AGENT_STAGE".to_string(), "probe".to_string())]
+                .into_iter()
+                .collect();
+        // (case, the command line, what it wrote to standard output, its status)
+        let rows: [(&str, &str, &str, i32); 7] = [
+            (
+                "a word spelling a parameter",
+                "echo \"$AGENT_STAGE\"",
+                "$AGENT_STAGE\n",
+                0,
+            ),
+            (
+                "the same parameter inside an explicit shell's program",
+                "/bin/sh -c 'echo \"$AGENT_STAGE\"'",
+                "probe\n",
+                0,
+            ),
+            (
+                "a word carrying a sequencing operator",
+                "echo first ';' echo second",
+                "first ; echo second\n",
+                0,
+            ),
+            (
+                "a word carrying a redirection operator",
+                "echo kept '>' /tmp/never.txt",
+                "kept > /tmp/never.txt\n",
+                0,
+            ),
+            (
+                "a word carrying a pathname pattern",
+                "echo '*'",
+                "*\n",
+                0,
+            ),
+            (
+                // One character, and one of the shell's own special built-ins: nothing of the
+                // runtime is executable under that name.
+                "a word naming a shell special built-in",
+                ":",
+                "",
+                EXEC_FAILED_EXIT_CODE,
+            ),
+            (
+                "another special built-in, with operands after it",
+                "export FOO=bar",
+                "",
+                EXEC_FAILED_EXIT_CODE,
+            ),
+        ];
+        for (case, line, stdout, exit_code) in rows {
+            let mut filesystem = SessionFilesystem::default();
+            let run = run_runtime_command(
+                line,
+                PYTHON_RUNTIME,
+                &environment,
+                &mut filesystem,
+                &[],
+                allowed_command_time(Some(60)),
+            );
+            assert_eq!(
+                (run.stdout.as_str(), run.exit_code),
+                (stdout, exit_code),
+                "case {case:?}: expected {stdout:?} and exit {exit_code}, got {run:?}"
+            );
+            assert_eq!(
+                run.unresolved_program, None,
+                "case {case:?}: the line named something the runtime understands, got {run:?}"
+            );
+            assert!(
+                filesystem.files.is_empty(),
+                "case {case:?}: no operator of a word reached the filesystem, got {:?}",
+                filesystem.files
+            );
+            // A line that did not run says so on standard error rather than silently.
+            assert_eq!(
+                !run.stderr.is_empty(),
+                exit_code == EXEC_FAILED_EXIT_CODE,
+                "case {case:?}: expected a diagnostic exactly for a line that did not run, got \
+                 {run:?}"
+            );
+        }
+    }
+
+    /// RULE: what a command wrote is carried WHOLE, however many bytes it comes to and whatever
+    /// lines it arrives in — up to what one answer may carry ([`MAX_RESPONSE_BYTES`]), past
+    /// which the run is reported by its own total instead.
+    ///
+    /// The rows span the sizes the rule generalises over: a short block, a block far past what
+    /// one line of a log would carry, and one past the device-block size a read of a character
+    /// device would otherwise have stopped at.
+    #[test]
+    fn a_commands_whole_output_is_carried_however_many_bytes_it_comes_to() {
+        let environment = BTreeMap::new();
+        // (case, how many bytes the command writes)
+        let rows: [(&str, usize); 3] = [
+            ("a short block", 1_024),
+            ("a block past the longest line a log carries", 512 * 1024),
+            ("a block past one device read", 1_000_000),
+        ];
+        for (case, bytes) in rows {
+            let mut filesystem = SessionFilesystem::default();
+            let run = run_runtime_command(
+                &format!("/bin/sh -c 'head -c {bytes} /dev/zero | tr \"\\0\" a'"),
+                PYTHON_RUNTIME,
+                &environment,
+                &mut filesystem,
+                &[],
+                allowed_command_time(Some(600)),
+            );
+            assert_eq!(
+                (run.stdout.len(), run.exit_code, run.stderr.as_str()),
+                (bytes, 0, ""),
+                "case {case:?}: expected {bytes} bytes and a success, got {} bytes / exit {} / \
+                 {:?}",
+                run.stdout.len(),
+                run.exit_code,
+                run.stderr
+            );
+            assert!(
+                run.stdout.bytes().all(|byte| byte == b'a'),
+                "case {case:?}: expected the bytes the command wrote"
+            );
+            assert!(
+                !run.past_the_response_cap(),
+                "case {case:?}: a block inside the cap is answered rather than refused"
+            );
+        }
+    }
+
+    /// RULE: a run whose two streams come to more than one answer may carry is past the cap,
+    /// and the sentence it is refused with states the total the run came to beside the
+    /// published maximum.
+    ///
+    /// The rows span the bound: well inside it, the published maximum itself, one byte past it
+    /// and the two streams TOGETHER passing it while neither does alone. Each row's streams are
+    /// built at their real lengths, so what is asserted is the run's own reading of them.
+    #[test]
+    fn a_run_past_the_response_cap_is_reported_by_its_own_total() {
+        // (case, the bytes on standard output, the bytes on standard error, past the cap)
+        let rows: [(&str, usize, usize, bool); 5] = [
+            ("well inside the cap", 1_024, 0, false),
+            ("the published maximum itself", MAX_RESPONSE_BYTES, 0, false),
+            ("one byte past the maximum", MAX_RESPONSE_BYTES + 1, 0, true),
+            (
+                "the maximum, with one byte on the other stream",
+                MAX_RESPONSE_BYTES,
+                1,
+                true,
+            ),
+            (
+                "neither stream past it alone, together one byte past it",
+                MAX_RESPONSE_BYTES / 2 + 1,
+                MAX_RESPONSE_BYTES / 2,
+                true,
+            ),
+        ];
+        for (case, stdout, stderr, past) in rows {
+            let run = RuntimeCommandRun {
+                stdout: "a".repeat(stdout),
+                stderr: "e".repeat(stderr),
+                exit_code: 0,
+                unresolved_program: None,
+                timed_out: false,
+                slept: Duration::ZERO,
+            };
+            let total = stdout.saturating_add(stderr);
+            assert_eq!(
+                run.response_bytes(),
+                total,
+                "case {case:?}: the total an answer would carry is both streams together"
+            );
+            assert_eq!(
+                run.past_the_response_cap(),
+                past,
+                "case {case:?}: expected past={past} for a total of {total}"
+            );
+            assert_eq!(
+                response_past_the_cap_message(run.response_bytes()),
+                format!(
+                    "Total response size of {total} bytes exceeds the maximum allowed size of \
+                     104857600 bytes"
+                ),
+                "case {case:?}: got {:?}",
+                response_past_the_cap_message(run.response_bytes())
+            );
+        }
+    }
+
+    /// RULE: the session's storage holds no name longer than the filesystem's own `NAME_MAX`,
+    /// counted in BYTES: a command creating one is refused by the mount with the
+    /// `ENAMETOOLONG` diagnostic the utility words for it, a non-zero status, and nothing
+    /// created — while a name inside the bound is created.
+    ///
+    /// The rows span the unit the length is counted in and both sides of the bound (source:
+    /// `crate::state` mounts the session's storage over the shared tree, whose bound is
+    /// `service_common::posix_shell_volume::MAX_NAME_BYTES`).
+    #[test]
+    fn session_storage_holds_no_name_past_the_byte_limit() {
+        let environment = BTreeMap::new();
+        let mounts = vec![COMMAND_WORKING_DIRECTORY.to_string()];
+        // (case, the name, whether the directory is created)
+        let rows: [(&str, String, bool); 4] = [
+            ("255 ASCII bytes", "a".repeat(255), true),
+            ("256 ASCII bytes", "a".repeat(256), false),
+            (
+                // 127 two-byte characters and one ASCII character: 255 bytes, 128 characters.
+                "255 bytes as two-byte characters",
+                format!("{}z", "\u{e9}".repeat(127)),
+                true,
+            ),
+            (
+                // 128 two-byte characters: 256 bytes.
+                "256 bytes as two-byte characters",
+                "\u{e9}".repeat(128),
+                false,
+            ),
+        ];
+        for (case, name, created) in rows {
+            let mut filesystem = SessionFilesystem::default();
+            let path = format!("{COMMAND_WORKING_DIRECTORY}/{name}");
+            let run = run_runtime_command(
+                &format!("mkdir {path}"),
+                PYTHON_RUNTIME,
+                &environment,
+                &mut filesystem,
+                &mounts,
+                allowed_command_time(Some(30)),
+            );
+            assert_eq!(
+                run.exit_code == 0,
+                created,
+                "case {case:?}: expected created={created} for a name of {} bytes, got {run:?}",
+                name.len()
+            );
+            assert_eq!(
+                run.status(),
+                COMMAND_COMPLETED,
+                "case {case:?}: the command reached its own end either way, got {run:?}"
+            );
+            if created {
+                assert_eq!(
+                    (run.stdout.as_str(), run.stderr.as_str()),
+                    ("", ""),
+                    "case {case:?}: a created directory is made quietly, got {run:?}"
+                );
+                assert!(
+                    filesystem.directories.contains(&path),
+                    "case {case:?}: expected the directory in the session's filesystem, got {:?}",
+                    filesystem.directories
+                );
+            } else {
+                assert_eq!(
+                    run.stderr,
+                    format!("mkdir: cannot create directory '{path}': File name too long\n"),
+                    "case {case:?}: expected the mount's own diagnostic, got {:?}",
+                    run.stderr
+                );
+                assert!(
+                    !filesystem.directories.contains(&path),
+                    "case {case:?}: expected nothing created, got {:?}",
+                    filesystem.directories
+                );
             }
         }
     }

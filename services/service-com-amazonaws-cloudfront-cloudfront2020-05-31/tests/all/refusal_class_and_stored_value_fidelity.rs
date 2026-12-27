@@ -27,9 +27,10 @@
 //!   against the version THAT resource stands at: publishing one that was DELETED stands at no
 //!   version at all, so the refusal is about the version that is not valid for the resource
 //!   (`InvalidIfMatchVersion`, 400) rather than a precondition it could compare;
-//! * the request-validation sentence states a value only where one was supplied: a member that
-//!   is ABSENT from a document the request DID carry is reported as `Value at '<member>' failed
-//!   to satisfy constraint: Member must not be null`, with no token between `Value` and `at`.
+//! * the request-validation sentence states the value a clause is about: a member that is
+//!   ABSENT is reported as `Value null at '<member>' failed to satisfy constraint: Member must
+//!   not be null`, except where the member's shape is `@sensitive` and its value is withheld,
+//!   where the clause states no value at all.
 //!
 //! The rows of each table differ along what its rule generalises over: the FORM of the value a
 //! reference member carries and which behaviour of the configuration carries it; which of the
@@ -630,12 +631,12 @@ async fn a_public_key_reads_back_its_material_byte_for_byte() {
 // A conditional mutation resolves its resource first
 // ---------------------------------------------------------------------------
 
-/// RULE: a conditional mutation of a connection function weighs the version its `If-Match`
-/// states against the version THAT function stands at — so publishing one that was DELETED
-/// reports the version that is not valid for the resource rather than a precondition it could
-/// compare, at the version the caller really read as much as at one no function ever stood at.
+/// RULE: a conditional mutation of a connection function resolves THAT function before it
+/// weighs the version its `If-Match` states — so publishing one that was DELETED reports the
+/// entity as not found rather than a verdict on the header, at the version the caller really
+/// read as much as at one no function ever stood at.
 #[tokio::test]
-async fn publishing_a_deleted_connection_function_reports_no_valid_version() {
+async fn publishing_a_deleted_connection_function_reports_the_entity_as_not_found() {
     let router = emulator();
     let kvs_arn = key_value_store_arn(&router, "refusal_class_store").await;
     let table = connection_function_table(&kvs_arn);
@@ -665,7 +666,7 @@ async fn publishing_a_deleted_connection_function_reports_no_valid_version() {
     );
 
     // The version the caller really read, and one that is well formed and was never this
-    // function's: the function stands at no version either way, which is what the refusal has
+    // function's: the function is not there either way, which is what the refusal has
     // to say.
     for (case, if_match) in [
         ("the version the create handed back", etag.as_str()),
@@ -673,20 +674,20 @@ async fn publishing_a_deleted_connection_function_reports_no_valid_version() {
     ] {
         let republish = publish_connection_function(&router, &id, if_match).await;
         assert_eq!(
-            republish.status, 400,
-            "case {case}: expected HTTP 400 publishing the deleted function, got {} with {}",
+            republish.status, 404,
+            "case {case}: expected HTTP 404 publishing the deleted function, got {} with {}",
             republish.status, republish.raw
         );
         assert_eq!(
             republish.error_code(),
-            "InvalidIfMatchVersion",
-            "case {case}: expected InvalidIfMatchVersion, got {:?} in {}",
+            "EntityNotFound",
+            "case {case}: expected EntityNotFound, got {:?} in {}",
             republish.error_code(),
             republish.raw
         );
         assert_eq!(
             message(&republish),
-            "The If-Match version is missing or not valid for the resource.",
+            "The specified connection function does not exist.",
             "case {case}: expected the sentence this refusal carries, got {}",
             republish.raw
         );
@@ -696,6 +697,32 @@ async fn publishing_a_deleted_connection_function_reports_no_valid_version() {
 // ---------------------------------------------------------------------------
 // An absent member states no value
 // ---------------------------------------------------------------------------
+
+/// A `DistributionConfig` carrying TWO Amazon S3 origins, the second of which states an
+/// `S3OriginConfig` element with no `OriginAccessIdentity` child at all — the one member that
+/// element declares `@required`
+/// (`smithy_query(query="shape",shape="S3OriginConfig")`). Every other member a complete
+/// configuration needs is stated, so the absent one is the only violation the boundary reports.
+fn two_origin_distribution_config(reference: &str) -> String {
+    format!(
+        "<DistributionConfig xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
+         <CallerReference>{reference}</CallerReference>\
+         <Origins><Quantity>2</Quantity><Items>\
+         <Origin><Id>origin-0</Id><DomainName>origin-0.example.com</DomainName>\
+         <S3OriginConfig><OriginAccessIdentity></OriginAccessIdentity></S3OriginConfig></Origin>\
+         <Origin><Id>origin-1</Id><DomainName>origin-1.example.com</DomainName>\
+         <S3OriginConfig></S3OriginConfig></Origin>\
+         </Items></Origins>\
+         <DefaultCacheBehavior><TargetOriginId>origin-0</TargetOriginId>\
+         <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
+         <ForwardedValues><QueryString>false</QueryString>\
+         <Cookies><Forward>none</Forward></Cookies></ForwardedValues>\
+         <MinTTL>0</MinTTL></DefaultCacheBehavior>\
+         <Comment>for {reference}</Comment>\
+         <PriceClass>PriceClass_All</PriceClass><Enabled>true</Enabled>\
+         </DistributionConfig>"
+    )
+}
 
 /// One request that leaves a required member out: what it is a case of, where it is sent, the
 /// document it carries, and the member the refusal must name.
@@ -708,18 +735,24 @@ struct AbsentMember {
     if_match: Option<String>,
     /// The member path the validation sentence states, as the boundary spells it.
     member: &'static str,
+    /// Whether the sentence states the `null` standing for the value the request never sent —
+    /// false for a member whose value this API withholds whatever the request carried.
+    states_null: bool,
 }
 
 /// RULE: the request-validation sentence states the value a clause is about before the member
-/// it is about, and a member that is ABSENT carried no value to state — so it is reported as
-/// `Value at '<member>' failed to satisfy constraint: Member must not be null`, with nothing
-/// between `Value` and `at`, whatever the member and whichever document it belongs to.
+/// it is about, and the value of an ABSENT member is `null` — so it is reported as
+/// `Value null at '<member>' failed to satisfy constraint: Member must not be null`, whatever
+/// the member and whichever document it belongs to; the one exception is a member whose shape
+/// the model marks `@sensitive`, whose value no answer of this API states, so the clause about
+/// it states none at all.
 ///
 /// The rows differ along which required member the request leaves out and how deep it sits:
-/// `UpdateFunction`'s own `FunctionCode` (the whole point of the call), a member of a nested
-/// element, and a member of the payload itself.
+/// `UpdateFunction`'s own `FunctionCode` (the whole point of the call, and the one sensitive
+/// member of this request), a member of a nested element, a member of the payload itself, and a
+/// member nested under an INDEX of a list the payload carries.
 #[tokio::test]
-async fn an_absent_member_is_reported_with_no_value_at_all() {
+async fn an_absent_member_states_the_null_it_carried() {
     let router = emulator();
     let kvs_arn = key_value_store_arn(&router, "absent_member_store").await;
     let table = function_table(&kvs_arn);
@@ -748,6 +781,7 @@ async fn an_absent_member_is_reported_with_no_value_at_all() {
             ),
             if_match: Some(etag.clone()),
             member: "functionCode",
+            states_null: false,
         },
         AbsentMember {
             case: "UpdateFunction whose configuration states no comment",
@@ -763,6 +797,7 @@ async fn an_absent_member_is_reported_with_no_value_at_all() {
             ),
             if_match: Some(etag.clone()),
             member: "functionConfig.comment",
+            states_null: true,
         },
         AbsentMember {
             case: "UpdateFunction carrying no FunctionConfig element at all",
@@ -776,6 +811,19 @@ async fn an_absent_member_is_reported_with_no_value_at_all() {
             ),
             if_match: Some(etag.clone()),
             member: "functionConfig",
+            states_null: true,
+        },
+        AbsentMember {
+            case: "CreateDistribution whose second origin states no OriginAccessIdentity",
+            method: "POST",
+            path: format!("/{API_VERSION}/distribution"),
+            body: two_origin_distribution_config("absent-member-origins"),
+            if_match: None,
+            // The INDEX comes from the submitted document and is spelled by the boundary,
+            // which numbers the items of a list from one.
+            member: "distributionConfig.origins.items.2.member.s3OriginConfig.\
+                     originAccessIdentity",
+            states_null: true,
         },
     ];
 
@@ -787,6 +835,7 @@ async fn an_absent_member_is_reported_with_no_value_at_all() {
             body,
             if_match,
             member,
+            states_null,
         } = row;
         let answer = call(&router, method, &path, Some(&body), if_match.as_deref()).await;
         assert_eq!(
@@ -802,8 +851,9 @@ async fn an_absent_member_is_reported_with_no_value_at_all() {
             answer.raw
         );
         let expected = format!(
-            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-             Member must not be null"
+            "1 validation error detected: Value {}at '{member}' failed to satisfy constraint: \
+             Member must not be null",
+            if states_null { "null " } else { "" }
         );
         let actual = message(&answer);
         assert_eq!(

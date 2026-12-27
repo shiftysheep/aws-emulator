@@ -1,29 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An `Fn::GetAtt` reading a property a resource type's schema marks WRITE-ONLY, end to end
-//! over the awsQuery wire.
+//! An `Fn::GetAtt` reading a property a resource type's schema CARRIES and no read of the
+//! resource answers, end to end over the awsQuery wire.
 //!
 //! RULE: `Fn::GetAtt` "returns the value of an attribute from a resource in the template", and
-//! a property a type's schema lists under `writeOnlyProperties` is an input its create carries
-//! and no value any read of the resource answers — so it is no attribute of the type and a read
-//! of one can never resolve, whatever the declaration states for it. CloudFormation cannot
-//! carry such a deployment through: the stack reports `Attribute '<name>' does not exist.` and
-//! rolls back. The sentence is its own, and a DIFFERENT one from the sentence for a name the
-//! schema does not carry at all (`Requested attribute <name> does not exist in schema for
-//! <type>`): the schema HAS a write-only property, so what does not exist is the attribute.
+//! a property a type's schema carries that no read of the resource answers is no attribute of
+//! the type — a read of one can never resolve, whatever the declaration states for it — so
+//! CloudFormation cannot carry such a deployment through: the stack reports it and rolls back.
+//! WHICH sentence it reports depends on what the schema says about the property: one its
+//! `writeOnlyProperties` names must be a read-only property of that type (`Requested attribute
+//! <name> must be a readonly property in schema for <type>`), while one the schema merely
+//! carries among its properties has no such ATTRIBUTE (`Attribute '<name>' does not exist.`).
+//! Both differ from the sentence for a name the schema does not carry at all (`Requested
+//! attribute <name> does not exist in schema for <type>`).
 //!
-//! The rows span what the rule generalises over: WHICH write-only property is read (each of the
+//! The rows span what the rule generalises over: WHICH unreadable property is read (each of the
 //! three an `AWS::SSM::Parameter` carries), whether the declaration STATES that property,
 //! the SPELLING of the read (`Fn::GetAtt` in both its forms and the `${Logical.Attribute}` of
 //! an `Fn::Sub`, "which is an `Fn::GetAtt` by another spelling") — and, as the controls, the
 //! two properties of a parameter a read DOES answer, and a name the schema does not carry at
-//! all, which is reported in the other sentence.
+//! all, which is reported in the third sentence.
 //!
-//! The write-only set under test is `AWS::SSM::Parameter`'s, which
-//! `state::template::write_only_properties` records from that type's schema: the description,
-//! the allowed pattern and the tier all travel to `PutParameter` and are answered by no
-//! attribute, while its `Type` and `Value` are the two properties a read of a parameter
-//! reports.
+//! The set under test is `AWS::SSM::Parameter`'s, which
+//! `state::template::unreadable_schema_properties` records from that type's schema: the
+//! description, the allowed pattern and the tier all travel to `PutParameter` and are answered
+//! by no attribute, while its `Type` and `Value` are the two properties a read of a parameter
+//! reports. That schema declares no `writeOnlyProperties` at all, which is why a read of one of
+//! the three is reported in the sentence that says the attribute does not exist.
 
 use serde_json::{json, Value};
 
@@ -37,9 +40,10 @@ const LOGICAL_ID: &str = "Param";
 /// The type whose write-only set the rows are about.
 const PARAMETER_TYPE: &str = "AWS::SSM::Parameter";
 
-/// How CloudFormation reports a read of a property the schema marks write-only, and how it
-/// reports one of a name the schema does not carry at all. Written out here rather than read
-/// off the emulator's own formatters, so the assertions pin both wordings.
+/// How CloudFormation reports a read of a property the schema carries and marks neither
+/// read-only nor write-only, and how it reports one of a name the schema does not carry at all.
+/// Written out here rather than read off the emulator's own formatters, so the assertions pin
+/// both wordings.
 fn write_only_attribute(attribute: &str) -> String {
     format!("Attribute '{attribute}' does not exist.")
 }

@@ -689,24 +689,6 @@ pub fn names_custom_certificate(certificate: Option<&ViewerCertificate>) -> bool
     acm || iam
 }
 
-/// Whether anything a distribution-tenant call has to hand provides a TLS certificate for the
-/// domains that tenant claims: a certificate its `Customizations` name, or a custom
-/// certificate on the multi-tenant distribution it sits under.
-///
-/// This is the question the sentence for a domain nothing proves ENUMERATES
-/// ([`MISSING_CERTIFICATE_FOR_DOMAIN_MESSAGE`] — "at least one certificate in the distribution
-/// tenant or distribution, or … a managed certificate request"), so it is what decides WHICH
-/// of the two refusals that condition carries: with none of the three present the caller is
-/// told the requirement it has not met, and with one of them present the refusal is about the
-/// DOMAIN, which the certificate it holds validates nothing for.
-pub fn names_a_certificate(
-    customizations: Option<&Customizations>,
-    distribution_certificate: Option<&ViewerCertificate>,
-) -> bool {
-    customizations.is_some_and(|customizations| customizations.certificate.is_some())
-        || names_custom_certificate(distribution_certificate)
-}
-
 /// The refusal a submitted configuration carries BY ITSELF, with nothing of the store or of
 /// another service read: the quantity agreements ([`config_quantity_mismatch`]), the ports its
 /// origins name ([`origin_port_refusal`]), the per-list quotas ([`config_limit_exceeded`]) and
@@ -2701,9 +2683,10 @@ pub fn domain_ownership_unverified() -> crate::ops::types::InvalidArgument {
 /// anything about the domain string submitted, so the sentence names no domain, no
 /// certificate ARN and no tenant.
 ///
-/// The one sentence for that condition wherever the tenant surface reaches it: a tenant
-/// create or update claiming a domain nothing proves, and a domain-conflict listing whose
-/// domain control validation resource carries no covering certificate.
+/// The sentence of the DOMAIN-CONFLICT listing, whose `DomainControlValidationResource` is
+/// what has to carry one of those three ([`crate::ops::list_domain_conflicts`]). A tenant
+/// create or update that brings nothing able to serve the domain it claims is refused about the
+/// DOMAIN instead ([`INVALID_DOMAIN_NAME_MESSAGE`]).
 pub const MISSING_CERTIFICATE_FOR_DOMAIN_MESSAGE: &str =
     "There must be at least one certificate in the distribution tenant or distribution, or \
      there must be a managed certificate request";
@@ -2717,29 +2700,33 @@ pub fn missing_certificate_for_domain() -> crate::ops::types::InvalidArgument {
 }
 
 /// The sentence CloudFront refuses a distribution tenant write that claims a domain the
-/// account's control of which this service cannot see proven, where a certificate for the
-/// tenant's viewers IS attached: the certificate can be presented, so what is left unproven is
-/// the DOMAIN, and the sentence states the requirement it has not met — a domain "that was
-/// previously validated". The whole text is fixed, so neither the domain claimed nor the
-/// certificate attached reaches any part of it. Recorded behaviour.
+/// account's control of which this service cannot see proven, where the certificate the call
+/// brings CAN be presented for that name but establishes nothing about it — an imported one,
+/// which Certificate Manager validated no domain for: the certificate is usable, so what is
+/// left unproven is the DOMAIN, and the sentence states the requirement it has not met, a
+/// domain "that was previously validated". The whole text is fixed, so neither the domain
+/// claimed nor the certificate attached reaches any part of it. Recorded behaviour.
 pub const UNVALIDATED_DOMAIN_MESSAGE: &str =
     "The specified domain isn't valid. Specify a domain that was previously validated and try \
      again.";
 
 /// The modelled `InvalidArgument` (HTTP 400) for a domain the account's control of which is
-/// not proven ([`UNVALIDATED_DOMAIN_MESSAGE`]).
+/// not proven, under a certificate CloudFront can present for it
+/// ([`UNVALIDATED_DOMAIN_MESSAGE`]).
 pub fn unvalidated_domain() -> crate::ops::types::InvalidArgument {
     crate::ops::types::InvalidArgument {
         message: Some(UNVALIDATED_DOMAIN_MESSAGE.to_string()),
     }
 }
 
-/// The sentence CloudFront refuses a value that is no domain name at all with: the condition
-/// is a property of the value submitted rather than of the account's certificates, so the
-/// sentence states that and names the value nowhere. Recorded behaviour.
+/// The sentence CloudFront refuses a distribution tenant write over a domain nothing it brings
+/// can SERVE with: the DOMAIN is what the refusal is about, so the sentence states that the
+/// request's domain name is not one and names neither the domain submitted nor any
+/// certificate. The whole text is fixed. Recorded behaviour.
 pub const INVALID_DOMAIN_NAME_MESSAGE: &str = "The request contains an invalid domain name.";
 
-/// The modelled `InvalidArgument` (HTTP 400) for a value that is no domain name at all.
+/// The modelled `InvalidArgument` (HTTP 400) for a domain nothing the call brings can serve
+/// ([`INVALID_DOMAIN_NAME_MESSAGE`]).
 pub fn invalid_domain_name() -> crate::ops::types::InvalidArgument {
     crate::ops::types::InvalidArgument {
         message: Some(INVALID_DOMAIN_NAME_MESSAGE.to_string()),

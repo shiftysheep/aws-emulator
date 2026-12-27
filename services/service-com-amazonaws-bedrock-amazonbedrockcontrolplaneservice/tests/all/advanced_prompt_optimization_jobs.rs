@@ -547,20 +547,22 @@ async fn an_identifier_no_stored_job_answers_to_is_refused() {
     let arn = created.text("jobArn");
     let id = job_id_of(&arn);
 
-    // Rows span the ways an identifier can name no stored job: a bare id never minted, the
-    // ARN of that id, and a stored job's bare id addressed in another region (the ARN a bare
-    // id completes to carries the region). The member documents BOTH spellings as ways to
-    // address the job, so each of them naming no stored job is the job being missing, in the
-    // service's own fixed wording for this family. An ARN naming ANOTHER region is not one
-    // of them: it names no job this endpoint serves at all and is refused as an invalid ARN
-    // before the lookup (the rows below the loop).
+    // Rows span the ways an identifier can name no stored job: a bare id never minted and a
+    // stored job's bare id addressed in another region (the ARN a bare id completes to carries
+    // the region). The member documents BOTH spellings as ways to address the job, and a BARE
+    // id is resolved within this account, so one naming no stored job is the job being missing,
+    // in the service's own fixed wording for this family. The ARN spelling is not one of them:
+    // this service mints a job's ARN for the account that submitted the job, so an ARN carrying
+    // an id this account's endpoint never issued names somebody else's job and is refused as
+    // that, before the lookup (`crate::cross_account_resource_arns`; the row below the loop).
+    // An ARN naming ANOTHER region is not one of them either: it names no job this endpoint
+    // serves at all and is refused as an invalid ARN (the rows further below).
     let other_region = "eu-central-1";
     let unknown_id = "aaaaaaaaaaaa";
     let unknown_arn =
         format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:advanced-prompt-optimization-job/{unknown_id}");
     let rows: Vec<(&str, &str, String)> = vec![
         ("a bare id never minted", REGION, unknown_id.to_string()),
-        ("the ARN of that id", REGION, unknown_arn),
         (
             "a stored job's bare id in another region",
             other_region,
@@ -587,6 +589,20 @@ async fn an_identifier_no_stored_job_answers_to_is_refused() {
             read.body
         );
     }
+
+    // The ARN of an id this account's endpoint never issued: a job ARN is a name this service
+    // minted for the account that submitted the job, so one carrying an unissued id names a job
+    // of another account and is refused as that rather than reported as a job that is not
+    // there.
+    let unissued = get_in_region(&emu, REGION, &unknown_arn).await;
+    assert_eq!(
+        (unissued.status, unissued.error.as_deref()),
+        (403, Some("AccessDeniedException")),
+        "case the ARN of an id never issued: the ARN is attributed before the lookup, got {} \
+         {:?}",
+        unissued.status,
+        unissued.body
+    );
 
     // An `advanced-prompt-optimization-job` ARN whose region field is not the one the
     // request addresses names no job this endpoint serves, so it is refused as an ARN this

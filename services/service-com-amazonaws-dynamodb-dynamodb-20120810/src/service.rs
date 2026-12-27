@@ -388,7 +388,9 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///
 /// * `returnValues` states `ReturnValue`
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` gives
-///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in a different order;
+///   `NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`) in a different order AND with the
+///   updated-new value spelled `UPDATE_NEW` — one letter short of the spelling the enum
+///   declares and the API accepts, which is the spelling this check's own sentence carries;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
 ///   gives `AND OR`), in that declaration order — which is not the order the generic request
@@ -409,7 +411,7 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
     (
         "returnValues",
-        StatedEnumSets::one(&["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATED_NEW", "NONE"]),
+        StatedEnumSets::one(&["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"]),
         CheckedEnumClause::RequirementAlone,
     ),
     (
@@ -462,10 +464,9 @@ impl StatedEnumSets {
 /// and the form that operation's clause about it takes.
 ///
 /// The form follows the OPERATION, exactly as the form of a clause about a declared bound
-/// does ([`CLAUSE_FORMS`]): the legacy combining member of a single-item DELETE and of the
-/// KEYED read are recorded naming the member path and the rejected value, while the same
-/// member of a write that states its intent through it, and of the table WALK that narrows
-/// its result with it, is recorded as the requirement alone. Nothing in the model
+/// does ([`CLAUSE_FORMS`]): the legacy combining member of every SINGLE-ITEM WRITE and of the
+/// KEYED read is recorded naming the member path and the rejected value, while the table WALK
+/// that narrows its result with it is recorded as the requirement alone. Nothing in the model
 /// distinguishes them — one member, one trait, two sentences — so this is the only place the
 /// difference is recorded, and an operation later observed to state another form is a row
 /// here.
@@ -475,16 +476,21 @@ const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
     ("DeleteItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     ("PutItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     ("Query", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
+    (
+        "UpdateItem",
+        COMBINING_MEMBER,
+        CheckedEnumClause::PathAndValue,
+    ),
 ];
 
 /// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
 /// members-and-forms the refusal of that operation reads them off.
 ///
-/// The single-item PUT is recorded in the value-echoing form beside the single-item DELETE and
-/// the keyed read: a request whose combining member carries a value outside its set is answered
+/// The single-item writes are recorded in the value-echoing form beside the keyed read: a
+/// request whose combining member carries a value outside its set is answered
 /// `Value '<v>' at 'conditionalOperator' …` over the set that form publishes, so a caller reads
-/// out of the message which value of which member was refused. The single-item UPDATE and the
-/// table WALK are the two surfaces recorded stating the requirement alone.
+/// out of the message which value of which member was refused. The table WALK is the surface
+/// recorded stating the requirement alone.
 fn checked_enum_overrides(operation: &str) -> Vec<(&'static str, CheckedEnumClause)> {
     CHECKED_ENUM_CLAUSE_OVERRIDES
         .iter()
@@ -2354,8 +2360,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                 ctx.parts(),
                 &answered,
             );
-            // And where what the request's outcome WAS is counted: the items a read returned
-            // and the writes a condition turned down, settled under the store's lock and
+            // And where what the request's outcome WAS is counted: the items a read returned,
+            // the writes a condition turned down and the item-level requests a transaction's
+            // hold on the item turned down, settled under the store's lock and
             // published with it released ([`crate::state::request_outcome_metrics`]).
             crate::state::publish_pending_request_outcomes(&*self.engine);
             // And the account's own refusal count, for an answer that turned the request
@@ -3218,9 +3225,14 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // whichever operation was served, EXCEPT a clause about one of the members the operations
     // whose refusals are not aggregated state bare ([`UNAGGREGATED_REFUSAL_OPERATIONS`],
     // [`UNAGGREGATED_REFUSAL_MEMBERS`]).
+    //
+    // Asked over the clauses the refusal STATES rather than over every violation the request
+    // was found to have: the envelope reports what the message reports ([`validation_message`]),
+    // so a finding this refusal drops — a member read past the walk, a parameter the operation
+    // words itself — decides no envelope for the one clause that is left.
     if let [clause] = clauses.as_slice() {
-        if (all_service_checked_enums(violations) && served_states_clause_bare())
-            || all_bare_enum_members(violations, &enums.bare)
+        if (all_service_checked_enums(&reported_form) && served_states_clause_bare())
+            || all_bare_enum_members(&reported_form, &enums.bare)
             || (served_states_unaggregated_refusals()
                 && reported
                     .iter()
@@ -3407,6 +3419,17 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
 /// entry). Nothing about the model distinguishes them, so the operation is read off the served
 /// request rather than guessed from the members violated.
 ///
+/// The PAGED READS are two more: their clauses are observed in the order their own inputs
+/// declare their members — `TableName`, `IndexName`, `Select`, `AttributesToGet`, `Limit`,
+/// `ConsistentRead`, `KeyConditions`, `QueryFilter`, `ConditionalOperator`, `ScanIndexForward`,
+/// `ExclusiveStartKey`, `ReturnConsumedCapacity`, …
+/// (`smithy_query(query="operation", operation="Query")`, and the same order over the walk's
+/// own members) — so a request whose table name breaks the form that member takes beside a
+/// capacity member outside its set is told about the NAME first. They need rows of their own
+/// because the single-item writes state the same two members the other way round
+/// ([`STATED_MEMBER_ORDERS`]'s item-request entry), whose row would otherwise be the one that
+/// names every member such a refusal reports.
+///
 /// The order itself is read off the generated input SCHEMA the validating walk reads its
 /// bounds off ([`declared_member_order`]), never off a second transcription of the model: a
 /// member the model adds or reorders moves here at once. Only an order that is NOT the
@@ -3415,8 +3438,11 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
 /// Consulted before that table, and only where it names every violated member, so an
 /// operation here states the shared table's order for a refusal this row does not cover.
 /// `tests/all/validation_envelope_member_forms.rs` reads the two orders back side by side.
-const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
-    &[("GetItem", crate::ops::types::GET_ITEM_INPUT_SCHEMA)];
+const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] = &[
+    ("GetItem", crate::ops::types::GET_ITEM_INPUT_SCHEMA),
+    ("Query", crate::ops::types::QUERY_INPUT_SCHEMA),
+    ("Scan", crate::ops::types::SCAN_INPUT_SCHEMA),
+];
 
 /// The operations whose refusal states its members in an order of its OWN, written out as the
 /// paths the validating walk reports them under: one row per operation, because the same
@@ -4494,502 +4520,4 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        checks_its_own_members, clause_forms, holds_table_name_to_its_form,
-        masks_other_members_with_the_selector, masks_the_name_form,
-        reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
-        states_absent_member_as_clause, states_refusals_unaggregated,
-        states_sentence_in_the_envelope,
-        states_service_checked_clause_bare, states_the_selector_ceiling,
-        states_unusable_table_name_clause, ClauseForm,
-        ATTRIBUTES_TO_GET_MEMBER,
-        BARE_CLAUSE_OPERATIONS,
-        BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
-        FORM_MASKED_BY_AN_ABSENCE,
-        PUBLISHED_ENUM_ORDERS, SELECTOR_CEILING_OPERATIONS, SELECTOR_MASKS_OTHER_MEMBERS,
-        SELF_CHECKED_MEMBER_OPERATIONS,
-        TABLE_NAME_FORM_OPERATIONS, UNAGGREGATED_REFUSAL_OPERATIONS,
-        UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS, VALIDATOR_NULL_CLAUSE_OPERATIONS,
-    };
-
-    /// The admissible sets as the walk hands them over.
-    fn owned(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_string()).collect()
-    }
-
-    #[test]
-    fn a_published_order_is_matched_on_membership_not_position() {
-        for published in PUBLISHED_ENUM_ORDERS {
-            // Whatever order the model declared the same values in — here the
-            // published order reversed, and the published order itself — the set is
-            // stated in the one this service publishes.
-            let mut reversed = owned(published);
-            reversed.reverse();
-            for declared in [owned(published), reversed] {
-                let stated = stated_enum_order(&declared);
-                assert_eq!(
-                    stated,
-                    owned(published),
-                    "case {declared:?}: expected the published order {published:?}, got {stated:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_set_with_no_published_order_keeps_the_order_it_arrived_in() {
-        // `ReturnConsumedCapacity`, whose recorded refusals state the model's own
-        // declaration order, plus a subset of a published set (same values, one missing),
-        // which is a different set and not that enum.
-        for declared in [
-            owned(&["INDEXES", "TOTAL", "NONE"]),
-            owned(&["OLD_IMAGE", "KEYS_ONLY", "NEW_IMAGE"]),
-            owned(&["SPECIFIC_ATTRIBUTES", "COUNT", "ALL_ATTRIBUTES"]),
-        ] {
-            let stated = stated_enum_order(&declared);
-            assert_eq!(
-                stated, declared,
-                "case {declared:?}: expected the order it arrived in, got {stated:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_published_order_states_each_value_once() {
-        for published in PUBLISHED_ENUM_ORDERS {
-            let mut sorted = published.to_vec();
-            sorted.sort_unstable();
-            let before = sorted.len();
-            sorted.dedup();
-            assert_eq!(
-                sorted.len(),
-                before,
-                "case {published:?}: expected each value stated once, got {sorted:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn form_masked_by_an_absence_is_sorted() {
-        let mut sorted = FORM_MASKED_BY_AN_ABSENCE.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            FORM_MASKED_BY_AN_ABSENCE,
-            sorted.as_slice(),
-            "case the masked-form list: expected it sorted for `binary_search`, got \
-             {FORM_MASKED_BY_AN_ABSENCE:?}"
-        );
-        for operation in FORM_MASKED_BY_AN_ABSENCE {
-            assert!(
-                masks_the_name_form(operation),
-                "case {operation:?}: expected the absence stated alone"
-            );
-        }
-        for operation in ["GetItem", "CreateTable", "Scan"] {
-            assert!(
-                !masks_the_name_form(operation),
-                "case {operation:?}: expected the name form stated beside the absence"
-            );
-        }
-    }
-
-    #[test]
-    fn bare_clause_operations_are_sorted() {
-        let mut sorted = BARE_CLAUSE_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            BARE_CLAUSE_OPERATIONS,
-            sorted.as_slice(),
-            "case the bare-clause list: expected it sorted for `binary_search`, got \
-             {BARE_CLAUSE_OPERATIONS:?}"
-        );
-        for operation in BARE_CLAUSE_OPERATIONS {
-            assert!(
-                states_service_checked_clause_bare(operation),
-                "case {operation:?}: expected the bare form, got the envelope"
-            );
-        }
-        for operation in ["PutItem", "UpdateItem", "DeleteItem", "GetItem", "CreateTable"] {
-            assert!(
-                !states_service_checked_clause_bare(operation),
-                "case {operation:?}: expected the envelope, got the bare form"
-            );
-        }
-    }
-
-    #[test]
-    fn enveloped_sentence_operations_are_sorted() {
-        let mut sorted = ENVELOPED_SENTENCE_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            ENVELOPED_SENTENCE_OPERATIONS,
-            sorted.as_slice(),
-            "case the enveloped-sentence list: expected it sorted for `binary_search`, got \
-             {ENVELOPED_SENTENCE_OPERATIONS:?}"
-        );
-        for operation in ENVELOPED_SENTENCE_OPERATIONS {
-            assert!(
-                states_sentence_in_the_envelope(operation),
-                "case {operation:?}: expected the envelope, got the sentence alone"
-            );
-        }
-        for operation in ["GetItem", "BatchGetItem", "Scan", "TransactWriteItems"] {
-            assert!(
-                !states_sentence_in_the_envelope(operation),
-                "case {operation:?}: expected the sentence alone, got the envelope"
-            );
-        }
-    }
-
-    #[test]
-    fn validator_null_clause_operations_are_sorted() {
-        let mut sorted = VALIDATOR_NULL_CLAUSE_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            VALIDATOR_NULL_CLAUSE_OPERATIONS,
-            sorted.as_slice(),
-            "case the null-clause list: expected it sorted for `binary_search`, got \
-             {VALIDATOR_NULL_CLAUSE_OPERATIONS:?}"
-        );
-        for operation in VALIDATOR_NULL_CLAUSE_OPERATIONS {
-            assert!(
-                states_absent_member_as_clause(operation),
-                "case {operation:?}: expected the walk's clause, got the service's sentence"
-            );
-        }
-        // The operations observed to state the reader's own parameter-required sentence
-        // for the same absence, which is what tells the two groups apart.
-        for operation in [
-            "CreateTable",
-            "DescribeKinesisStreamingDestination",
-            "GetItem",
-            "UpdateItem",
-        ] {
-            assert!(
-                !states_absent_member_as_clause(operation),
-                "case {operation:?}: expected the service's sentence, got the walk's clause"
-            );
-        }
-    }
-
-    #[test]
-    fn self_checked_member_operations_are_sorted() {
-        let mut sorted = SELF_CHECKED_MEMBER_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            SELF_CHECKED_MEMBER_OPERATIONS,
-            sorted.as_slice(),
-            "case the self-checked list: expected it sorted for `binary_search`, got \
-             {SELF_CHECKED_MEMBER_OPERATIONS:?}"
-        );
-        for operation in SELF_CHECKED_MEMBER_OPERATIONS {
-            assert!(
-                checks_its_own_members(operation),
-                "case {operation:?}: expected the service's own sentence, got the walk's clause"
-            );
-        }
-        // The surface that shares the ARN member and not the vocabulary, and the operation
-        // that carries the same `Tags` list as an OPTIONAL member.
-        for operation in [
-            "PutResourcePolicy",
-            "GetResourcePolicy",
-            "DeleteResourcePolicy",
-            "CreateTable",
-        ] {
-            assert!(
-                !checks_its_own_members(operation),
-                "case {operation:?}: expected the walk's clause, got the service's sentence"
-            );
-        }
-    }
-
-    #[test]
-    fn body_reader_operations_are_sorted() {
-        let mut sorted = BODY_READER_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            BODY_READER_OPERATIONS,
-            sorted.as_slice(),
-            "case the body-reader list: expected it sorted for `binary_search`, got \
-             {BODY_READER_OPERATIONS:?}"
-        );
-        for operation in BODY_READER_OPERATIONS {
-            assert!(
-                reads_body_with_its_own_reader(operation),
-                "case {operation:?}: expected the reader's own sentence, got another reading"
-            );
-        }
-        // The operations whose absent member is stated by this service's parameter check or
-        // by the validating walk instead, which is what tells the groups apart.
-        for operation in ["CreateTable", "DescribeTable", "GetItem", "Query", "UpdateTable"] {
-            assert!(
-                !reads_body_with_its_own_reader(operation),
-                "case {operation:?}: expected another reading, got the reader's own sentence"
-            );
-        }
-    }
-
-    #[test]
-    fn selector_masking_operations_are_sorted() {
-        let mut sorted = SELECTOR_MASKS_OTHER_MEMBERS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            SELECTOR_MASKS_OTHER_MEMBERS,
-            sorted.as_slice(),
-            "case the selector-masking list: expected it sorted for `binary_search`, got \
-             {SELECTOR_MASKS_OTHER_MEMBERS:?}"
-        );
-        for operation in SELECTOR_MASKS_OTHER_MEMBERS {
-            assert!(
-                masks_other_members_with_the_selector(operation),
-                "case {operation:?}: expected the selector's clause alone, got every member's"
-            );
-            assert!(
-                clause_forms(operation).selector_masks_other_members,
-                "case {operation:?}: expected the served form to carry the precedence"
-            );
-        }
-        // The operations that count every violated member's clause in one envelope, the
-        // table-naming member's among them.
-        for operation in [
-            "CreateBackup",
-            "CreateTable",
-            "DescribeKinesisStreamingDestination",
-            "GetItem",
-            "UpdateTable",
-        ] {
-            assert!(
-                !masks_other_members_with_the_selector(operation),
-                "case {operation:?}: expected every member's clause, got the selector's alone"
-            );
-        }
-    }
-
-    #[test]
-    fn table_name_form_operations_are_sorted() {
-        let mut sorted = TABLE_NAME_FORM_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            TABLE_NAME_FORM_OPERATIONS,
-            sorted.as_slice(),
-            "case the table-name-form list: expected it sorted for `binary_search`, got \
-             {TABLE_NAME_FORM_OPERATIONS:?}"
-        );
-        for operation in TABLE_NAME_FORM_OPERATIONS {
-            assert!(
-                holds_table_name_to_its_form(operation),
-                "case {operation:?}: expected the table-name form, got the walk's clause"
-            );
-        }
-        // The operations that RESOLVE a table the account already holds, whose member
-        // accepts that table's ARN as well as its name.
-        for operation in ["DescribeTable", "GetItem", "PutItem", "UpdateTable", "DeleteTable"] {
-            assert!(
-                !holds_table_name_to_its_form(operation),
-                "case {operation:?}: expected the walk's clause, got the table-name form"
-            );
-        }
-    }
-
-    #[test]
-    fn unusable_table_name_clause_operations_are_sorted() {
-        let mut sorted = UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS,
-            sorted.as_slice(),
-            "case the selector-check list: expected it sorted for `binary_search`, got \
-             {UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS:?}"
-        );
-        for operation in UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS {
-            assert!(
-                states_unusable_table_name_clause(operation),
-                "case {operation:?}: expected this service's own selector check, got the \
-                 validator's clauses"
-            );
-        }
-        // The operations whose refusal of the same value is the request validator's own, so
-        // it states every rule of the table-name form the value broke.
-        for operation in [
-            "CreateBackup",
-            "CreateTable",
-            "DescribeContinuousBackups",
-            "UpdateTable",
-            "UpdateTimeToLive",
-        ] {
-            assert!(
-                !states_unusable_table_name_clause(operation),
-                "case {operation:?}: expected the validator's clauses, got this service's own \
-                 selector check"
-            );
-        }
-    }
-
-    #[test]
-    fn selector_ceiling_operations_are_sorted() {
-        let mut sorted = SELECTOR_CEILING_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            SELECTOR_CEILING_OPERATIONS,
-            sorted.as_slice(),
-            "case the selector-ceiling list: expected it sorted for `binary_search`, got \
-             {SELECTOR_CEILING_OPERATIONS:?}"
-        );
-        for operation in SELECTOR_CEILING_OPERATIONS {
-            assert!(
-                states_the_selector_ceiling(operation)
-                    && clause_forms(operation).states_the_selector_ceiling,
-                "case {operation:?}: expected the selector check to answer the member's \
-                 declared maximum, got the walk's clause"
-            );
-            assert!(
-                states_unusable_table_name_clause(operation),
-                "case {operation:?}: an operation that answers the ceiling with the selector \
-                 check answers its floor with it too"
-            );
-        }
-        // The operations of the selector group whose refusal of a value past that maximum is
-        // the walk's own clause, with the submitted value quoted.
-        for operation in ["DeleteTable", "DescribeTable", "Query", "Scan"] {
-            assert!(
-                !states_the_selector_ceiling(operation)
-                    && !clause_forms(operation).states_the_selector_ceiling,
-                "case {operation:?}: expected the walk's clause for the member's declared \
-                 maximum, got the selector check"
-            );
-        }
-    }
-
-    #[test]
-    fn unaggregated_refusal_operations_are_sorted() {
-        let mut sorted = UNAGGREGATED_REFUSAL_OPERATIONS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            UNAGGREGATED_REFUSAL_OPERATIONS,
-            sorted.as_slice(),
-            "case the unaggregated-refusal list: expected it sorted for `binary_search`, got \
-             {UNAGGREGATED_REFUSAL_OPERATIONS:?}"
-        );
-        for operation in UNAGGREGATED_REFUSAL_OPERATIONS {
-            assert!(
-                states_refusals_unaggregated(operation)
-                    && clause_forms(operation).states_refusals_unaggregated,
-                "case {operation:?}: expected the clause stated bare, got the counting envelope"
-            );
-        }
-        // The operations that count the clause of a refusal about one member in the envelope,
-        // the reads that narrow their result by an index among them.
-        for operation in ["CreateTable", "GetItem", "ImportTable", "Query", "Scan"] {
-            assert!(
-                !states_refusals_unaggregated(operation)
-                    && !clause_forms(operation).states_refusals_unaggregated,
-                "case {operation:?}: expected the counting envelope, got the clause bare"
-            );
-        }
-    }
-
-    #[test]
-    fn the_clause_form_table_names_each_operation_once() {
-        let mut named: Vec<&str> = CLAUSE_FORMS
-            .iter()
-            .map(|(operation, _, _)| *operation)
-            .collect();
-        let before = named.len();
-        named.sort_unstable();
-        named.dedup();
-        assert_eq!(
-            named.len(),
-            before,
-            "case the clause-form table: expected each operation named once, got {named:?}"
-        );
-    }
-
-    #[test]
-    fn the_served_operation_chooses_the_clause_form() {
-        for (operation, expected, members) in CLAUSE_FORMS {
-            // A member the row does not name states the operation's own form.
-            let unnamed = "aMemberNoRowNames";
-            assert!(
-                !members.iter().any(|(member, _)| *member == unnamed),
-                "case {operation:?}: the probe member must be one no row names"
-            );
-            let form = clause_forms(operation).of(unnamed, true);
-            assert_eq!(
-                form, *expected,
-                "case {operation:?}: expected {expected:?}, got {form:?}"
-            );
-            // And each member it DOES name states the form recorded beside it.
-            for (member, recorded) in members.iter() {
-                let form = clause_forms(operation).of(member, true);
-                assert_eq!(
-                    form, *recorded,
-                    "case {operation:?} member {member:?}: expected {recorded:?}, got {form:?}"
-                );
-            }
-        }
-        // Every operation the table does not name states the request validator's own form.
-        for operation in [
-            "ListBackups",
-            "ListExports",
-            "UpdateTimeToLive",
-            "CreateTable",
-            "DescribeTable",
-        ] {
-            let form = clause_forms(operation).of("limit", true);
-            assert_eq!(
-                form,
-                ClauseForm::PathAndValue,
-                "case {operation:?}: expected the request-validator form, got {form:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn each_member_states_the_form_its_operation_gives_it() {
-        // The form is read off the served OPERATION and the member it is about: the KEYED
-        // read states the page size in the item-request form, and the table walk its two
-        // parallel-scan bounds, while the WALK's page size — the same member name under the
-        // same kind of bound — and a control-plane listing's are both stated in the request
-        // validator's.
-        for (operation, member, expected) in [
-            ("Scan", "limit", ClauseForm::PathAndValue),
-            ("Scan", "totalSegments", ClauseForm::WireMemberOnly),
-            ("Scan", "segment", ClauseForm::WireMemberOnly),
-            ("Query", "limit", ClauseForm::WireMemberOnly),
-            (
-                "BatchWriteItem",
-                "requestItems",
-                ClauseForm::ValidatorMemberOnly,
-            ),
-            ("ListBackups", "limit", ClauseForm::PathAndValue),
-        ] {
-            let form = clause_forms(operation).of(member, true);
-            assert_eq!(
-                form, expected,
-                "case {operation:?} member {member:?}: expected {expected:?}, got {form:?}"
-            );
-        }
-        // The list of attribute names a read narrows its result to states the API-cased
-        // member with no value where its clause is the whole refusal, and the request
-        // validator's own form where the refusal counts several members
-        // ([`MEMBERS_STATED_ALONE`]).
-        for (alone, expected) in [(true, ClauseForm::WireMemberOnly), (false, ClauseForm::PathAndValue)] {
-            let form = clause_forms("GetItem").of(ATTRIBUTES_TO_GET_MEMBER, alone);
-            assert_eq!(
-                form, expected,
-                "case \"the projected name list, alone {alone}\": expected {expected:?}, got \
-                 {form:?}"
-            );
-        }
-        // And a refusal raised outside any operation's run states the validator's form,
-        // which is the general one.
-        let outside = served_clause_form().of("limit", true);
-        assert_eq!(
-            outside,
-            ClauseForm::PathAndValue,
-            "case \"outside an operation's run\": expected the request-validator form, got \
-             {outside:?}"
-        );
-    }
-}
+mod tests;

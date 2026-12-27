@@ -255,28 +255,51 @@ pub fn policy_arn_names_another_region(policy_arn: &str, region: &str) -> bool {
     ) && policy_arn_reads_as_a_revision(policy_arn)
 }
 
-/// Whether `policy_arn` is read as a revision of an Automated Reasoning policy placed at an
-/// ENDPOINT this service does not serve: one of another REGION
-/// ([`policy_arn_names_another_region`]), or one of a PARTITION this endpoint does not mint its
-/// own ARNs in ([`arn_of_type_names_another_partition`]).
+/// Whether the REGION FIELD `value` carries — the fourth field of the ARN form, read where
+/// the form puts it ([`service_common::arn::parse`]) rather than off a value this service
+/// read as one of its OWN resources' ARNs — names a region other than the one the request
+/// addresses.
+///
+/// The region is the one field of an ARN that says which ENDPOINT serves what it names, and
+/// it is readable whatever the rest of the value spells: a value whose service namespace,
+/// resource type or resource id this service would not accept still PLACES what it names at
+/// the endpoint its region field spells, and that endpoint is not this one. So this reading
+/// covers values the narrower ones ([`arn_of_type_names_another_region`], which reads an ARN
+/// of this service's own namespace naming a resource of a given type) decline.
+///
+/// An EMPTY region field names no region to disagree with — it is how a partition-global
+/// resource is written ([`service_common::arn::Arn::region`] is "empty for a partition-global
+/// resource") — so it is left to the readings of the rest of the value.
+#[must_use]
+pub fn arn_region_field_names_another_region(value: &str, region: &str) -> bool {
+    ::service_common::arn::parse(value)
+        .is_some_and(|arn| !arn.region.is_empty() && arn.region != region)
+}
+
+/// Whether `policy_arn` is read as naming an Automated Reasoning policy placed at an
+/// ENDPOINT this service does not serve: one whose REGION FIELD names another region
+/// ([`arn_region_field_names_another_region`]), or a revision of a PARTITION this endpoint
+/// does not mint its own ARNs in ([`arn_of_type_names_another_partition`]).
 ///
 /// One answer, because a caller reads one thing from either: the ARN names a resource this
-/// endpoint does not serve. Both halves are read of a value this service DID read as a policy
-/// revision — a value it could not read names no endpoint to be placed at, and is reported as
-/// the ARN it could not read instead.
+/// endpoint does not serve. The REGION half is read of the ARN's own field, so a value this
+/// service could not read as a policy revision — one whose service namespace is not this
+/// service's, whose resource id is wider than any policy id, or whose version suffix is not
+/// one — is still placed by the region it names; the PARTITION half is read of a value this
+/// service DID read as a policy revision, because a partition is compared against the one
+/// this endpoint mints ARNs in rather than against a field of the request.
 #[must_use]
 pub fn policy_arn_names_another_endpoint(policy_arn: &str, region: &str) -> bool {
-    policy_arn_reads_as_a_revision(policy_arn)
-        && (policy_arn_names_another_region(policy_arn, region)
-            || arn_of_type_names_another_partition(
+    arn_region_field_names_another_region(policy_arn, region)
+        || (policy_arn_reads_as_a_revision(policy_arn)
+            && arn_of_type_names_another_partition(
                 policy_arn,
                 AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
             ))
 }
 
 /// The ARN resource types whose PARTITION this service reads itself, refusing an ARN of a
-/// partition this endpoint does not serve before anything is resolved.
-///
+/// partition this endpoint does not serve before anything is resolved.///
 /// A CATALOG, read off the corpus, for the reason
 /// [`SELF_VALIDATED_RESOURCE_TYPES`] is one: nothing in the model marks the difference, and
 /// the corpus records the answer per resource. `simparity-wire-aws-v1` records the export of a

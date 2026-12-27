@@ -348,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// operations are those events FOLDED by the operation each belongs to: the event that
 /// started an operation gives its identity and its start instant, and the event that ended it
 /// gives the status it came to, the instant it ended at and the result or error it carried.
-fn operations_of(execution: &crate::state::DurableExecutionRecord) -> Vec<Operation> {
+pub(crate) fn operations_of(execution: &crate::state::DurableExecutionRecord) -> Vec<Operation> {
     let mut operations: Vec<Operation> = Vec::new();
     for event in &execution.history {
         let Some(update) = update_of(event, execution) else {

@@ -1088,10 +1088,26 @@ pub(crate) async fn wait_for_described_environment(
 /// lifecycle sees the status it is waiting for. Shared by every suite that waits
 /// on a transition, so none of them keeps its own copy of the poll.
 pub(crate) async fn wait_for_status(emulator: &Emulator, case: &str, name: &str, expected: &str) {
+    wait_for_status_in_region(emulator, TEST_REGION, case, name, expected).await;
+}
+
+/// [`wait_for_status`] for an environment created in `region`.
+///
+/// An environment belongs to the Region it was created in, so a suite that
+/// launched one in another Region polls THAT Region for it: a call made
+/// elsewhere names no environment of this account there.
+pub(crate) async fn wait_for_status_in_region(
+    emulator: &Emulator,
+    region: &str,
+    case: &str,
+    name: &str,
+    expected: &str,
+) {
     let started = std::time::Instant::now();
     loop {
         let described = emulator
-            .call(
+            .call_in_region(
+                region,
                 "DescribeEnvironments",
                 &[
                     ("EnvironmentNames.member.1", name),
@@ -1666,10 +1682,13 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
         );
 
         // The round trip: everything above must come back from the store, with
-        // the address the finished launch provisioned beside it.
-        wait_for_status(&emulator, name, name, "Ready").await;
+        // the address the finished launch provisioned beside it — read in the
+        // Region the launch was made in, which is the Region the environment
+        // belongs to.
+        wait_for_status_in_region(&emulator, case.region, name, name, "Ready").await;
         let described = emulator
-            .call(
+            .call_in_region(
+                case.region,
                 "DescribeEnvironments",
                 &[("EnvironmentIds.member.1", environment_id.as_str())],
             )
@@ -1692,18 +1711,26 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
         );
     }
 
-    // Every environment is distinct in the store, each with its own id.
-    let all = emulator
-        .call("DescribeEnvironments", &[("ApplicationName", "tiers")])
-        .await;
-    let ids = all.values_at("Environments/member/EnvironmentId");
+    // Every environment is distinct in the store, each with its own id — counted
+    // across the Regions they were created in, since each Region reports its own.
+    let mut ids: Vec<String> = Vec::new();
+    for region in [TEST_REGION, "eu-central-1"] {
+        let listed = emulator
+            .call_in_region(region, "DescribeEnvironments", &[("ApplicationName", "tiers")])
+            .await;
+        ids.extend(
+            listed
+                .values_at("Environments/member/EnvironmentId")
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
     assert_eq!(
         ids.len(),
         cases.len(),
-        "expected one environment per case, got {}",
-        all.body
+        "expected one environment per case, got {ids:?}"
     );
-    let mut unique: Vec<&str> = ids.clone();
+    let mut unique: Vec<String> = ids.clone();
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(

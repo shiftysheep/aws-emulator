@@ -557,14 +557,35 @@ async fn a_subscription_request_is_recorded_and_read_back() {
             });
         assert_eq!(
             item_forms,
-            crate::subscribed_listing_forms::subscribed_forms_document(
-                case.expect_listing_forms.as_ref(),
-            ),
-            "case {:?}: a subscribed listing reports the published listing revision's form \
-             output — the forms that revision captured, keyed by form name, and no document \
-             at all where it captured none, got {reported:?}",
+            Some(crate::subscribed_listing_forms::subscribed_forms_document(
+                &case.expect_listing_name,
+                &case.expect_listing_description,
+            )),
+            "case {:?}: a subscribed listing reports the form DataZone writes about the \
+             published entity — how it is named and, where it has one, how it is described — \
+             got {reported:?}",
             case.label
         );
+        // And nothing the producer attached: those forms are the CATALOG's record of the
+        // published entity ([`crate::subscribed_listing_forms`] asserts the catalog read
+        // reports them), so none of their names appears in a subscribed listing's document.
+        for form_name in case
+            .expect_listing_forms
+            .as_ref()
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|forms| forms.keys())
+        {
+            assert!(
+                item_forms
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .is_none_or(|document| !document.contains_key(form_name)),
+                "case {:?}: the producer's form {form_name:?} must not be reported in a \
+                 subscribed listing, got {item_forms:?}",
+                case.label
+            );
+        }
         // Nothing narrowed the access asked for, so neither member is reported.
         for absent in ["assetScope", "permissions"] {
             assert_eq!(

@@ -13,7 +13,9 @@
 
 use serde_json::Value;
 
-use crate::kafka_harness::{pct, sleep_past_activation, ClusterRequest, Emulator, ACCOUNT, REGION};
+use crate::kafka_harness::{
+    pct, poll_until_deleted, sleep_past_activation, ClusterRequest, Emulator, ACCOUNT, REGION,
+};
 
 /// The values `ClusterTypeFilter` may name, from the model's `ClusterType` enum
 /// (`smithy_query(query="shape",shape="ClusterType")` -> PROVISIONED, SERVERLESS).
@@ -669,6 +671,9 @@ async fn list_v2_does_not_change_what_a_later_caller_sees() {
         "expected DeleteCluster to return 200, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous: the cluster is listed in `DELETING` until the
+    // clock owes its removal, so this waits for it to leave the registry.
+    poll_until_deleted(&emulator, &arn, "stable-a").await;
     let after = emulator.list_v2("").await;
     let remaining: Vec<&str> = after
         .at("/clusterInfoList")

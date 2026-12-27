@@ -51,6 +51,9 @@ pub use enhanced_snapshots::*;
 mod configuration_rules;
 pub use configuration_rules::*;
 
+mod configuration_element_ids;
+pub use configuration_element_ids::*;
+
 #[cfg(test)]
 mod test_wire;
 
@@ -1147,8 +1150,12 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         }
     }
 
-    /// A fresh server-assigned id in the 8-4-4-4-12 hex form AWS uses for the ids this
-    /// API hands out (`OperationId`, `InputId`, …).
+    /// A fresh server-assigned id in the 8-4-4-4-12 hex form AWS uses for the id of a unit
+    /// of WORK this API hands out (`OperationId`).
+    ///
+    /// The id of an element of an application's CONFIGURATION is not written this way: it
+    /// addresses one element of one application version and carries that pair
+    /// ([`configuration_element_id`]).
     ///
     /// Unique by construction: the digest covers a monotonically increasing sequence
     /// number, so no two ids from one store collide, and the form satisfies `Id`
@@ -1427,14 +1434,17 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         now: DateTime,
     ) -> Option<(i64, Vec<InputDescription>)> {
         let stored = self.applications.get(application)?;
-        if stored.described_inputs() >= MAX_STREAMING_SOURCES_PER_APPLICATION {
+        let already_configured = stored.described_inputs();
+        if already_configured >= MAX_STREAMING_SOURCES_PER_APPLICATION {
             return None;
         }
-        let description = self.describe_input(input);
         // The detail of the version this add LEAVES: read before the input is stored, so
         // the record kept for it describes the application as that version ran.
         let superseded = self.applications.get(application)?.detail();
         let version_id = self.advance_version(application, now, superseded)?;
+        // The id names the version this add just minted and the source's place in the set
+        // it joins, exactly as a create's does.
+        let description = self.describe_input(input, version_id, already_configured + 1);
         let app = self.applications.get_mut(application)?;
         let descriptions = app
             .configuration
@@ -1456,13 +1466,14 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// which is not an application with no configuration: the service still runs it under
     /// its defaults, so the description is materialised either way.
     pub fn describe_configuration(
-        &mut self,
+        &self,
         cfg: Option<&ApplicationConfiguration>,
         runtime_environment: &str,
         application_mode: &str,
+        version_id: i64,
     ) -> ApplicationConfigurationDescription {
         let mut description = match cfg {
-            Some(cfg) => self.describe_supplied_configuration(cfg),
+            Some(cfg) => self.describe_supplied_configuration(cfg, version_id),
             None => ApplicationConfigurationDescription::default(),
         };
         complete_with_service_defaults(&mut description, runtime_environment, application_mode);
@@ -1474,10 +1485,12 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     ///
     /// Shared by `CreateApplication`'s `SqlApplicationConfiguration` and by
     /// `AddApplicationInput`, so an input added after the fact is described exactly like
-    /// one supplied at create time.
-    pub fn describe_input(&mut self, input: &Input) -> InputDescription {
+    /// one supplied at create time — the id included, which names the application version
+    /// the source is attached at and its place among the sources
+    /// ([`configuration_element_id`]).
+    pub fn describe_input(&self, input: &Input, version_id: i64, index: usize) -> InputDescription {
         InputDescription {
-            input_id: Some(self.mint_id("Input")),
+            input_id: Some(configuration_element_id(version_id, index)),
             name_prefix: Some(input.name_prefix.clone()),
             // The count comes from the request, so it is bounded to the modelled range
             // before it sizes the name list derived from it.
@@ -1520,10 +1533,17 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     ///
     /// Shared by `CreateApplication`'s `SqlApplicationConfiguration` and by
     /// `AddApplicationOutput`, so a destination added after the fact is described exactly
-    /// like one supplied at create time.
-    pub fn describe_output(&mut self, output: &Output) -> OutputDescription {
+    /// like one supplied at create time — the id included, which names the application
+    /// version the destination is attached at and its place among the destinations
+    /// ([`configuration_element_id`]).
+    pub fn describe_output(
+        &self,
+        output: &Output,
+        version_id: i64,
+        index: usize,
+    ) -> OutputDescription {
         OutputDescription {
-            output_id: Some(self.mint_id("Output")),
+            output_id: Some(configuration_element_id(version_id, index)),
             name: Some(output.name.clone()),
             kinesis_streams_output_description: output.kinesis_streams_output.as_ref().map(|k| {
                 KinesisStreamsOutputDescription {
@@ -1568,14 +1588,17 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         now: DateTime,
     ) -> Option<(i64, Vec<OutputDescription>)> {
         let stored = self.applications.get(application)?;
-        if stored.described_outputs() >= MAX_OUTPUTS_PER_APPLICATION {
+        let already_configured = stored.described_outputs();
+        if already_configured >= MAX_OUTPUTS_PER_APPLICATION {
             return None;
         }
-        let description = self.describe_output(output);
         // The detail of the version this add LEAVES: read before the output is stored, so
         // the record kept for it describes the application as that version ran.
         let superseded = self.applications.get(application)?.detail();
         let version_id = self.advance_version(application, now, superseded)?;
+        // The id names the version this add just minted and the destination's place in the
+        // set it joins, exactly as a create's does.
+        let description = self.describe_output(output, version_id, already_configured + 1);
         let app = self.applications.get_mut(application)?;
         let descriptions = app
             .configuration
@@ -1673,26 +1696,36 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
 
     /// The description of the members a request actually supplied, before the service
     /// defaults complete it.
+    ///
+    /// `version_id` is the application version these elements are attached at: the first
+    /// component of every id assigned here ([`configuration_element_id`]).
     fn describe_supplied_configuration(
-        &mut self,
+        &self,
         cfg: &ApplicationConfiguration,
+        version_id: i64,
     ) -> ApplicationConfigurationDescription {
         let sql = cfg.sql_application_configuration.as_ref().map(|sql| {
             SqlApplicationConfigurationDescription {
                 input_descriptions: sql.inputs.as_ref().map(|inputs| {
                     inputs
                         .iter()
-                        .map(|input| self.describe_input(input))
+                        .enumerate()
+                        .map(|(at, input)| self.describe_input(input, version_id, at + 1))
                         .collect()
                 }),
                 output_descriptions: sql.outputs.as_ref().map(|outputs| {
                     outputs
                         .iter()
-                        .map(|output| self.describe_output(output))
+                        .enumerate()
+                        .map(|(at, output)| self.describe_output(output, version_id, at + 1))
                         .collect()
                 }),
                 reference_data_source_descriptions: sql.reference_data_sources.as_ref().map(
                     |sources| {
+                        // How many of these sources are DESCRIBED: one left out below is not
+                        // one of the application's reference data sources, so it takes no
+                        // index of its own.
+                        let mut describing = 0_usize;
                         sources
                             .iter()
                             // A reference data source is described through its S3
@@ -1703,13 +1736,16 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
                             // than reported with placeholder members.
                             .filter_map(|source| {
                                 let s3 = source.s3_reference_data_source.as_ref()?;
+                                let bucket_arn = s3.bucket_arn.clone()?;
+                                let file_key = s3.file_key.clone()?;
+                                describing += 1;
                                 Some(ReferenceDataSourceDescription {
-                                    reference_id: self.mint_id("Reference"),
+                                    reference_id: configuration_element_id(version_id, describing),
                                     table_name: source.table_name.clone(),
                                     s3_reference_data_source_description:
                                         S3ReferenceDataSourceDescription {
-                                            bucket_arn: s3.bucket_arn.clone()?,
-                                            file_key: s3.file_key.clone()?,
+                                            bucket_arn,
+                                            file_key,
                                             reference_role_arn: None,
                                         },
                                     reference_schema: Some(source.reference_schema.clone()),
@@ -1723,8 +1759,9 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
 
         let vpc_configuration_descriptions = cfg.vpc_configurations.as_ref().map(|vpcs| {
             vpcs.iter()
-                .map(|vpc| VpcConfigurationDescription {
-                    vpc_configuration_id: self.mint_id("VpcConfiguration"),
+                .enumerate()
+                .map(|(at, vpc)| VpcConfigurationDescription {
+                    vpc_configuration_id: configuration_element_id(version_id, at + 1),
                     // The VPC a set of subnets belongs to. This emulator holds no VPC
                     // inventory, so the id is derived from the subnet set itself: the
                     // same subnets always report the same VPC, which is the invariant a
@@ -1893,15 +1930,26 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         }
     }
 
-    /// The stored descriptions for the CloudWatch log streams a create call attached.
+    /// The stored descriptions for the CloudWatch log streams one call attached, each with
+    /// the id the service assigns it.
+    ///
+    /// `version_id` is the application version the streams are attached at and
+    /// `already_attached` how many the application carried before this call, so the ids
+    /// continue the application's own numbering ([`configuration_element_id`]).
     pub fn describe_logging_options(
-        &mut self,
+        &self,
         options: &[CloudWatchLoggingOption],
+        version_id: i64,
+        already_attached: usize,
     ) -> Vec<CloudWatchLoggingOptionDescription> {
         options
             .iter()
-            .map(|option| CloudWatchLoggingOptionDescription {
-                cloud_watch_logging_option_id: Some(self.mint_id("CloudWatchLoggingOption")),
+            .enumerate()
+            .map(|(at, option)| CloudWatchLoggingOptionDescription {
+                cloud_watch_logging_option_id: Some(configuration_element_id(
+                    version_id,
+                    already_attached + at + 1,
+                )),
                 log_stream_arn: option.log_stream_arn.clone(),
                 role_arn: None,
             })
@@ -1926,18 +1974,22 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         option: &CloudWatchLoggingOption,
         now: DateTime,
     ) -> Option<(i64, Vec<CloudWatchLoggingOptionDescription>)> {
-        if self.applications.get(application)?.described_logging_options()
-            >= MAX_LOGGING_OPTIONS_PER_APPLICATION
-        {
+        let already_attached = self.applications.get(application)?.described_logging_options();
+        if already_attached >= MAX_LOGGING_OPTIONS_PER_APPLICATION {
             return None;
         }
-        // Described exactly as a create describes the log streams it attaches, so one
-        // added after the fact carries the same id form and the same members.
-        let described = self.describe_logging_options(std::slice::from_ref(option));
         // The detail of the version this add LEAVES: read before the option is stored, so
         // the record kept for it describes the application as that version ran.
         let superseded = self.applications.get(application)?.detail();
         let version_id = self.advance_version(application, now, superseded)?;
+        // Described exactly as a create describes the log streams it attaches, so one added
+        // after the fact carries the same id form and the same members: the id names the
+        // version this add just minted and the option's place in the set it joins.
+        let described = self.describe_logging_options(
+            std::slice::from_ref(option),
+            version_id,
+            already_attached,
+        );
         let app = self.applications.get_mut(application)?;
         app.cloud_watch_logging_options.extend(described);
         Some((version_id, app.cloud_watch_logging_options.clone()))

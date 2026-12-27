@@ -545,7 +545,7 @@ impl ShellSession {
         // here-document and the stage before this command in a pipeline carry this session's
         // own text, so their bytes are that text's.
         let (label, input) = match filter.file() {
-            Some(path) => match self.read_path_bytes(path) {
+            Some(path) => match self.read_path_bytes_up_to(path, filter.input_byte_extent()) {
                 Some(held) => (path.to_string(), held),
                 None => {
                     let _ = self.write_stderr(

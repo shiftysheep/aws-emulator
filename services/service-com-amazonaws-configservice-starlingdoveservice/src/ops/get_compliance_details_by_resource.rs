@@ -160,14 +160,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `INSUFFICIENT_DATA` is a ComplianceType a result can carry but no filter may
-        // name, so a filter naming it — or any value outside the published list — is a
-        // bad parameter rather than an empty page.
+        // name, so a filter naming it is a value this read does not allow: a bad
+        // parameter rather than an empty page
+        // ([`crate::state::FILTERABLE_COMPLIANCE_TYPES`]).
         let wanted = input.compliance_types.unwrap_or_default();
-        if let Some(rejected) = wanted.iter().find(|compliance_type| {
+        if wanted.iter().any(|compliance_type| {
             !crate::state::FILTERABLE_COMPLIANCE_TYPES.contains(&compliance_type.as_str())
         }) {
             return Err(invalid_parameter(
-                crate::state::unfilterable_compliance_type_message("ComplianceTypes", rejected),
+                crate::state::compliance_type_not_allowed_message(
+                    &crate::state::FILTERABLE_COMPLIANCE_TYPES,
+                ),
             ));
         }
 

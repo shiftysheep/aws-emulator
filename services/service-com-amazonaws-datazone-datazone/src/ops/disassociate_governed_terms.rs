@@ -159,6 +159,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ResourceKind,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateGovernedTermsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, as it does for every domain-scoped call, and ahead of
+        // every check this handler makes of the request's own body: a permission is held ON a
+        // domain, so a caller holds none on an identifier this store serves no domain for,
+        // and the request is denied before anything about the body is examined rather than
+        // reported as a malformed request or as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DisassociateGovernedTermsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `entityType` targets an enum SHAPE, whose member set the request walk does not
         // check, so the members the model declares are checked here rather than taken: a
         // type this service governs no entity of is bad input, and this operation models
@@ -170,29 +194,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "entityType must be one of {}",
                         GOVERNED_ENTITY_TYPE_VALUES.join(", ")
                     ),
-                },
-            )
-            .into());
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            DisassociateGovernedTermsErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the DataZone store is unavailable".to_string(),
-                },
-            )
-        })?;
-        let mut store = state.lock();
-        store.settle_clock(now_ms());
-
-        // Authorization comes FIRST, as it does for every domain-scoped call: a permission
-        // is held ON a domain, so a caller holds none on an identifier this store serves no
-        // domain for, and the request is denied before any resource is resolved rather than
-        // reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(DisassociateGovernedTermsErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: not_permitted_message(Self::NAME),
                 },
             )
             .into());

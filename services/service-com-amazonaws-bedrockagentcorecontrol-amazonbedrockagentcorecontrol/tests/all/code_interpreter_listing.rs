@@ -34,6 +34,11 @@ const REGION: &str = "ap-south-1";
 /// beside the account's own interpreters whenever the caller filters by no type.
 const SYSTEM_CODE_INTERPRETER_ID: &str = "aws.codeinterpreter.v1";
 
+/// The members of `CodeInterpreterSummary` that report a resource's LIFECYCLE
+/// (`smithy_query(query="shape", shape="CodeInterpreterSummary")`), which the catalog entry
+/// of the sandbox the service provides carries none of.
+const LIFECYCLE_MEMBERS: [&str; 2] = ["createdAt", "lastUpdatedAt"];
+
 /// The modelled bounds of `maxResults` (`MaxResults`, range 1..100, from
 /// `smithy_query(query="operation", operation="ListCodeInterpreters")`). The member's own
 /// documentation ("The maximum number of results to return in the response") states no
@@ -264,7 +269,9 @@ async fn walk(
 /// Every summary a listing reports is the record a read of the same interpreter reports,
 /// member for member on the members `CodeInterpreterSummary` declares — so the listing and
 /// the read cannot disagree about an id, an ARN, a name, a description, a status or an
-/// instant, for an interpreter this account created or for the tool the service provides.
+/// instant. The one member set that differs is the tool the SERVICE provides: its row is a
+/// catalog entry and carries no lifecycle instant at all
+/// (`all/built_in_code_interpreter_catalog.rs`).
 ///
 /// The rows differ along what a created interpreter carries: a description and none, which is
 /// the optional member of the summary.
@@ -319,7 +326,21 @@ async fn every_summary_is_what_a_read_of_that_interpreter_reports() {
             status, 200,
             "case {case:?}: expected HTTP 200 from GetCodeInterpreter, got {status} ({read})"
         );
+        // The sandbox the SERVICE provides is reported as a catalog entry: it carries no
+        // lifecycle instant at all, because nothing created it and nothing updates it. An
+        // interpreter the ACCOUNT created carries both, and the listing reports them as the
+        // read does.
+        let service_provided = id == SYSTEM_CODE_INTERPRETER_ID;
         for member in members {
+            if service_provided && LIFECYCLE_MEMBERS.contains(&member) {
+                assert!(
+                    summary[member].is_null(),
+                    "case {case:?}: the catalog entry of a sandbox nothing created carries \
+                     no {member}, got {}",
+                    summary[member]
+                );
+                continue;
+            }
             assert_eq!(
                 summary[member], read[member],
                 "case {case:?}: the listing and the read must agree on {member}, got {} and {}",

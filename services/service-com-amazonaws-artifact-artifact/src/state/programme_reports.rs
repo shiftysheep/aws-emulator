@@ -52,18 +52,28 @@
 //!
 //! Which reports this class holds is not something the model states (it fixes the shape of an
 //! entry, never the catalog's content), so the rows below are the ones a recording of a live
-//! `ListReports` keys for this class: `report-073F0fUCdVVNKJrF`,
+//! `ListReports` keys for this class AND discloses a published member of:
+//! `report-073F0fUCdVVNKJrF`,
 //! `report-5eevElBv6MyRmQsD`, `report-6tWXUYrEgWzLlxAR`, `report-ACMviMe3x6fbaA9b`,
-//! `report-CBwlYI1PGW4jKnah`,
+//! `report-AgbrChD2I7XfDGTs`, `report-CBwlYI1PGW4jKnah`,
 //! `report-CKWRe4CwVxUEA8yg`, `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2` — with
 //! `report-ACMviMe3x6fbaA9b`, `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2`
 //! carrying an identity that is INFERRED throughout, as their row comments state, and
 //! an acceptance class and category their record fixes. The class grows as a recording keys a
 //! further entry rather than being written out once. The reports of the
 //! accessibility-conformance class the same recording keys are seeded in
-//! [`super::accessibility_reports`], the class that recording reports them in, and the row
+//! [`super::accessibility_reports`], the class that recording reports them in, the row
 //! whose entry discloses the click-through acceptance outright is seeded in
-//! [`super::nda_reports`].
+//! [`super::nda_reports`], and the keys that recording names while disclosing NO published
+//! member of are seeded in [`super::keyed_reports`].
+//!
+//! MEMBERSHIP is settled by the key alone, and is a separate question from what a member
+//! carries: a report the record keys is in the inventory whether or not the same record shows
+//! the publisher's prose for it, because the key is the publisher's own statement that the
+//! document exists. What is NOT known is marked on the member that carries it —
+//! throughout this file's rows, and for a whole row in [`super::keyed_reports`] — rather than
+//! settled by dropping the report, which would make the enumeration answer 200 for a catalog
+//! it knows is short.
 //!
 //! The catalog is therefore smaller than AWS's own, and that is the point: what it holds is
 //! reports the publisher's own record keys and nothing else, so every entry `ListReports`
@@ -90,7 +100,7 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// publishes (one, two, three, seven and ten) — a
 /// published title carries punctuation that `ShortStringAttribute`'s `@pattern` (a bound on
 /// what a REQUEST may send) does not admit, and a response reports the title as published.
-pub(super) const SEED: &[SeedReport] = &[
+pub(super) const SEED: &[SeedReport<'static>] = &[
     SeedReport {
         id: "report-073F0fUCdVVNKJrF",
         name: "AWS Outposts Rack Information Security FAQ",
@@ -337,9 +347,14 @@ pub(super) const SEED: &[SeedReport] = &[
             },
             SeedVersion {
                 version: 10,
-                period_start: T2027APR21,
+                // The certificate is RE-ISSUED within the validity it was granted for: the
+                // record reports the ninth version opening on 21 April and keys a tenth
+                // without moving that opening, so the tenth restates the same grant day and
+                // runs to the end of the cycle that follows it. A re-issue that moved the
+                // grant day would report a certification nobody was audited for.
+                period_start: T2026APR21,
                 period_end: T2028APR21,
-                published_at: T2027APR21,
+                published_at: T2026APR21,
                 sequence_number: 10,
             },
         ],
@@ -399,6 +414,98 @@ pub(super) const SEED: &[SeedReport] = &[
                 period_end: T2025OCT31,
                 published_at: T2025OCT31,
                 sequence_number: 3,
+            },
+        ],
+    },
+    SeedReport {
+        // Whole published identity TRANSCRIBED from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-AgbrChD2I7XfDGTs:7`, which discloses all
+        // of it: the title below, the description below word for word, `series` "ISO",
+        // `category` "Certifications and Attestations", `acceptanceType` PASSTHROUGH, `state`
+        // PUBLISHED, `visibility` PUBLIC, seven published versions and the validity the
+        // entry reports — `periodStart` `2024-11-15T00:00:00Z` to `periodEnd`
+        // `2027-11-14T00:00:00Z` (quoted in the `ListReports` issue reports under `issues/`
+        // that name this key).
+        id: "report-AgbrChD2I7XfDGTs",
+        // The title AWS publishes the certificate under, spelled as published: the standard,
+        // its year, and the kind of document. A published title carries punctuation
+        // `ShortStringAttribute`'s `@pattern` (a bound on what a REQUEST may send) does not
+        // admit, and a response reports the title as published.
+        name: "ISO/IEC 42001:2023 Certificate",
+        // TRANSCRIBED character for character from that entry, the repeated article
+        // included: a published description is reported AS PUBLISHED, so nothing here
+        // corrects the publisher's prose — an emulator that tidied it would serve text AWS
+        // did not publish, and a snapshot diff of the catalog would report a change on every
+        // poll.
+        description: "This certification, issued by an independent third-party auditor, \
+                      demonstrates that AWS meets the the ISO 42001 standard for the \
+                      Artificial intelligence Management system.",
+        series: "ISO",
+        category: CERTIFICATIONS_CATEGORY,
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "ISO-IEC-42001-2023-Certificate.pdf",
+        term_object: "ISO-IEC-42001-2023-Certificate-Term.txt",
+        // Published at SECOND resolution, as the recorded entry reports both boundaries
+        // (`2024-11-15T00:00:00Z`, `2027-11-14T00:00:00Z`, no fractional group) — instants on
+        // the second, which other rows of this catalog report with a fractional group, so the
+        // width is content of the record rather than a property of the instant.
+        period_fraction: FractionalSeconds::Canonical,
+        // The VALIDITY the recorded entry reports for the version it names: 15 November 2024
+        // to 14 November 2027, the three-year term a management-system certificate is granted
+        // for, TRANSCRIBED for the seventh version. INFERRED for the six versions before it:
+        // the recording discloses no window for them, so they carry the annual November cycle
+        // the rest of this class carries, one per year, and a later reading of the published
+        // record rewrites them. A certificate is granted for the period that FOLLOWS the
+        // audit which granted it, so a version's `published_at` opens the window it covers.
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2018NOV,
+                period_end: T2019OCT31,
+                published_at: T2018NOV,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2019NOV,
+                period_end: T2020OCT31,
+                published_at: T2019NOV,
+                sequence_number: 2,
+            },
+            SeedVersion {
+                version: 3,
+                period_start: T2020NOV,
+                period_end: T2021OCT31,
+                published_at: T2020NOV,
+                sequence_number: 3,
+            },
+            SeedVersion {
+                version: 4,
+                period_start: T2021NOV,
+                period_end: T2022OCT31,
+                published_at: T2021NOV,
+                sequence_number: 4,
+            },
+            SeedVersion {
+                version: 5,
+                period_start: T2022NOV,
+                period_end: T2023OCT31,
+                published_at: T2022NOV,
+                sequence_number: 5,
+            },
+            SeedVersion {
+                version: 6,
+                period_start: T2023NOV,
+                period_end: T2024OCT31,
+                published_at: T2023NOV,
+                sequence_number: 6,
+            },
+            SeedVersion {
+                version: 7,
+                period_start: T2024NOV15,
+                period_end: T2027NOV14,
+                published_at: T2024NOV15,
+                sequence_number: 7,
             },
         ],
     },

@@ -542,6 +542,9 @@ fn record(
         change_set_type: super::change_set_type::UPDATE.to_string(),
         description: None,
         template_body: child.body.clone(),
+        // A child template is read from the object its parent's declaration names, and that
+        // document is what this plan was computed from: there is no splice beside it.
+        included_template_body: None,
         processed_template: child.processed.clone(),
         parameters: child.parameters_in_force.clone(),
         // The acknowledgements, the topics, the tags and the roles of a hierarchy are the

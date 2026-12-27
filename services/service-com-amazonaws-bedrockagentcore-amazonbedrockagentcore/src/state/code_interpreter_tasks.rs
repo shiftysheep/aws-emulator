@@ -14,10 +14,10 @@
 //! task converges the way every other clock-owed transition here does, materialised by the
 //! first caller to look after the instant it was owed. Its effect on the workspace lands with
 //! it, so a file the task's command wrote is one the session's file tools read from that
-//! instant on. A `stopTask` before that instant STOPS it: the command is never performed, and
-//! the task ends the way a command the runtime KILLED ends ([`KILLED_EXIT_CODE`]) — RECORDED:
-//! a task stopped by its own id reports `failed` with exit code 137, which is the status a
-//! POSIX shell answers for a process killed by `SIGKILL`.
+//! instant on. A `stopTask` before that instant STOPS it: the command is never performed, so
+//! the task settles in `canceled` ([`CommandTaskRecord::stop`]) — RECORDED: a cancelled task
+//! reports that status with nothing on either stream, and no exit code and no execution time,
+//! because nothing ran for it to have either.
 //!
 //! `TaskStatus`'s values are the whole lifecycle (source: smithy_query query="shape"
 //! shape="TaskStatus", values submitted | working | completed | canceled | failed) and
@@ -34,19 +34,12 @@ pub const TASK_STATUS_WORKING: &str = "working";
 pub const TASK_STATUS_COMPLETED: &str = "completed";
 /// `TaskStatus` for a task a `stopTask` call cancelled before its command ran.
 ///
-/// A value of the modelled enum this emulator's own task plane does not reach: a stop ENDS
-/// the task the way the runtime ends a killed command ([`CommandTaskRecord::stop`]), which is
-/// `failed` with [`KILLED_EXIT_CODE`].
+/// RECORDED: a stop ENDS the task without performing its command, and every later read of it
+/// reports this status — with no exit code and no execution time, which are what a command
+/// that RAN leaves behind ([`CommandTaskRecord::stop`]).
 pub const TASK_STATUS_CANCELED: &str = "canceled";
 /// `TaskStatus` for a task whose command ran and ended with a non-zero status.
 pub const TASK_STATUS_FAILED: &str = "failed";
-
-/// The status a command the runtime KILLED ends with: 128 plus `SIGKILL`'s signal number 9,
-/// which is how a POSIX shell reports a process a signal ended.
-///
-/// RECORDED: a `stopTask` naming a task of the session ends that task `failed` with this exit
-/// code, rather than reporting work that never ran.
-pub const KILLED_EXIT_CODE: i32 = 137;
 
 /// How long after it is submitted a task's command falls due.
 ///
@@ -147,6 +140,11 @@ impl CommandTaskRecord {
     /// This task's `TaskStatus` at `now`, read off its own state and the clock.
     #[must_use]
     pub fn status_as_of(&self, now: SystemTime) -> &'static str {
+        // A task a stop ENDED is cancelled, whatever the clock would otherwise have made of
+        // it: the stop is what settled it, and no command of it was ever performed.
+        if self.stopped_at.is_some() {
+            return TASK_STATUS_CANCELED;
+        }
         match &self.outcome {
             // A command that has been performed but whose own program asked to take longer
             // is still working: what it waited for has not passed yet.
@@ -199,10 +197,9 @@ impl CommandTaskRecord {
     /// stop: a task that has reached a status nothing moves it out of — one whose command has
     /// already run, or one an earlier stop already ended — has not.
     ///
-    /// The stop ENDS the task: its command is never performed, and the task carries what a
-    /// command the runtime killed leaves behind — nothing on either stream, and
-    /// [`KILLED_EXIT_CODE`] as the status it exited with — so every later read of the task
-    /// reports `failed` with that code.
+    /// The stop ENDS the task in `canceled`: its command is never performed, so the task has
+    /// no run at all — nothing on either stream, no status anything exited with and no time
+    /// anything spent — and every later read of it reports that status with none of those.
     pub fn stop(&mut self, now: SystemTime) -> bool {
         if matches!(
             self.status_as_of(now),
@@ -211,20 +208,6 @@ impl CommandTaskRecord {
             return false;
         }
         self.stopped_at = Some(now);
-        self.outcome = Some(CommandTaskOutcome {
-            // The command was killed before it wrote anything: a task whose command had not
-            // been performed at all has nothing on either stream.
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: KILLED_EXIT_CODE,
-            // The time the task was alive for, which is the span a caller waited on it.
-            elapsed: now
-                .duration_since(self.submitted_at)
-                .unwrap_or(Duration::ZERO),
-            performed_at: now,
-            // Nothing is left to wait for: the task is over at the instant it was stopped.
-            finishes_at: now,
-        });
         true
     }
 }

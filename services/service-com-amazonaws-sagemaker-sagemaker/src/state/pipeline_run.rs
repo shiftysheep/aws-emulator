@@ -271,6 +271,38 @@ impl PipelineStepDispatch {
     }
 }
 
+/// When the clock owes a run started (or re-run) at `now` its terminal status, read off what
+/// that call made of the run's steps: the step runs it holds and how many of the steps it was
+/// to perform nothing here dispatched.
+///
+/// A run is reported non-terminal only while something is still to account for a step of it.
+/// Two things can be: a worker holding a callback token, which answers when it answers, and a
+/// runtime for step work, which is what a step this emulator dispatched nothing for would
+/// have needed ([`crate::state::PIPELINE_EXECUTION_NOT_RUN`]). A run holding either is owed
+/// its terminal status [`crate::state::PIPELINE_EXECUTION_ENDS_AFTER`] from here, so a caller
+/// that describes it straight after starting it still observes `Executing` and the state
+/// errors that status carries — a callback run until its token comes back, and a run of job
+/// work for the span that stands in for the work SageMaker would be doing.
+///
+/// A run with NEITHER — every step it was to perform was performed within the call itself,
+/// which is what a condition step and a fail step are, and the steps of a branch the
+/// conditions sent control away from were not to run at all — has nothing outstanding: its
+/// outcome was settled by the call that answered, so the terminal status is owed at that
+/// instant rather than after a window nothing is happening behind.
+#[must_use]
+pub fn pipeline_execution_ends_at(
+    now: SystemTime,
+    steps: &[PipelineStepRun],
+    undispatched: usize,
+) -> SystemTime {
+    let outstanding = undispatched > 0 || steps.iter().any(|step| !step.is_terminal());
+    if outstanding {
+        now + PIPELINE_EXECUTION_ENDS_AFTER
+    } else {
+        now
+    }
+}
+
 /// One message a dispatched callback step owes the queue it hands its work over through.
 #[derive(Debug, Clone)]
 pub struct CallbackDelivery {
@@ -1095,11 +1127,10 @@ impl PipelineExecution {
     /// dispatch rather than a further attempt of the one it replaces.
     ///
     /// The run itself returns to [`PIPELINE_EXECUTION_STATUS_EXECUTING`] with no failure
-    /// reason, and the clock owes its terminal status
-    /// [`crate::state::PIPELINE_EXECUTION_ENDS_AFTER`] from here — stored, never slept on —
-    /// exactly as a start leaves it. Only the steps that were really re-run owe a message,
-    /// so a kept callback step's worker is not asked a second time for work it already
-    /// reported.
+    /// reason, and the clock owes its terminal status from what the re-run left outstanding
+    /// ([`pipeline_execution_ends_at`]) — stored, never slept on — exactly as a start leaves
+    /// it. Only the steps that were really re-run owe a message, so a kept callback step's
+    /// worker is not asked a second time for work it already reported.
     pub fn retry(&mut self, dispatch: PipelineStepDispatch, now: SystemTime) -> Vec<CallbackDelivery> {
         let PipelineStepDispatch {
             runs,
@@ -1123,7 +1154,7 @@ impl PipelineExecution {
         self.skipped_steps = skipped;
         self.status = PIPELINE_EXECUTION_STATUS_EXECUTING.to_string();
         self.failure_reason = None;
-        self.ends_at = now + PIPELINE_EXECUTION_ENDS_AFTER;
+        self.ends_at = pipeline_execution_ends_at(now, &self.steps, undispatched);
         // The stop this run may once have been asked for is spent: what the clock owes the
         // re-run is its own end, and no answer of the re-run settles that stop.
         self.stops_at = None;

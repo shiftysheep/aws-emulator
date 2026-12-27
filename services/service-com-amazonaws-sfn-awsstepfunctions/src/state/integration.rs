@@ -1744,6 +1744,24 @@ impl Call {
             self.operation
         )
     }
+
+    /// The `<namespace>:<action>` the OPTIMIZED family names this call's integration by,
+    /// which is the key every per-integration table here is carried under
+    /// ([`TARGET_RESOURCES`], [`RESULT_MEMBERS_THROUGHOUT`], [`JSON_TEXT_MEMBERS`]).
+    ///
+    /// Derived rather than stored, and the same key whichever family's `Resource` named the
+    /// call: the AWS SDK family names the service by its SDK id and the optimized one by its
+    /// ARN namespace, while an action is the operation's own name in lowerCamel either way
+    /// ([`operation_of`] is the one reading between the two), so one key answers for both —
+    /// which is what lets a table state a fact of the INVOKED operation once.
+    #[must_use]
+    pub fn integration(&self) -> String {
+        format!(
+            "{}:{}",
+            self.api.namespace,
+            MemberCase::LowerCamel.spell(&self.operation)
+        )
+    }
 }
 
 /// The access request this call is subject to: the IAM action the invoked operation
@@ -3916,11 +3934,16 @@ const TYPE_DISCRIMINATOR: &str = "__type";
 /// `Resource` naming a LAMBDA FUNCTION reports what that function RETURNED — its own
 /// document, which is a caller's data and not an operation's members — so it is reported
 /// exactly as the function wrote it, keys and all.
+///
+/// WHICH integration the call is, is the call's own key ([`Call::integration`]) rather than
+/// the key of the access-request entry it happens to carry: whether a call's request names a
+/// resource an access request is taken over is a different fact from what its ANSWER is made
+/// of, so an integration stating only the second is read here too.
 #[must_use]
 pub fn reported_result(call: &Call, answer: &Value) -> Value {
     match call.invokes {
         Some(_) => answer.clone(),
-        None => task_result_of(call.targets.map(|targets| targets.integration), answer),
+        None => task_result_of(Some(&call.integration()), answer),
     }
 }
 
@@ -4042,6 +4065,10 @@ mod cloudfront;
 /// alone.
 mod cloudwatch;
 
+/// Amazon CloudWatch Logs' own wire facts, reached through the AWS SDK integration family
+/// alone.
+mod cloudwatchlogs;
+
 /// AWS Account Management's own wire facts, reached through the AWS SDK integration
 /// family alone.
 mod account;
@@ -4063,6 +4090,9 @@ mod fis;
 
 /// Amazon MQ's own wire facts, reached through the AWS SDK integration family alone.
 mod mq;
+
+/// AWS X-Ray's own wire facts, reached through the AWS SDK integration family alone.
+mod xray;
 
 /// AWS Batch's own wire facts, reached through the AWS SDK integration family alone.
 mod batch;

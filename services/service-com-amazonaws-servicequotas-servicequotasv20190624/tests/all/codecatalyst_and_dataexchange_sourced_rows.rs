@@ -13,11 +13,11 @@
 //! unit or sentence resolves the code to a quota AWS never published there.
 //!
 //! The rows below span what the rule generalises over rather than one recorded response: two
-//! service codes; counted planes beside MEASURED ones, in three different units; limits from 2
-//! to 20; rows published both ways round on `Adjustable`; a row published with NO sentence
-//! beside the sibling plane of its own class whose sentence IS published, so a class
-//! constructor cannot answer one with the other's text; and two rows of one class published
-//! under different codes with the counted kind swapped.
+//! service codes; counted planes beside MEASURED ones, in four different units; limits from 2
+//! to 1000; rows published both ways round on `Adjustable`; sentences published with a closing
+//! stop and sentences published without one; two sibling planes of one class whose sentences
+//! differ, so a class constructor cannot answer one with the other's text; and two rows of one
+//! class published under different codes with the counted kind swapped.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of the
 //! `codecatalyst` and `dataexchange` service codes — AWS's published default-quota data for
@@ -97,7 +97,49 @@ const ROWS: &[PublishedRow] = &[
         "Workflows output artifacts per action",
         10.0,
     )
-    .fixed(),
+    .fixed()
+    .describe("The maximum number of output artifacts per action in a workflow."),
+    // Four more planes of the same service, each pinned with the facts stated under its own
+    // code: the OPEN PULL REQUESTS of one source repository and the REVIEWERS of one pull
+    // request, two counted planes whose sentences close with a stop; the INVITATIONS one email
+    // address may be sent in a day, whose sentence is published WITHOUT one; and the size one
+    // file may reach and still be viewable in the web console, a MEASURED plane in a fourth
+    // unit whose sentence names the mebibytes it reports that size in.
+    published_row(
+        "codecatalyst",
+        "L-06773CC7",
+        "Open pull requests per repository",
+        1000.0,
+    )
+    .fixed()
+    .describe("The maximum number of open pull requests per source repository."),
+    published_row(
+        "codecatalyst",
+        "L-78EDDBFF",
+        "Reviewers per pull request",
+        100.0,
+    )
+    .fixed()
+    .describe("The maximum number of reviewers (optional or required) per pull request."),
+    published_row(
+        "codecatalyst",
+        "L-83827088",
+        "Invitations per email address",
+        25.0,
+    )
+    .fixed()
+    .describe("The maximum number of invitations sent to an email address in a given day"),
+    published_row(
+        "codecatalyst",
+        "L-2B1585B9",
+        "File size viewable in the web console",
+        6.0,
+    )
+    .fixed()
+    .unit("Megabits")
+    .describe(
+        "The maximum file size (in MiB) for any individual file when using the web console.",
+    ),
     // dataexchange — the REVISION plane of the Amazon API Gateway API data-set kind, published
     // as adjustable with the sentence stated under its code, beside the same plane of the
     // Amazon Redshift datashare kind: one class, two codes, the counted kind swapped, so a
@@ -135,7 +177,48 @@ const ROWS: &[PublishedRow] = &[
         "Concurrent in progress jobs to import assets from Amazon Redshift datashares",
         10.0,
     )
-    .fixed(),
+    .fixed()
+    .describe(
+        "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS state) to \
+         import Amazon Redshift datashares.",
+    ),
+    // The two Amazon Redshift DATASHARE ASSET planes of that service: the assets ONE REVISION
+    // may contain, published as adjustable, beside the assets ONE IMPORT JOB may bring in from
+    // Redshift, published as fixed and at half the limit — one kind of asset counted on two
+    // planes, so neither row may borrow the other's limit, flag or sentence.
+    published_row(
+        "dataexchange",
+        "L-9961D71E",
+        "Amazon Redshift datashare assets per revision",
+        20.0,
+    )
+    .describe(
+        "The maximum number of Amazon Redshift datashare assets that a single revision can \
+         contain.",
+    ),
+    published_row(
+        "dataexchange",
+        "L-2BA57A8A",
+        "Amazon Redshift datashare assets per import job from Redshift",
+        10.0,
+    )
+    .fixed()
+    .describe(
+        "The maximum number of Amazon Redshift datashare assets you can import from Redshift in \
+         a single job.",
+    ),
+    // The two EVENT ACTION planes of that service, both published as adjustable: the auto
+    // export actions of ONE DATA SET and the actions of the whole ACCOUNT, two planes of one
+    // kind of resource counted at limits an order of magnitude apart.
+    published_row(
+        "dataexchange",
+        "L-7053BE85",
+        "Auto export event actions per data set",
+        5.0,
+    )
+    .describe("The maximum number of auto export event actions per data set."),
+    published_row("dataexchange", "L-8EB7960E", "Event actions per account", 50.0)
+        .describe("The maximum number of event actions per account."),
 ];
 
 /// RULE: each of these codes answers the quota published UNDER IT, with every member AWS
@@ -230,9 +313,9 @@ async fn each_code_answers_the_quota_published_under_it() {
     }
 }
 
-/// RULE: the OUTPUT-artifact plane of a workflow action publishes NO sentence while its INPUT
-/// sibling publishes one, so a client that renders the catalog never reads the input plane's
-/// text against the output code.
+/// RULE: the INPUT and OUTPUT artifact planes of a workflow action are two quotas, so each
+/// publishes the sentence stated under its OWN code — a client that renders the catalog never
+/// reads one plane's text against the other's code.
 #[tokio::test]
 async fn the_artifact_planes_of_one_action_keep_their_own_sentences() {
     let engine = emulator();
@@ -250,7 +333,7 @@ async fn the_artifact_planes_of_one_action_keep_their_own_sentences() {
         ),
         (
             Some("The maximum number of input artifacts per action in a workflow."),
-            None,
+            Some("The maximum number of output artifacts per action in a workflow."),
             Some(10.0),
             Some(10.0),
         ),
@@ -319,7 +402,10 @@ fn the_pinned_table_spans_the_shapes_the_rule_covers() {
 
     let units: BTreeSet<&str> = ROWS.iter().map(|row| row.unit).collect();
     assert!(
-        units.len() == 3 && units.contains("Gigabits") && units.contains("Kilobits"),
+        units.len() == 4
+            && units.contains("Gigabits")
+            && units.contains("Kilobits")
+            && units.contains("Megabits"),
         "expected measured rows in their own units beside the unitless counts, got {units:?}"
     );
 
@@ -329,14 +415,21 @@ fn the_pinned_table_spans_the_shapes_the_rule_covers() {
         "expected the table to span the limits these catalogs publish, got {limits:?}"
     );
 
-    let stated = ROWS
-        .iter()
-        .filter(|row| pinned_sentence(row).is_some())
-        .count();
+    let stated: Vec<&str> = ROWS.iter().filter_map(pinned_sentence).collect();
     assert!(
-        stated >= 6 && stated < ROWS.len(),
+        stated.len() >= 6 && stated.len() < ROWS.len(),
         "expected rows whose own sentence is stated beside rows worded from their class, got \
-         {stated} of {}",
+         {} of {}",
+        stated.len(),
         ROWS.len()
+    );
+
+    // A sentence published WITHOUT a closing stop beside the ones published with one: the stop
+    // is a fact of the row, so the table has to hold both or a constructor could add one
+    // everywhere unnoticed.
+    assert!(
+        stated.iter().any(|sentence| sentence.ends_with('.'))
+            && stated.iter().any(|sentence| !sentence.ends_with('.')),
+        "expected the table to span both shapes of published sentence, got {stated:?}"
     );
 }

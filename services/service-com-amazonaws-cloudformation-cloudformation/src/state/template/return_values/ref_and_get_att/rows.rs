@@ -43,6 +43,10 @@ mod ecr_registry;
 /// The `AWS::Lambda::Function` row, carried in a file of its own for the same reason: that type
 /// publishes a COMPOSITE return value, whose members the row computes beside the function's ARN.
 mod lambda_function;
+/// The Amazon Braket row, carried in a file of its own for the same reason.
+mod braket;
+/// The AWS Support Authorization row, carried in a file of its own for the same reason.
+mod support_authz;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -2670,29 +2674,16 @@ pub(crate) fn return_values(
         // derives it from the name and mints nothing ([`sar::application_arn`]); the type
         // publishes no `Fn::GetAtt` attribute at all.
         sar::SERVERLESSREPO_APPLICATION => (sar::application_arn(region, name), attributes),
-        // Amazon Braket's own control plane: the spending limit an
-        // `AWS::Braket::SpendingLimit` declares. "Ref returns the spending limit ARN" (the
-        // type's primary identifier); Fn::GetAtt reads `SpendingLimitArn` and `CreatedAt`.
-        // Amazon Braket MINTS that ARN — `CreateSpendingLimit` takes no identifier for the
-        // limit and answers the `spendingLimitArn` it assigned, whose resource path carries a
-        // uuid of that service's own (`SpendingLimitArn`:
-        // `^arn:aws[a-z\-]*:braket:[a-z0-9\-]+:[0-9]{12}:spending-limit/.*$`) — so the value
-        // here is a STAND-IN of that form, which `super::provisioning` re-points at the ARN
-        // the create really answered
-        // ([`super::provisioner::Provisioner::BraketSpendingLimit`]). `CreatedAt` is that
-        // service's clock and is not computed here: it reaches the resource off that
-        // service's own report of the limit it created.
+        // Amazon Braket's own control plane: the spending limit an `AWS::Braket::SpendingLimit`
+        // declares, whose row lives beside this file ([`braket`]) rather than inline here.
         BRAKET_SPENDING_LIMIT => {
-            let arn = ::emulator_server::emulator_arn(
-                BRAKET_ARN_NAMESPACE,
-                region,
-                &format!(
-                    "{BRAKET_SPENDING_LIMIT_PATH}/{}",
-                    generated_uuid(resource_type, name)
-                ),
-            );
-            attributes.insert("SpendingLimitArn".to_string(), arn.clone());
-            (arn, attributes)
+            braket::spending_limit_return_values(resource_type, name, region, attributes)
+        }
+        // AWS Support Authorization's own control plane: the support permit an
+        // `AWS::SupportAuthZ::SupportPermit` declares, whose row lives beside this file
+        // ([`support_authz`]) rather than inline here.
+        SUPPORTAUTHZ_SUPPORT_PERMIT => {
+            support_authz::support_permit_return_values(name, region, attributes)
         }
         // The Amazon Web Services Agent Registry control plane: the registry an
         // `AWS::AgentRegistry::Registry` declares and the record inside one an

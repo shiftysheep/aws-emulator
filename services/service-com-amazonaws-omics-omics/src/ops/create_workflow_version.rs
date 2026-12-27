@@ -329,11 +329,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // As on `CreateWorkflow`: a mapping's destination is where a task's image is pulled
-        // from, so one written outside the account's own private registry is refused before a
-        // version exists.
-        if let Some(why) =
-            crate::state::container_registry_map_rejection(input.container_registry_map.as_ref())
-        {
+        // from, so one written outside the account's own private registry — a registry its
+        // labels name, or one this emulator published at the address it carries — is refused
+        // before a version exists.
+        let registry_authorities = crate::state::emulator_registry_authorities(&*self.engine);
+        if let Some(why) = crate::state::container_registry_map_rejection(
+            input.container_registry_map.as_ref(),
+            &registry_authorities,
+        ) {
             crate::state::audit(
                 Self::NAME,
                 ctx,
@@ -375,11 +378,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::definition_archive(input.definition_zip.as_deref()).unwrap_or_default();
         // What reading that content established about this VERSION, under the rule the
         // workflow's own definition is read by: its entry point, the parameters its inputs
-        // take and what the read found.
+        // take, what the read found and what it has to say about the images the definition's
+        // tasks ask to be run in, against this version's own container registry map.
         let reading = crate::state::read_definition(
             input.engine.as_deref(),
             &definition_content,
             input.main.as_deref(),
+            crate::state::ContainerImageSources {
+                map: input.container_registry_map.as_ref(),
+                registry_authorities: &registry_authorities,
+            },
         );
         let uuid = crate::state::fresh_uuid();
 

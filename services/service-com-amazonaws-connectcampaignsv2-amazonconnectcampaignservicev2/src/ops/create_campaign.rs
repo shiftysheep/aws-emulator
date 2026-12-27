@@ -252,6 +252,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The other member of that same config names how the campaign treats the
+        // instance's own limits, and it is an enumerated string, so it is held to the
+        // model's `InstanceLimitsHandling` catalog through the one shared check — the
+        // same way the create's own `type` above is, and before anything is stored.
+        // Without it the create's contract for the member would rest on the boundary
+        // walk alone and `DescribeCampaign` would project whatever the record came to
+        // hold. The member is optional, so a config carrying no handling at all has
+        // nothing to weigh.
+        if let Some(message) = crate::state::enum_value_violation(
+            "communicationLimitsOverride.instanceLimitsHandling",
+            INSTANCE_LIMITS_HANDLING_VALUES,
+            input
+                .communication_limits_override
+                .as_ref()
+                .and_then(|config| config.instance_limits_handling.as_deref()),
+        ) {
+            return Err(CreateCampaignErrorModeled::ValidationException(ValidationException {
+                message,
+                x_amz_error_type: None,
+            })
+            .into());
+        }
+
         // `communicationTimeConfig` carries `dailyHours` maps whose KEYS name days of
         // the model's `DayOfWeek` catalog, and a map key is the one leaf the
         // centralized walk never validates, so the shared check refuses a day naming

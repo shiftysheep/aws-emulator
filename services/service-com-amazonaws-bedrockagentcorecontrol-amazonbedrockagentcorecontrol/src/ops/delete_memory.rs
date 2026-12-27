@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteMemoryErrorModeled::ServiceException(ServiceException {
@@ -153,73 +153,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // A memory whose earlier deletion the clock has already made due is gone
-        // before this call looks for it.
-        store.expire_deleted_memories(now);
+        // Everything this delete decides on this service's OWN state, settled under one guard
+        // that is then given up: what it hands back is what the delete reported and the
+        // authorization the memory held, which is withdrawn below with no store held.
+        let (output, kms_grants) = {
+            let mut store = state.lock();
+            // A memory whose earlier deletion the clock has already made due is gone
+            // before this call looks for it.
+            store.expire_deleted_memories(now);
 
-        // A request repeating a `clientToken` one of this operation's accepted
-        // deletes already used is that delete again, so it is answered with
-        // what the first call reported rather than accepting a second deletion:
-        // "If this token matches a previous request, the service ignores the
-        // request, but doesn't return an error." The record is consulted BEFORE
-        // the store, because the memory this delete takes away stops resolving
-        // once the span the clock owes its removal passes.
-        if let Some(replayed) = store
-            .accepted_deletes
-            .memories
-            .replayed(Self::NAME, input.client_token.as_deref(), &input.memory_id)
-        {
-            return Ok(replayed);
-        }
+            // A request repeating a `clientToken` one of this operation's accepted
+            // deletes already used is that delete again, so it is answered with
+            // what the first call reported rather than accepting a second deletion:
+            // "If this token matches a previous request, the service ignores the
+            // request, but doesn't return an error." The record is consulted BEFORE
+            // the store, because the memory this delete takes away stops resolving
+            // once the span the clock owes its removal passes.
+            if let Some(replayed) = store.accepted_deletes.memories.replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &input.memory_id,
+            ) {
+                // The grant such a memory held was retired by the delete this one repeats.
+                return Ok(replayed);
+            }
 
-        // The store is keyed by the `memoryId` the create minted; a well-formed
-        // id naming no stored memory is the modelled 404 — which is also what a
-        // delete of an already-removed memory answers — and nothing is mutated
-        // for it, so an unrelated memory is untouched and still deletable.
-        let record = store.memories.get_mut(&input.memory_id).ok_or_else(|| {
-            DeleteMemoryErrorModeled::ResourceNotFoundException(
-                crate::state::memory_not_found_for_account(Self::NAME, &input.memory_id),
-            )
-        })?;
+            // The store is keyed by the `memoryId` the create minted; a well-formed
+            // id naming no stored memory is the modelled 404 — which is also what a
+            // delete of an already-removed memory answers — and nothing is mutated
+            // for it, so an unrelated memory is untouched and still deletable.
+            let record = store.memories.get_mut(&input.memory_id).ok_or_else(|| {
+                DeleteMemoryErrorModeled::ResourceNotFoundException(
+                    crate::state::memory_not_found_for_account(Self::NAME, &input.memory_id),
+                )
+            })?;
 
-        // The deletion is ACCEPTED here (202) and the memory reports `DELETING`
-        // from now on; the record is removed when the span the clock owes passes,
-        // so a caller that deletes and then polls sees `DELETING` and then the
-        // modelled 404 rather than a resource that vanished mid-call.
-        //
-        // `DeleteMemory` is `@idempotent`, so a repeat while the deletion is
-        // still under way reports that same memory instead of re-arming the
-        // clock.
-        if !record.is_deleting() {
-            record.transient_status = crate::state::MEMORY_STATUS_DELETING.to_string();
-            record.settled_status = crate::state::MEMORY_STATUS_DELETING.to_string();
-            record.settles_at = now;
-            record.removal_due_at = Some(now + crate::state::MEMORY_SETTLE_DELAY);
-            record.updated_at = now;
-        }
-        let output = record.delete_output(now);
-        // What this accepted delete reported, kept against the token the
-        // request carried, so a replay of it is answered with these very values
-        // once the memory itself is gone.
-        store
-            .accepted_deletes
-            .memories
-            .remember(
+            // The deletion is ACCEPTED here (202) and the memory reports `DELETING`
+            // from now on; the record is removed when the span the clock owes passes,
+            // so a caller that deletes and then polls sees `DELETING` and then the
+            // modelled 404 rather than a resource that vanished mid-call.
+            //
+            // `DeleteMemory` is `@idempotent`, so a repeat while the deletion is
+            // still under way reports that same memory instead of re-arming the
+            // clock.
+            if !record.is_deleting() {
+                record.transient_status = crate::state::MEMORY_STATUS_DELETING.to_string();
+                record.settled_status = crate::state::MEMORY_STATUS_DELETING.to_string();
+                record.settles_at = now;
+                record.removal_due_at = Some(now + crate::state::MEMORY_SETTLE_DELAY);
+                record.updated_at = now;
+            }
+            let output = record.delete_output(now);
+            // The authorization this memory held on the customer managed key its data was
+            // encrypted under is given back with the memory: a grant outlives nothing it
+            // was taken for. Read off the record here and retired below, with no store
+            // held — so a second delete of the same memory finds none to withdraw.
+            let kms_grants = ::std::mem::take(&mut record.kms_grants);
+            // What this accepted delete reported, kept against the token the
+            // request carried, so a replay of it is answered with these very values
+            // once the memory itself is gone.
+            store.accepted_deletes.memories.remember(
                 Self::NAME,
                 input.client_token,
                 &input.memory_id,
                 output.clone(),
             );
+            (output, kms_grants)
+        };
 
         // The container is being torn down, so the AgentCore DATA plane — which
         // resolves a memory only because this service RECORDED it — stops
         // resolving this one: an accepted deletion is the end of the container
         // the events were written into. Taken AFTER this service's own store,
         // the one lock order every reader of the inventory keeps.
-        drop(store);
         if let Some(inventory) = crate::state::resource_inventory(&*self.engine) {
             inventory.lock().forget_memory(&input.memory_id);
+        }
+        // And the grant the memory held on its key, withdrawn with no store of this
+        // service held (`crate::state::memory_encryption_key`): a repeat of this delete
+        // finds none left to withdraw.
+        if !kms_grants.is_empty() {
+            let region = crate::state::request_region(ctx.parts());
+            crate::state::memory_encryption_key::retire(ctx, &region, &kms_grants).await;
         }
 
         Ok(output)

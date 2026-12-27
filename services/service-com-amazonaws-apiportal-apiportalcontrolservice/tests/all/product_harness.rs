@@ -224,6 +224,25 @@ impl Emulator {
         .await
     }
 
+    /// `UpdateProductPage`: `PATCH /products/{productId}/productpages/{productPageId}`.
+    pub async fn update_product_page(
+        &self,
+        product_id: &str,
+        product_page_id: &str,
+        request: &Value,
+    ) -> Answer {
+        self.call(
+            "PATCH",
+            &format!(
+                "/products/{}/productpages/{}",
+                encode(product_id),
+                encode(product_page_id)
+            ),
+            request,
+        )
+        .await
+    }
+
     pub async fn get_product_page(&self, product_id: &str, product_page_id: &str) -> Answer {
         self.call(
             "GET",

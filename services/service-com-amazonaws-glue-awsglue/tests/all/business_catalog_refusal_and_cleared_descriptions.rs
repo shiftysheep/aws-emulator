@@ -6,12 +6,17 @@
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
-//! RULE 1 — a refusal this surface words carries the SENTENCE itself in the modelled
-//! `Message`: `EntityNotFoundException$Message`, `AlreadyExistsException$Message` and
-//! `InvalidInputException$Message` all target `MessageString`, a string
-//! (`smithy_query(query="shape", shape="EntityNotFoundException,AlreadyExistsException")`),
-//! and the flat `{"Message": …}` object a client reads is the error BODY the protocol writes
-//! around that member — so no refusal carries a second copy of that object inside the member.
+//! RULE 1 — a refusal this surface words about an ENTITY (`EntityNotFoundException`, an
+//! identifier that resolves to nothing, and `AlreadyExistsException`, a name already taken)
+//! carries the CATALOG's own refusal body in the modelled `Message`: the JSON document
+//! `{"Message":"<sentence>"}` ([`crate::wire::catalog_refusal_document`]), because the
+//! business-metadata resources are served by a catalog behind this API's front end and that
+//! front end carries the catalog's whole answer out as the text of that member. RECORDED: the
+//! recorded 400 of the glossary, glossary-term, form-type, asset and asset-type misses and of
+//! the taken glossary name all carry `$.Message` = that document. A refusal the front end
+//! words ITSELF — `InvalidInputException` over a reference the request named — carries its
+//! sentence, which is the row that shows the rule is keyed on the class and not on the surface
+//! alone.
 //!
 //! RULE 2 — a description an update names as the EMPTY STRING is CLEARED, and every later
 //! read omits the member: the business-glossary update takes a description under a member
@@ -36,7 +41,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, catalog_refusal_document, emulator, error_code, error_message, ok};
 
 /// The `Id` of a created record, which every row addresses the record by afterwards.
 fn id_of(operation: &str, body: &Value) -> String {
@@ -77,22 +82,26 @@ async fn glossary_term(
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1: the refusal's Message is the sentence
+// Rule 1: the refusal's Message is the catalog's own body around the sentence
 // ---------------------------------------------------------------------------
 
 /// One refusal row: the operation, the request that earns the refusal, the modelled error it
-/// must be answered with, and the whole `Message` that refusal carries.
+/// must be answered with, and the SENTENCE that refusal states.
 struct RefusalRow {
     case: &'static str,
     operation: &'static str,
     request: Value,
     error: &'static str,
-    message: String,
+    sentence: String,
 }
 
-/// Every refusal this surface words states its sentence as the WHOLE value of the modelled
-/// `Message` — never a JSON object carrying that sentence under a `Message` key, which is the
-/// body the protocol writes and not a value a member holds.
+/// The classes this surface answers ABOUT AN ENTITY, whose modelled `Message` carries the
+/// catalog's own refusal body around the sentence rather than the sentence itself.
+const ENTITY_ERRORS: [&str; 2] = ["AlreadyExistsException", "EntityNotFoundException"];
+
+/// Every refusal this surface words about an entity states its sentence inside the catalog's
+/// own refusal body — the document `{"Message":"<sentence>"}` — as the whole value of the
+/// modelled `Message`, while a refusal the front end words itself carries the sentence.
 ///
 /// The rows differ along the operation that states the refusal (a read, an update, an
 /// association and two creates), along the kind of entity the refusal is about (a glossary, a
@@ -129,28 +138,28 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             operation: "UpdateGlossaryTerm",
             request: json!({ "Identifier": absent_term, "Name": "Renamed" }),
             error: "EntityNotFoundException",
-            message: format!("Business glossary term {absent_term} not found."),
+            sentence: format!("Business glossary term {absent_term} not found."),
         },
         RefusalRow {
             case: "a glossary term a read addresses that does not exist",
             operation: "GetGlossaryTerm",
             request: json!({ "Identifier": absent_term }),
             error: "EntityNotFoundException",
-            message: format!("Business glossary term {absent_term} not found."),
+            sentence: format!("Business glossary term {absent_term} not found."),
         },
         RefusalRow {
             case: "a glossary an update addresses that does not exist",
             operation: "UpdateGlossary",
             request: json!({ "Identifier": absent_glossary, "Name": "Renamed" }),
             error: "EntityNotFoundException",
-            message: format!("Business glossary {absent_glossary} not found."),
+            sentence: format!("Business glossary {absent_glossary} not found."),
         },
         RefusalRow {
             case: "a glossary a read addresses that does not exist",
             operation: "GetGlossary",
             request: json!({ "Identifier": absent_glossary }),
             error: "EntityNotFoundException",
-            message: format!("Business glossary {absent_glossary} not found."),
+            sentence: format!("Business glossary {absent_glossary} not found."),
         },
         RefusalRow {
             case: "an asset a disassociation addresses that does not exist",
@@ -160,7 +169,7 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
                 "GlossaryTermIdentifiers": [&taken_term],
             }),
             error: "EntityNotFoundException",
-            message: format!("Asset not found: {absent_asset}"),
+            sentence: format!("Asset not found: {absent_asset}"),
         },
         RefusalRow {
             case: "an asset an association addresses that does not exist",
@@ -170,14 +179,14 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
                 "GlossaryTermIdentifiers": [&taken_term],
             }),
             error: "EntityNotFoundException",
-            message: format!("Asset not found: {absent_asset}"),
+            sentence: format!("Asset not found: {absent_asset}"),
         },
         RefusalRow {
             case: "an asset a read addresses that does not exist",
             operation: "GetAsset",
             request: json!({ "Identifier": absent_asset }),
             error: "EntityNotFoundException",
-            message: format!("Asset not found: {absent_asset}"),
+            sentence: format!("Asset not found: {absent_asset}"),
         },
         RefusalRow {
             case: "a glossary term an association names that resolves to nothing",
@@ -187,35 +196,35 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
                 "GlossaryTermIdentifiers": [absent_term],
             }),
             error: "InvalidInputException",
-            message: format!("Glossary term not found: {absent_term}"),
+            sentence: format!("Glossary term not found: {absent_term}"),
         },
         RefusalRow {
             case: "a metadata form type a read addresses that is not registered",
             operation: "GetFormType",
             request: json!({ "Identifier": "NoSuchFormType" }),
             error: "EntityNotFoundException",
-            message: "Metadata form type NoSuchFormType not found.".to_string(),
+            sentence: "Metadata form type NoSuchFormType not found.".to_string(),
         },
         RefusalRow {
             case: "an asset type a read addresses that the catalog does not define",
             operation: "GetAssetType",
             request: json!({ "Identifier": "NoSuchAssetType" }),
             error: "EntityNotFoundException",
-            message: "Asset type NoSuchAssetType not found.".to_string(),
+            sentence: "Asset type NoSuchAssetType not found.".to_string(),
         },
         RefusalRow {
             case: "a glossary name this account already holds a glossary under",
             operation: "CreateGlossary",
             request: json!({ "Name": "TakenGlossary" }),
             error: "AlreadyExistsException",
-            message: "A glossary with name 'TakenGlossary' already exists.".to_string(),
+            sentence: "A glossary with name 'TakenGlossary' already exists.".to_string(),
         },
         RefusalRow {
             case: "a term name the addressed glossary already holds a term under",
             operation: "CreateGlossaryTerm",
             request: json!({ "GlossaryIdentifier": &taken_glossary, "Name": "TakenTerm" }),
             error: "AlreadyExistsException",
-            message: format!(
+            sentence: format!(
                 "A glossary term with name 'TakenTerm' already exists in glossary \
                  '{taken_glossary}'."
             ),
@@ -228,7 +237,7 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             operation,
             request,
             error,
-            message,
+            sentence,
         } = row;
         let (status, body) = call(&router, operation, request).await;
         assert_eq!(
@@ -240,21 +249,33 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             "case {case:?}: expected {error}, got {} in {body}",
             error_code(&body)
         );
+        // A class about an entity is the catalog's own answer, carried out as the document it
+        // wrote; every other class is the front end's own wording, which is the sentence.
+        let expected = if ENTITY_ERRORS.contains(error) {
+            catalog_refusal_document(sentence)
+        } else {
+            sentence.clone()
+        };
         assert_eq!(
             error_message(&body),
-            *message,
-            "case {case:?}: expected Message {message:?}, got {:?}",
+            expected,
+            "case {case:?}: expected Message {expected:?}, got {:?}",
             error_message(&body)
         );
-        // The member carries a SENTENCE: parsing it again must not yield the body's own
-        // `{"Message": …}` object, which is what a double-encoded refusal reads as.
-        let nested = serde_json::from_str::<Value>(&error_message(&body))
+        // Whichever form the member carries, the SENTENCE is what a client reads out of it:
+        // the document states exactly that text and nothing else.
+        let stated = serde_json::from_str::<Value>(&error_message(&body))
             .ok()
-            .and_then(|parsed| parsed.get("Message").cloned());
-        assert!(
-            nested.is_none(),
-            "case {case:?}: Message must not carry a nested refusal body, got {:?}",
-            nested
+            .and_then(|parsed| {
+                parsed
+                    .get("Message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| error_message(&body));
+        assert_eq!(
+            stated, *sentence,
+            "case {case:?}: expected the sentence {sentence:?}, got {stated:?} in {body}"
         );
     }
 }

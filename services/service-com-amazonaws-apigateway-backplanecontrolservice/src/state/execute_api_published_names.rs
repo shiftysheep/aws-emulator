@@ -11,6 +11,9 @@
 //! `EndpointConfiguration$vpcEndpointIds` names, whose own private hosted zone is what answers
 //! the API's name — inside the VPC that holds the endpoint and nowhere else. So the API's name
 //! is a name that DOES NOT EXIST for a client asking anywhere else, which is what this answers.
+//! The same holds of a name of that zone no API of the account is reached at: the zone publishes
+//! one name per API endpoint, so a label naming no API — and one naming an API created in
+//! another Region — is a name that does not exist rather than one a resolver could not decide.
 //!
 //! This is the DNS half of the same fact the data plane serves: a request that did reach this
 //! emulator on a private API's own endpoint host is refused there, because no endpoint of the
@@ -25,10 +28,10 @@
 //! service's own store, so an API whose endpoint configuration has just been created, updated
 //! or deleted is answered out of what the store holds NOW and nothing is duplicated anywhere.
 //!
-//! What this says nothing about is every OTHER name of that zone: the endpoint host of an API
-//! that is not private, a label naming no API of this account, and the zone itself are left to
-//! the resolver that asked, which goes on with its own reading of them — this register "decides
-//! nothing itself" for a name no service covers.
+//! What this says nothing about is every OTHER name: a name that is not an `execute-api`
+//! endpoint host at all — the endpoint-specific name of an interface VPC endpoint, the zone
+//! itself, another service's endpoint — is left to the resolver that asked, which goes on with
+//! its own reading of it; this register "decides nothing itself" for a name no service covers.
 //!
 //! LOCK ORDER: only this service's own store is taken, for the one reading, and no other lock
 //! is held while it is.
@@ -84,18 +87,21 @@ impl PublishedResourceNames for PublishedExecuteApiNames {
     fn published_name_answer(&self, name: &str) -> Option<PublishedNameAnswer> {
         let host = execute_api_endpoint_host(name)?;
         let store = self.state.lock();
-        let api = store.rest_apis.get(&host.api_id)?;
-        // The API's endpoint host carries the REGION the API was created in, so the same id
-        // under another Region's endpoint zone addresses no API of this account at all and is a
-        // name this reading says nothing about.
-        if !api.arn_region().eq_ignore_ascii_case(&host.region) {
-            return None;
-        }
-        // Only a PRIVATE API's endpoint host is a name that does not exist: every other API of
-        // the account answers on its own endpoint, and a label naming no API of this account is
-        // a name this service says nothing about.
-        super::is_private_api(api)
-            .then(|| PublishedNameAnswer::Nonexistent(endpoint_zone(&host.zone)))
+        // Which API of this account, if any, SERVES this endpoint host: one held under that id,
+        // created in the Region the host carries — the same id under another Region's endpoint
+        // zone addresses no API of this account — and reached on its own `execute-api` endpoint,
+        // which a PRIVATE API has none of (`EndpointConfiguration$types` names `PRIVATE` for "a
+        // private API", reached through the interface VPC endpoints whose own private hosted
+        // zone answers the name, inside the VPC that holds the endpoint and nowhere else).
+        let served = store.rest_apis.get(&host.api_id).is_some_and(|api| {
+            api.arn_region().eq_ignore_ascii_case(&host.region) && !super::is_private_api(api)
+        });
+        // A name of this zone that NO endpoint serves does not exist: the endpoint zone is
+        // published by AWS and holds a name per API endpoint, so a label naming no API of the
+        // account — and the host of an API whose endpoint is somewhere else entirely — is a name
+        // the zone's own authority says nothing is published under, which is what lets a client
+        // tell "no such API" from "resolution broke".
+        (!served).then(|| PublishedNameAnswer::Nonexistent(endpoint_zone(&host.zone)))
     }
 }
 

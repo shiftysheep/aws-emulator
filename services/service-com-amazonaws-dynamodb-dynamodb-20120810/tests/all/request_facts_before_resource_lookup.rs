@@ -8,18 +8,20 @@
 //! not the index or the replication group it named is there. The class a client
 //! branches on therefore follows the defect and never the store: a missing resource is
 //! reported only for a request that is otherwise serviceable. The SOURCE TABLE an export reads
-//! is the exception the recorded answers draw: that table is what the operation exports, so a
-//! `TableArn` naming a table this account holds none of is answered with the miss that
-//! operation models before any rule about the criteria is applied — the criteria of a request
-//! whose table IS there are settled where this rule says, before anything is read from it.
+//! draws the line the recorded answers draw: the SIZE of an entry of its substitution map is
+//! settled by reading the entry, so it is refused whichever table the `TableArn` named, while
+//! a fault only the criteria's own LANGUAGES can find — an attribute name of no characters, an
+//! expression that does not parse, a key condition over an attribute the schema keys nothing
+//! on — is read once that table has been found, so a `TableArn` naming a table this account
+//! holds none of is answered with the miss that operation models instead.
 //!
 //! Two surfaces state criteria a request alone decides, and the rows below drive both:
 //!
 //! * a filtered export's `FilterSpecification` — each entry of its expression attribute map
 //!   maps a token an expression writes to what that token stands for, and the entry is bounded
-//!   by the length a substitution token may carry, so an entry past it is refused for a table
-//!   the store HOLDS, while a request naming a table it does not is told that instead (the one
-//!   bound the validating WALK reports is stated for either table, since no handler of this
+//!   by the length a substitution token may carry, so an entry past it is refused whichever
+//!   table the request addressed — the one the store HOLDS and the one it holds nothing under
+//!   alike (as is the one bound the validating WALK reports, since no handler of this
 //!   operation is reached at all);
 //! * an auto scaling settings update — "the scaling policy to apply for scaling target global
 //!   table or global secondary index capacity units"
@@ -126,10 +128,6 @@ struct FilterRow {
     case: &'static str,
     filter: Value,
     refusal: Option<String>,
-    /// Whether that refusal is the validating WALK's rather than this operation's own: a bound
-    /// the model declares is reported before the operation runs at all, so it stands whichever
-    /// table the request addressed.
-    by_the_walk: bool,
 }
 
 fn filter_rows() -> Vec<FilterRow> {
@@ -145,44 +143,37 @@ fn filter_rows() -> Vec<FilterRow> {
             case: "a names-table key one byte past the bound",
             filter: names_filter(&key_of('#', MAX_SUBSTITUTION_KEY_BYTES + 1)),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             case: "a values-table key one byte past the bound",
             filter: values_filter(&key_of(':', MAX_SUBSTITUTION_KEY_BYTES + 1)),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             case: "a names-table key far past the bound",
             filter: names_filter(&key_of('#', 4 * (MAX_SUBSTITUTION_KEY_BYTES + 1))),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             case: "a values-table key far past the bound",
             filter: values_filter(&key_of(':', 4 * (MAX_SUBSTITUTION_KEY_BYTES + 1))),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             case: "a names-table value one byte past the bound",
             filter: named_attribute_filter(&"n".repeat(MAX_SUBSTITUTION_KEY_BYTES + 1)),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             case: "a names-table value one byte past the bound in two-byte characters",
             // 'é' is two bytes in UTF-8, so half as many characters reach the same byte count.
             filter: named_attribute_filter(&"é".repeat(MAX_SUBSTITUTION_KEY_BYTES / 2 + 1)),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             case: "a names-table value far past the bound",
             filter: named_attribute_filter(&"n".repeat(4 * (MAX_SUBSTITUTION_KEY_BYTES + 1))),
             refusal: entry_too_long(),
-            by_the_walk: false,
         },
         FilterRow {
             // Past the bound the MODEL declares on an attribute name, which the validating
@@ -190,25 +181,21 @@ fn filter_rows() -> Vec<FilterRow> {
             case: "a names-table value past the attribute-name bound",
             filter: named_attribute_filter(&"n".repeat(MAX_ATTRIBUTE_NAME_BYTES + 1)),
             refusal: name_too_large(),
-            by_the_walk: true,
         },
         FilterRow {
             case: "a names-table key at the bound",
             filter: names_filter(&key_of('#', MAX_SUBSTITUTION_KEY_BYTES)),
             refusal: None,
-            by_the_walk: false,
         },
         FilterRow {
             case: "a names-table value at the bound",
             filter: named_attribute_filter(&"n".repeat(MAX_SUBSTITUTION_KEY_BYTES)),
             refusal: None,
-            by_the_walk: false,
         },
         FilterRow {
             case: "a values-table key at the bound",
             filter: values_filter(&key_of(':', MAX_SUBSTITUTION_KEY_BYTES)),
             refusal: None,
-            by_the_walk: false,
         },
     ]
 }
@@ -261,12 +248,10 @@ async fn an_over_long_filter_map_entry_is_refused_before_the_exported_table_is_r
     create_table(&router, EXPORTED_TABLE).await;
 
     // Each row is driven over a table this store HOLDS and over a name it holds nothing
-    // under: a refusal about the criteria is what the request addressing a table that IS there
-    // earns, while the name the store holds nothing under is told the miss this operation
-    // models — the SOURCE TABLE is what an export reads, so its existence is settled before any
-    // rule about the criteria. A bound the validating WALK reports is stated for either table,
-    // since no handler of this operation is reached at all. A row inside the bound passes that
-    // stage, so what answers it is the state of the table it addressed.
+    // under: the SIZE of an entry of the substitution map is settled by reading the entry, so
+    // the refusal it earns is the same for either table — as is a bound the validating WALK
+    // reports, since no handler of this operation is reached at all. A row inside the bound
+    // passes that stage, so what answers it is the state of the table it addressed.
     for (table, missing) in [(EXPORTED_TABLE, false), (ABSENT_TABLE, true)] {
         for (at, row) in filter_rows().into_iter().enumerate() {
             let case = format!("{}: addressing {table}", row.case);
@@ -282,10 +267,7 @@ async fn an_over_long_filter_map_entry_is_refused_before_the_exported_table_is_r
                 }),
             )
             .await;
-            let stated_by_the_request = row
-                .refusal
-                .as_ref()
-                .filter(|_| !missing || row.by_the_walk);
+            let stated_by_the_request = row.refusal.as_ref();
             let expected = match stated_by_the_request {
                 Some(stated) => ("ValidationException", stated.clone()),
                 None if missing => (

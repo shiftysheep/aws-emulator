@@ -24,6 +24,13 @@ pub struct MemoryRecord {
     pub name: String,
     pub description: Option<String>,
     pub encryption_key_arn: Option<String>,
+    /// The grants this memory holds on the customer managed key it is encrypted under, as
+    /// AWS KMS minted them ([`crate::state::memory_encryption_key`]); empty for a memory
+    /// encrypted under a key AWS owns, and for one whose key KMS said nothing about.
+    ///
+    /// Held so the memory's own deletion can RETIRE them: an authorization outlives nothing
+    /// it was taken for.
+    pub kms_grants: Vec<MemoryKeyGrant>,
     pub memory_execution_role_arn: Option<String>,
     /// `eventExpiryDuration`, in days, as the caller set it.
     pub event_expiry_duration: i32,

@@ -292,28 +292,27 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// and falls outside the range the read walks, and an INDEX cursor SHORT of an element either
 /// schema declares, that cursor being a key of both schemas at once.
 ///
-/// Four defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
+/// So does every token that STATES an element and is not that key: one NAMING an attribute the
+/// schema being paged declares no key for (a spare attribute beside the key included), one
+/// SHORT of an element that schema declares, and one carrying EVERY key attribute of the TABLE
+/// while stating one of them in another TYPE than the `AttributeDefinitions` declare. A caller
+/// does not compose a resume token — it reads one back from the previous page's
+/// `LastEvaluatedKey` — so what it is told is that the token cannot be resumed from, and never
+/// which element of which key schema the service compared it against: the sentence names no
+/// attribute, no schema and no reason ([`Table::key_of_start_key`]).
+///
+/// Three defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
 /// ([`start_key_invalid_message`] joins the two halves): a token whose value the request's
 /// reader cannot read AT ALL carries no datatype rather than no key, and states that fact
-/// (from `crate::service::attribute_value_members`); a parallel scan resuming ANOTHER
-/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that states a KEY
-/// ELEMENT the schema being paged does not match — one NAMING an attribute that schema declares
-/// no key for, a spare attribute beside the key included, one SHORT of an element that schema
-/// declares, and one carrying EVERY key attribute
-/// of the TABLE while stating one of them in another TYPE than the
-/// `AttributeDefinitions` declare — is a MISMATCH
-/// against that key schema, which the read that details one states as
-/// [`KEY_SCHEMA_MISMATCH_MESSAGE`] behind the lead-in and the read that states the token
-/// invalid for every token it cannot place states not at all
-/// ([`Table::key_of_start_key`], and [`StartKeyMismatchDetail`] is which read states which).
-/// Each such clause is a fixed
+/// (from `crate::service::attribute_value_members`); and a parallel scan resuming ANOTHER
+/// SEGMENT's token states that segment pair (`crate::ops::scan`). Each such clause is a fixed
 /// phrase per defect class and carries nothing of the request beyond the segment numbers it
 /// names.
 ///
-/// A cursor read through a secondary INDEX tells the mistyped case further still, on the read
-/// that details it: the element is a key of the order that index holds its entries in, so the
-/// sentence names the index beside the attribute and the two types
-/// ([`Table::index_key_of_start_key`]).
+/// A cursor read through a secondary INDEX tells one case further still, on the read
+/// that details it: an element stated in a type that index cannot hold is a key of the order
+/// that index holds its entries in, so the sentence names the index beside the attribute and
+/// the two types ([`Table::index_key_of_start_key`]).
 pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invalid";
 
 /// The refusal of a token whose own DEFECT is stated too: the invalid-token lead-in above,
@@ -343,9 +342,7 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
 /// paged either, so this walk's own wording for it is that same invalid-token refusal
-/// ([`START_KEY_INVALID_MESSAGE`]) — the read that DETAILS a mismatch against the key schema
-/// answers such a token before the walk is reached at all
-/// ([`Table::start_key_mismatches_the_schema`]).
+/// ([`START_KEY_INVALID_MESSAGE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -376,9 +373,7 @@ impl KeySource {
             // A resume token that leaves out a key attribute the schema declares carries
             // no key of that schema, so this walk words it as the invalid TOKEN and nothing
             // more — the same refusal every other map that is not this schema's key earns,
-            // which is why it shares the arm below. The read that DETAILS a mismatch against
-            // that schema answers such a token before this walk is reached
-            // (`Table::start_key_mismatches_the_schema`).
+            // which is why it shares the arm below.
             Self::StartKey | Self::BatchItem | Self::Key => self.mismatch(),
         }
     }
@@ -4103,12 +4098,15 @@ pub mod provisioned_capacity_metrics;
 pub use provisioned_capacity_metrics::publish_due_capacity_settings;
 
 /// The CloudWatch series this service counts a request's OUTCOME into — the items a read
-/// returned and the writes a condition turned down — in their own file: they are about what a
+/// returned, the writes a condition turned down and the item-level requests a transaction's
+/// hold on the item turned down — in their own file: they are about what a
 /// request DID rather than about the table and item store itself. Re-exported below, so every
 /// caller still names them `crate::state::…`.
 pub mod request_outcome_metrics;
 
-pub use request_outcome_metrics::{operation_dimensions, publish_pending_request_outcomes};
+pub use request_outcome_metrics::{
+    operation_dimensions, publish_pending_request_outcomes, record_transaction_conflict,
+};
 
 /// The CloudWatch series this service counts the events a capacity ceiling turned DOWN into
 /// — the read and write throttle events — in their own file: they are about what a ceiling

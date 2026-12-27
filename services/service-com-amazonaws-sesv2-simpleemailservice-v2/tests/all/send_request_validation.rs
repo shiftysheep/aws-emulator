@@ -59,6 +59,11 @@ const TEMPLATE_TEXT: &str = "Thanks {{name}}.";
 /// The values that go with that template.
 const DATA: &str = "{\"name\":\"Ada\"}";
 
+/// How many characters a message tag's name or value may carry: "It can contain no more than
+/// 256 characters" (`smithy_query(query="doc",shape="MessageTag",member="Value"`, and the
+/// same for `Name`). Stated here from the model rather than read from the implementation.
+const MAX_TAG_LENGTH: usize = 256;
+
 /// What the configuration-set lookup answers for [`ABSENT_SET`], which is the refusal a
 /// request that PASSED the validation stage gets.
 fn absent_set_message() -> String {
@@ -1131,10 +1136,10 @@ async fn what_a_bulk_entry_states_for_its_own_message_is_read_before_the_identit
     // request's own FORM, so it is read before anything the account holds,
     // like every other reading of the request's form: a call stating a header the service
     // writes itself is told so even though the identity it would have sent from is not one
-    // this account has verified. The TAGS an entry replaces the call's with are read on the
-    // other side of that gate, so a call carrying one no tag may take is refused for the
-    // identity while its identities are unverified
-    // ([`the_identity_gate_is_weighed_before_a_bulk_entrys_tags`]). A call whose entries state
+    // this account has verified. The TAGS an entry replaces the call's with are that
+    // destination's own and are reported in its result, so a call carrying one no tag may take
+    // is still refused for the identity while its identities are unverified
+    // ([`an_entrys_own_tags_stop_that_entrys_message_alone`]). A call whose entries state
     // nothing of the kind reaches the
     // gates on sending and is refused WHOLE for the identity instead, rather than reported
     // entry by entry. The rows span both: an entry carrying a header the service writes
@@ -1408,58 +1413,41 @@ async fn a_bulk_send_states_its_content_and_its_sender_before_anything_is_resolv
 }
 
 /// RULE, on the bulk path: the call weighs the sending identity's VERIFICATION before it reads
-/// the form of the tags the call and its entries state, so a call whose identities are not
-/// verified is refused as an unverified send even when a tag it carries is outside the character
-/// set `MessageTag` documents — and the tag refusal is still what a call from a verified
-/// identity earns.
+/// the form of the tags the call states for every message it sends, so a call whose identities
+/// are not verified is refused as an unverified send even when a tag it carries is outside the
+/// character set `MessageTag` documents — and the tag refusal is still what a call from a
+/// verified identity earns.
 ///
-/// The rows span what the rule generalises over: WHERE the offending tag sits (the call's
-/// `DefaultEmailTags`, which every message of the call carries, and one entry's
-/// `ReplacementTags`, which replace them for that message), WHICH member of the tag is outside
-/// the form (its name and its value), and whether the sending identity is one the account has
-/// verified. Every recipient is the mailbox simulator's, which belongs to no account and needs
-/// no identity, so the one identity a refusal names is the sender the call states.
+/// The rows span what the rule generalises over: WHICH member of the tag is outside the form
+/// (its name and its value), and whether the sending identity is one the account has verified.
+/// Every recipient is the mailbox simulator's, which belongs to no account and needs no
+/// identity, so the one identity a refusal names is the sender the call states. The tags ONE
+/// ENTRY replaces them with are that destination's own and are reported in its result instead
+/// ([`an_entrys_own_tags_stop_that_entrys_message_alone`]).
 #[tokio::test]
-async fn the_identity_gate_is_weighed_before_a_bulk_entrys_tags() {
+async fn the_identity_gate_is_weighed_before_a_bulk_calls_tags() {
     let unverified_sender = format!(
         "Email address is not verified. The following identities failed the check in \
          region {}: {UNVERIFIED}",
         HOME.to_uppercase()
     );
-    // (case, the tags the call states, the tags one entry states, the tag refusal a verified
-    // sender earns)
-    let rows: Vec<(&str, Option<Value>, Option<Value>, &str)> = vec![
+    // (case, the tags the call states, the tag refusal a verified sender earns)
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "the call's own tags carrying a name no tag may take",
-            Some(json!([{"Name": "not a tag", "Value": "v"}])),
-            None,
+            json!([{"Name": "not a tag", "Value": "v"}]),
             "Invalid tag name <not a tag>: only alphanumeric ASCII characters, '_',  '-' are \
              allowed.",
         ),
         (
             "the call's own tags carrying a value no tag may take",
-            Some(json!([{"Name": "campaign", "Value": "spring 2026"}])),
-            None,
-            "Invalid tag value <spring 2026>: only alphanumeric ASCII characters, '_',  '-' , \
-             '.', '@' are allowed.",
-        ),
-        (
-            "one entry's replacement tags carrying a name no tag may take",
-            None,
-            Some(json!([{"Name": "not a tag", "Value": "v"}])),
-            "Invalid tag name <not a tag>: only alphanumeric ASCII characters, '_',  '-' are \
-             allowed.",
-        ),
-        (
-            "one entry's replacement tags carrying a value no tag may take",
-            None,
-            Some(json!([{"Name": "campaign", "Value": "spring 2026"}])),
+            json!([{"Name": "campaign", "Value": "spring 2026"}]),
             "Invalid tag value <spring 2026>: only alphanumeric ASCII characters, '_',  '-' , \
              '.', '@' are allowed.",
         ),
     ];
 
-    for (case, default_tags, replacement_tags, tag_refusal) in rows {
+    for (case, default_tags, tag_refusal) in rows {
         for (sender, verified_sender) in [(UNVERIFIED, false), (VERIFIED_SENDER, true)] {
             let ses = verified().await;
             let created = ses.create_template().await;
@@ -1468,18 +1456,12 @@ async fn the_identity_gate_is_weighed_before_a_bulk_entrys_tags() {
                 "case {case:?}: the template must be saved first, got {} {:?}",
                 created.status, created.body
             );
-            let mut entry = bulk_entry(SIMULATOR);
-            if let Some(tags) = replacement_tags.clone() {
-                entry["ReplacementTags"] = tags;
-            }
             let mut body = bulk(
                 sender,
                 json!({"TemplateName": TEMPLATE, "TemplateData": DATA}),
-                vec![entry],
+                vec![bulk_entry(SIMULATOR)],
             );
-            if let Some(tags) = default_tags.clone() {
-                body["DefaultEmailTags"] = tags;
-            }
+            body["DefaultEmailTags"] = default_tags.clone();
             let reply = ses.send_bulk(body).await;
             if verified_sender {
                 refused(
@@ -1505,5 +1487,134 @@ async fn the_identity_gate_is_weighed_before_a_bulk_entrys_tags() {
                 );
             }
         }
+    }
+}
+
+/// RULE: what ONE `BulkEmailEntries` entry states for its own message is that destination's
+/// own, so a defect in the tags it replaces the call's with — `BulkEmailEntry$ReplacementTags`,
+/// read against the form `MessageTag` states — stops that entry's message alone: the entry
+/// comes back in `BulkEmailEntryResults` with `Status` `INVALID_PARAMETER`, the tag refusal as
+/// its `Error` and no `MessageId`, inside the operation's 200, while every sibling entry is
+/// still sent and answers a `MessageId` of its own. The tags the CALL states for every message
+/// it sends refuse the whole call instead
+/// ([`the_identity_gate_is_weighed_before_a_bulk_calls_tags`]).
+///
+/// The rows span what the rule generalises over: WHICH member of the tag is outside the form
+/// (its name and its value), which class of character puts it there (a space, a symbol, a
+/// non-ASCII letter), the 256-character ceiling one past its bound, a second tag of one name,
+/// and — as the counter-cases — the two marks only a value admits and the bound itself, which
+/// compose a message like any other entry.
+#[tokio::test]
+async fn an_entrys_own_tags_stop_that_entrys_message_alone() {
+    let value_form = "only alphanumeric ASCII characters, '_',  '-' , '.', '@' are allowed.";
+    let name_form = "only alphanumeric ASCII characters, '_',  '-' are allowed.";
+    let past_the_bound = "v".repeat(MAX_TAG_LENGTH + 1);
+    let at_the_bound = "v".repeat(MAX_TAG_LENGTH);
+    // (case, the tags the first entry replaces the call's with, the Error its result carries,
+    // or None for an entry SES composes a message for)
+    let rows: Vec<(&str, Value, Option<String>)> = vec![
+        (
+            "a value carrying a space",
+            json!([{"Name": "campaign", "Value": "spring 2026"}]),
+            Some(format!("Invalid tag value <spring 2026>: {value_form}")),
+        ),
+        (
+            "a value carrying a symbol outside the set",
+            json!([{"Name": "campaign", "Value": "spring!2026"}]),
+            Some(format!("Invalid tag value <spring!2026>: {value_form}")),
+        ),
+        (
+            "a value carrying a non-ASCII letter",
+            json!([{"Name": "campaign", "Value": "naïve"}]),
+            Some(format!("Invalid tag value <naïve>: {value_form}")),
+        ),
+        (
+            "a value one character past the stated maximum",
+            json!([{"Name": "campaign", "Value": past_the_bound}]),
+            Some(format!("Tag value cannot exceed {MAX_TAG_LENGTH} characters.")),
+        ),
+        (
+            "a name carrying a space",
+            json!([{"Name": "not a tag", "Value": "v"}]),
+            Some(format!("Invalid tag name <not a tag>: {name_form}")),
+        ),
+        (
+            "a name carrying a mark only a value admits",
+            json!([{"Name": "spring.2026", "Value": "v"}]),
+            Some(format!("Invalid tag name <spring.2026>: {name_form}")),
+        ),
+        (
+            "two tags of one name",
+            json!([{"Name": "probe", "Value": "a"}, {"Name": "probe", "Value": "b"}]),
+            Some("Duplicate tag <probe>".to_string()),
+        ),
+        (
+            "a value carrying the two marks only a value admits",
+            json!([{"Name": "campaign", "Value": "v2.1@news-letter_a"}]),
+            None,
+        ),
+        (
+            "a value of exactly the stated maximum",
+            json!([{"Name": "campaign", "Value": at_the_bound}]),
+            None,
+        ),
+    ];
+
+    for (case, tags, error) in rows {
+        let ses = verified().await;
+        // About what ONE entry states, so the account is given production access and no
+        // entry is also weighed on which mailboxes it addresses
+        // (`send_sandbox_destination_gate.rs`).
+        crate::send_sandbox_destination_gate::given_production_access(&ses.engine);
+        let created = ses.create_template().await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the template must be saved first, got {} {:?}",
+            created.status, created.body
+        );
+        let mut entry = bulk_entry("first@example.net");
+        entry["ReplacementTags"] = tags.clone();
+        let reply = ses
+            .send_bulk(bulk(
+                VERIFIED_SENDER,
+                json!({"TemplateName": TEMPLATE, "TemplateData": DATA}),
+                vec![entry, bulk_entry("second@example.net")],
+            ))
+            .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: an entry's own tags are reported in its result, not as the \
+             call's error, got {} {:?}",
+            reply.status, reply.body
+        );
+        let results = reply.results();
+        assert_eq!(
+            results.len(),
+            2,
+            "case {case:?}: expected one result per entry, got {results:?}"
+        );
+        match &error {
+            Some(error) => assert_eq!(
+                (
+                    results[0].0.as_str(),
+                    results[0].1.as_str(),
+                    results[0].2.as_str()
+                ),
+                ("INVALID_PARAMETER", "", error.as_str()),
+                "case {case:?}: expected the entry to report its own tag defect and no \
+                 MessageId, got {:?}",
+                results[0]
+            ),
+            None => assert!(
+                results[0].0 == "SUCCESS" && !results[0].1.is_empty(),
+                "case {case:?}: expected the entry to be sent with a MessageId, got {:?}",
+                results[0]
+            ),
+        }
+        assert!(
+            results[1].0 == "SUCCESS" && !results[1].1.is_empty() && results[1].2.is_empty(),
+            "case {case:?}: expected the sibling entry to be sent with a MessageId, got {:?}",
+            results[1]
+        );
     }
 }

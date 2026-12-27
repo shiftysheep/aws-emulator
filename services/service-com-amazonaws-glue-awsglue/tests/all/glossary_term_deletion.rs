@@ -28,7 +28,9 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, emulator_on, error_code, error_message, ok};
+use crate::wire::{
+    call, catalog_refusal_document, emulator, emulator_on, error_code, error_message, ok,
+};
 
 /// The longest `Name` the model accepts: "len 1..256" on `GlossaryTermName`
 /// (`smithy_query operation=GetGlossaryTerm`). A row at this bound proves a term is removed
@@ -115,9 +117,11 @@ async fn assert_read_misses(router: &MultiServiceRouter, case: &str, identifier:
         error_code(&body).contains("EntityNotFoundException"),
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
-    // The refusal's `Message` member, pinned exactly: this surface carries the sentence itself
-    // in that member, with the identifier from the request as its one variable part.
-    let expected = format!("Business glossary term {identifier} not found.");
+    // The refusal's `Message` member, pinned exactly: this surface carries the catalog's own
+    // refusal body around the sentence in that member, with the identifier from the request as
+    // its one variable part.
+    let expected =
+        catalog_refusal_document(&format!("Business glossary term {identifier} not found."));
     assert_eq!(
         error_message(&body),
         expected,

@@ -64,11 +64,10 @@ const CATALOG_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsServiceManagedAuthorization",
 ];
 
-/// The flag stating whether the connector RETRIEVES the resources of its source, which a
-/// LISTING's brief publishes for every type it lists and a READ of one type publishes for a
-/// connector a REST CONFIGURATION drives — one an account registered, or one the catalog
-/// publishes as a REST integration.
-const REST_DRIVEN_ONLY_FLAG: &str = "SupportsResourceRetrieval";
+/// The flag stating whether the connector RETRIEVES the resources of its source, which BOTH
+/// connection-type reads publish for every type they answer: a listing's brief for every type it
+/// lists, and a read of one type for that type.
+const RESOURCE_RETRIEVAL_FLAG: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
 async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
@@ -340,32 +339,26 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// A READ of one connection type publishes the catalog's three flags and, for a connector a REST
-/// CONFIGURATION drives, whether that connector retrieves the resources of its source — its
-/// entity configurations are what state how its entities are reached. A LISTING's brief publishes
-/// that capability for EVERY type it lists, because a brief is the discovery document a client
-/// gates its connector choice on and a capability left out of it reads false by omission. This
-/// service routes to no connector's resources, so wherever the capability is published it is
-/// published as retrieving none.
+/// A READ of one connection type publishes the catalog's three flags and, beside them, whether
+/// that connector retrieves the resources of its source. A LISTING's brief publishes the same
+/// capability for EVERY type it lists, from the same record, because a capability left out of a
+/// discovery document reads false by omission. This service routes to no connector's resources,
+/// so wherever the capability is published it is published as retrieving none.
 ///
-/// The rows span the kinds the rule divides: the two kinds a REST configuration drives, and a
-/// catalogued connector of each family the service reaches a source by.
+/// The rows span the kinds of connector the catalog serves: the two kinds a REST configuration
+/// drives, and a catalogued connector of each family the service reaches a source by.
 #[tokio::test]
-async fn the_resource_retrieval_flag_is_published_for_a_rest_driven_connector_alone() {
+async fn every_read_publishes_the_resource_retrieval_flag() {
     let router = emulator();
     given_registration(&router).await;
     let briefs = briefs_of(&router).await;
 
-    for (case, connection_type, rest_driven) in [
-        ("a registered REST connector", REGISTERED_TYPE, true),
-        ("a published REST integration", "TYPEFORM", true),
-        (
-            "a SaaS source read over the vendor's API",
-            "ADOBEANALYTICS",
-            false,
-        ),
-        ("a relational engine reached over JDBC", "POSTGRESQL", false),
-        ("a VPC path", "NETWORK", false),
+    for (case, connection_type) in [
+        ("a registered REST connector", REGISTERED_TYPE),
+        ("a published REST integration", "TYPEFORM"),
+        ("a SaaS source read over the vendor's API", "ADOBEANALYTICS"),
+        ("a relational engine reached over JDBC", "POSTGRESQL"),
+        ("a VPC path", "NETWORK"),
     ] {
         let read = describe(&router, connection_type).await;
         let capabilities = &read["Capabilities"];
@@ -381,17 +374,19 @@ async fn the_resource_retrieval_flag_is_published_for_a_rest_driven_connector_al
             .unwrap_or_default();
         let expected: BTreeSet<&str> = CATALOG_CAPABILITY_FLAGS
             .into_iter()
-            .chain(rest_driven.then_some(REST_DRIVEN_ONLY_FLAG))
+            .chain([RESOURCE_RETRIEVAL_FLAG])
             .collect();
         assert_eq!(
             published, expected,
             "case {case:?}: expected the flags {expected:?}, got {capabilities}"
         );
         assert_eq!(
-            capabilities.get(REST_DRIVEN_ONLY_FLAG).and_then(Value::as_bool),
-            rest_driven.then_some(false),
-            "case {case:?}: this service routes to no connector's resources, so a type that \
-             publishes the flag publishes it as retrieving none, got {capabilities}"
+            capabilities
+                .get(RESOURCE_RETRIEVAL_FLAG)
+                .and_then(Value::as_bool),
+            Some(false),
+            "case {case:?}: this service routes to no connector's resources, so the flag is \
+             published as retrieving none, got {capabilities}"
         );
 
         let brief = briefs.get(connection_type).unwrap_or_else(|| {
@@ -402,9 +397,9 @@ async fn the_resource_retrieval_flag_is_published_for_a_rest_driven_connector_al
         });
         let listed = &brief["Capabilities"];
         assert_eq!(
-            listed.get(REST_DRIVEN_ONLY_FLAG).and_then(Value::as_bool),
+            listed.get(RESOURCE_RETRIEVAL_FLAG).and_then(Value::as_bool),
             Some(false),
-            "case {case:?}: every brief publishes {REST_DRIVEN_ONLY_FLAG}, got {listed}"
+            "case {case:?}: every brief publishes {RESOURCE_RETRIEVAL_FLAG}, got {listed}"
         );
         for flag in CATALOG_CAPABILITY_FLAGS {
             assert_eq!(

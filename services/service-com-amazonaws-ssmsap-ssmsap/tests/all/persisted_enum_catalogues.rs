@@ -10,8 +10,10 @@
 //! and read back out of what the call persisted.
 //!
 //! The members here are the ones a call of this service stores an enum value of beyond the
-//! two already covered by `tests/all/catalogue_refusal_wording.rs`
-//! (`RegisterApplication$ApplicationType` and `UpdateApplicationSettings$Backint$BackintMode`):
+//! two whose storing `tests/all/catalogue_refusal_wording.rs` drives END TO END
+//! (`RegisterApplication$ApplicationType` and `UpdateApplicationSettings$Backint$BackintMode`)
+//! — that suite pins the refusal WORDING for every catalogue of this service, these four
+//! included, while the rows here drive what each of them STORES:
 //! `ApplicationCredential$CredentialType` (stored by `RegisterApplication$Credentials` and
 //! by `UpdateApplicationSettings$CredentialsToAddOrUpdate`/`$CredentialsToRemove`),
 //! `ComponentInfo$ComponentType` (stored by `RegisterApplication$ComponentsInfo`, whose

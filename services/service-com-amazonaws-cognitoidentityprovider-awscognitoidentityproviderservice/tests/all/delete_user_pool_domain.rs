@@ -547,7 +547,7 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
             "No such domain or user pool exists.",
         ),
         (
-            "a name another pool holds",
+            "a name another pool holds a live domain under",
             json!({ "UserPoolId": other_pool_id, "Domain": "held-domain" }),
             // The name RESOLVES, so nothing is missing: what is refused is the PAIR, the
             // named pool not being the one configured with that domain.
@@ -730,9 +730,9 @@ async fn the_refusal_sentence_follows_what_the_pair_resolves_to() {
         "a refused delete leaves the live domain with the pool that holds it, got {read}"
     );
 
-    // And once the neighbour gives that name up, the very same cross-pool request still
-    // reports the one sentence: the pair resolves to no domain of the pool it names either
-    // way.
+    // And once the neighbour gives that name up, the very same cross-pool request reports the
+    // sentence for a pair that resolves to NO live domain: the name is free now, so nothing
+    // holds it and there is no configuration to conflict with.
     ok(
         &router,
         "DeleteUserPoolDomain",

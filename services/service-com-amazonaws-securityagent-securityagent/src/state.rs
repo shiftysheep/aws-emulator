@@ -2945,11 +2945,21 @@ impl ComAmazonawsSecurityagentSecurityagentState {
             })
     }
 
-    /// Mint the `threatId` of a new threat; see [`Self::mint_threat_model_id`] for why the
-    /// draw and the form are these, and [`THREAT_ID_PREFIX`] for the class prefix that
-    /// tells a threat's id from the id of the job that holds it.
-    pub fn mint_threat_id(&mut self) -> String {
-        format!("{THREAT_ID_PREFIX}{}", self.identifiers.next_uuid())
+    /// Mint the identity of a new threat: the `threatId` it is addressed by and the numeric
+    /// handle its stored record carries beside it.
+    ///
+    /// See [`Self::mint_threat_model_id`] for why the draw and the id form are these, and
+    /// [`THREAT_ID_PREFIX`] for the class prefix that tells a threat's id from the id of the
+    /// job that holds it. The handle is the draw's own never-reused number, rendered in
+    /// decimal, exactly as an artifact's record carries that number as its upload order
+    /// ([`Self::mint_artifact_identity`]): the id is opaque, so the handle is drawn beside it
+    /// rather than read off it, and no two threats of this account are handed one handle.
+    pub fn mint_threat_identity(&mut self) -> ThreatIdentity {
+        let drawn = self.identifiers.next_uuid_draw();
+        ThreatIdentity {
+            threat_id: format!("{THREAT_ID_PREFIX}{}", drawn.id),
+            numeric_id: drawn.sequence.to_string(),
+        }
     }
 
     /// How many threats the threat model job `threat_job_id` holds, i.e. how many count

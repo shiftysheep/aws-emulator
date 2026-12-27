@@ -295,17 +295,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A resource an owning service would not let go: the rollback cannot be
                     // reported as one that removed what it did not — reported once this
                     // teardown has asked about every resource it still can
-                    // ([`crate::state::StoredStack::hold_teardown_failure`]).
+                    // ([`crate::state::StoredStack::hold_teardown_failure`]), in the failed
+                    // status of the unwind in flight
+                    // ([`crate::state::failed_status_of`]), which is the one the create's own
+                    // `OnFailure` opened.
+                    let failed_status = crate::state::failed_status_of(&stack.status);
                     if !stack.hold_teardown_failure(
                         &deleted.transitions,
                         &deleted.removing,
                         &deleted.refused,
-                        status::ROLLBACK_FAILED,
+                        failed_status,
                         &failure,
                     ) {
                         stack.fail_transition(
                             ::std::time::SystemTime::now(),
-                            status::ROLLBACK_FAILED,
+                            failed_status,
                             failure,
                         );
                     }

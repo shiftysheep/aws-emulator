@@ -251,6 +251,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::COMPILATION_JOB_ARN_KIND,
             &input.compilation_job_name,
         );
+        // The registry path of the container that would SERVE this job's compiled model, composed
+        // HERE — on the create's own path, with no store guard held — so every read of the job
+        // replays one composition rather than addressing the registry again
+        // (`crate::state::framework_inference_image`).
+        let inference_image = crate::state::framework_inference_image(
+            &*self.engine,
+            ctx,
+            &region,
+            &input_config.framework,
+            &input.output_config,
+        )
+        .await;
         let now = ::std::time::SystemTime::now();
         {
             let mut store = state.lock();
@@ -320,6 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // Filled in by the run below, once it has reported.
                     run: None,
                     pending_artifact: None,
+                    inference_image,
                 },
             );
         }

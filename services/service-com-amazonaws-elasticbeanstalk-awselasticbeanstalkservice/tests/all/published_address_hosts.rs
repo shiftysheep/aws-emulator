@@ -32,7 +32,7 @@
 //! address is `published_environment_name.rs`'s `dialled`.
 
 use crate::application_version_processing::zip_of;
-use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status_in_region, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, TEST_REGION};
 use crate::published_environment_name::{dialled, dialled_at, ok_in, plane_port};
 
@@ -218,7 +218,14 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             launched.value("EndpointURL"),
             launched.body
         );
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        wait_for_status_in_region(
+            &emulator,
+            row.region,
+            case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
         let settled = ok_in(
             &emulator,
             case,

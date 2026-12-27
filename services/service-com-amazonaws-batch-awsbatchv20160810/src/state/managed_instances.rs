@@ -58,7 +58,11 @@
 //!
 //! WHERE: the environment's own `subnets`, `securityGroupIds`, `ec2KeyPair`, `instanceRole` and
 //! `tags`, plus the `launchTemplate` it names, which Amazon EC2 overlays onto the launch
-//! itself.
+//! itself. The groups are the one parameter the two SOURCES share — "one or more security groups
+//! must be specified, either in `securityGroupIds` or using a launch template referenced in
+//! `launchTemplate`" (`ComputeResource$securityGroupIds`) — so the launch carries the UNION of
+//! them ([`launched_security_group_ids`]), a machine coming up behind every group either source
+//! names.
 //!
 //! # What the clock owes, and what a call does
 //!
@@ -149,6 +153,12 @@ fn agent_cluster_configuration(cluster_name: &str) -> String {
 /// launch template carried no program of its own.
 const USER_DATA_SHEBANG: &str = "#!/bin/bash\n";
 
+/// The device index of an instance's PRIMARY network interface, which is where a launch template
+/// version that declares its interfaces declares the groups of the instance itself — read from
+/// the service that owns interfaces rather than written down here.
+const PRIMARY_INTERFACE_DEVICE_INDEX: i32 =
+    ::service_com_amazonaws_ec2_amazonec2::state::PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX;
+
 /// ONE Amazon EC2 instance this service launched for a compute environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedInstance {
@@ -187,7 +197,9 @@ pub struct InstanceLaunch {
     /// The subnet of the environment they are placed in.
     pub subnet_id: Option<String>,
     /// The groups they come up behind, the key pair they admit and the instance profile they
-    /// run as, as the environment's compute resources state them.
+    /// run as, as the environment's compute resources state them. The groups are the
+    /// environment's OWN: the ones its launch template declares are read at launch and combined
+    /// with these ([`launched_security_group_ids`]).
     pub security_group_ids: Vec<String>,
     pub key_name: Option<String>,
     pub instance_profile: Option<String>,
@@ -800,7 +812,13 @@ async fn run_instances(
     client: &::aws_sdk_ec2::Client,
     launch: &InstanceLaunch,
 ) -> Vec<ManagedInstance> {
-    let user_data = agent_user_data(client, launch).await;
+    // What the environment's launch template declares, read ONCE: the program its machines come
+    // up with and the security groups it places them behind, both of which this launch carries
+    // itself ([`agent_user_data`], [`launched_security_group_ids`]).
+    let template = template_launch_parameters(client, launch).await;
+    let user_data = agent_user_data(template.user_data, &launch.cluster_name);
+    let security_group_ids =
+        launched_security_group_ids(&launch.security_group_ids, &template.security_group_ids);
     let mut request = client
         .run_instances()
         .image_id(&launch.image_id)
@@ -813,8 +831,8 @@ async fn run_instances(
     if let Some(subnet_id) = launch.subnet_id.as_deref() {
         request = request.subnet_id(subnet_id);
     }
-    if !launch.security_group_ids.is_empty() {
-        request = request.set_security_group_ids(Some(launch.security_group_ids.clone()));
+    if !security_group_ids.is_empty() {
+        request = request.set_security_group_ids(Some(security_group_ids));
     }
     if let Some(key_name) = launch.key_name.as_deref() {
         request = request.key_name(key_name);
@@ -879,26 +897,54 @@ async fn run_instances(
 }
 
 /// The user data `launch`'s machines come up with: the program the environment's launch
-/// template already carried, with the agent's cluster configuration appended to it
+/// template already `carried`, with the agent's cluster configuration appended to it
 /// ([`agent_cluster_configuration`]), base64 as a launch carries one ("user data must be
 /// base64-encoded", `RunInstancesRequest$UserData`).
 ///
 /// The template's own user data is read from the service that HOLDS the template, through its
-/// own `DescribeLaunchTemplateVersions`, so what a machine runs is the document that template
-/// carries and not a copy of it this service keeps. It is carried on the launch rather than
-/// left to the template because the launch states user data of its own, which Amazon EC2 takes
-/// over the template's — so a template whose program configures the agent (the reserved memory
-/// it withholds, the attributes it registers) keeps configuring it, and the cluster line is
-/// appended after it, where the agent reads the configuration a line appended last is in force
-/// in.
-async fn agent_user_data(client: &::aws_sdk_ec2::Client, launch: &InstanceLaunch) -> String {
+/// own `DescribeLaunchTemplateVersions` ([`template_launch_parameters`]), so what a machine runs
+/// is the document that template carries and not a copy of it this service keeps. It is carried
+/// on the launch rather than left to the template because the launch states user data of its
+/// own, which Amazon EC2 takes over the template's — so a template whose program configures the
+/// agent (the reserved memory it withholds, the attributes it registers) keeps configuring it,
+/// and the cluster line is appended after it, where the agent reads the configuration a line
+/// appended last is in force in.
+fn agent_user_data(carried: Option<String>, cluster_name: &str) -> String {
     use ::base64::Engine as _;
 
-    let carried = launch_template_user_data(client, launch).await;
-    ::base64::engine::general_purpose::STANDARD.encode(composed_user_data(
-        carried,
-        &launch.cluster_name,
-    ))
+    ::base64::engine::general_purpose::STANDARD
+        .encode(composed_user_data(carried, cluster_name))
+}
+
+/// The security groups a launch applies to its machines: the ones the environment's compute
+/// resources state (`environment`) COMBINED with the ones its launch template declares
+/// (`template`).
+///
+/// "The Amazon EC2 security groups that are associated with instances launched in the compute
+/// environment. One or more security groups must be specified, either in `securityGroupIds` or
+/// using a launch template referenced in `launchTemplate`"
+/// (`ComputeResource$securityGroupIds`): the two members are two SOURCES of one instance's
+/// groups, and a machine launched for the environment comes up behind every group either source
+/// names — so the two lists are UNIONED rather than one replacing the other, which is what the
+/// recorded behaviour of a managed environment whose template declares groups of its own shows.
+/// The environment's own are carried first and a group both sources name is carried once: the
+/// groups of an instance are one set.
+///
+/// The combined set travels on the LAUNCH because Amazon EC2 takes a launch's own
+/// `SecurityGroupIds` OVER the template's ("any additional parameters that you specify for the
+/// new instance overwrite the corresponding parameters included in the launch template",
+/// `RunInstancesRequest$LaunchTemplate`) — so a launch naming the environment's groups alone
+/// would leave the template's off the instance and off its primary network interface entirely.
+fn launched_security_group_ids(environment: &[String], template: &[String]) -> Vec<String> {
+    let mut combined: Vec<String> = Vec::new();
+    let mut held: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for group_id in environment.iter().chain(template) {
+        if group_id.is_empty() || !held.insert(group_id.as_str()) {
+            continue;
+        }
+        combined.push(group_id.clone());
+    }
+    combined
 }
 
 /// The program a launch carries, for `carried` user data of the environment's launch template
@@ -920,15 +966,100 @@ fn composed_user_data(carried: Option<String>, cluster_name: &str) -> String {
     program
 }
 
-/// The user data the launch template version this launch reads carries, as the machine would
-/// see it, or `None` for a launch that names no template, a template Amazon EC2 does not hold
-/// and a version carrying no user data at all.
-async fn launch_template_user_data(
+/// What the launch template version a launch reads declares, of the parameters the launch has to
+/// carry ITSELF rather than leave to Amazon EC2's overlay of that template: the user data its
+/// machines come up with and the security groups they are placed behind.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct TemplateLaunchParameters {
+    /// The program the version's `UserData` carries, as the machine would see it, and `None` for
+    /// a version carrying none.
+    user_data: Option<String>,
+    /// The security groups the version declares for the instance a launch from it creates, as
+    /// ids ([`template_security_group_ids`]).
+    security_group_ids: Vec<String>,
+}
+
+/// Read them off the launch template version `launch` names — EMPTY for a launch that names no
+/// template at all, and for a template or version Amazon EC2 does not hold, where nothing is
+/// known about what the template declares.
+async fn template_launch_parameters(
     client: &::aws_sdk_ec2::Client,
     launch: &InstanceLaunch,
+) -> TemplateLaunchParameters {
+    let Some(data) = launch_template_version_data(client, launch).await else {
+        return TemplateLaunchParameters::default();
+    };
+    TemplateLaunchParameters {
+        user_data: template_user_data(&data),
+        security_group_ids: template_security_group_ids(&data),
+    }
+}
+
+/// The security groups one launch template version declares for the instance a launch from it
+/// creates, as ids.
+///
+/// A version names them in ONE of two places, never both: its own `SecurityGroupIds`, or the
+/// `Groups` of the network interfaces it declares — "if you specify a network interface, you must
+/// specify any security groups as part of the network interface instead of using this parameter"
+/// (`RequestLaunchTemplateData$SecurityGroupIds`). An instance's groups are the ones applied to
+/// its PRIMARY interface, the entry at device index 0 — "the primary network interface has a
+/// device index of 0" — which is the index an entry naming none takes. So a version declaring
+/// interfaces is read THERE and one declaring none is read off its own member.
+///
+/// A version naming its groups by NAME (`SecurityGroups`, "[Default VPC] The names of the
+/// security groups") names no id to carry, and Amazon EC2's own overlay of the template is what
+/// applies those.
+fn template_security_group_ids(
+    data: &::aws_sdk_ec2::types::ResponseLaunchTemplateData,
+) -> Vec<String> {
+    let declared = data.network_interfaces();
+    if !declared.is_empty() {
+        return declared
+            .iter()
+            .find(|interface| {
+                interface.device_index().unwrap_or(PRIMARY_INTERFACE_DEVICE_INDEX)
+                    == PRIMARY_INTERFACE_DEVICE_INDEX
+            })
+            .map(|interface| named_group_ids(interface.groups()))
+            .unwrap_or_default();
+    }
+    named_group_ids(data.security_group_ids())
+}
+
+/// The entries of a declared group list that name a group: a reference with no text names
+/// nothing, so it is not carried as one.
+fn named_group_ids(declared: &[String]) -> Vec<String> {
+    declared
+        .iter()
+        .filter(|group_id| !group_id.is_empty())
+        .cloned()
+        .collect()
+}
+
+/// The user data one launch template version carries, as the machine would see it, or `None` for
+/// a version carrying none at all.
+fn template_user_data(
+    data: &::aws_sdk_ec2::types::ResponseLaunchTemplateData,
 ) -> Option<String> {
     use ::base64::Engine as _;
 
+    let raw = data.user_data().filter(|user_data| !user_data.is_empty())?;
+    // The stored document is base64 as the launch carried it; one that is not base64 of valid
+    // text is read as it stands, which is what a template created with plain text carries.
+    let packed: String = raw.chars().filter(|value| !value.is_whitespace()).collect();
+    match ::base64::engine::general_purpose::STANDARD.decode(packed.as_bytes()) {
+        Ok(bytes) => Some(String::from_utf8(bytes).unwrap_or_else(|_| raw.to_string())),
+        Err(_) => Some(raw.to_string()),
+    }
+}
+
+/// The launch template version data this launch reads, as the service that HOLDS the template
+/// answers it — `None` for a launch that names no template and for a template that service does
+/// not hold.
+async fn launch_template_version_data(
+    client: &::aws_sdk_ec2::Client,
+    launch: &InstanceLaunch,
+) -> Option<::aws_sdk_ec2::types::ResponseLaunchTemplateData> {
     let template = launch.launch_template.as_ref()?;
     let mut request = client
         .describe_launch_template_versions()
@@ -952,19 +1083,11 @@ async fn launch_template_user_data(
             return None;
         }
     };
-    let raw = described
+    described
         .launch_template_versions()
         .first()
         .and_then(|version| version.launch_template_data())
-        .and_then(|data| data.user_data())
-        .filter(|user_data| !user_data.is_empty())?;
-    // The stored document is base64 as the launch carried it; one that is not base64 of valid
-    // text is read as it stands, which is what a template created with plain text carries.
-    let packed: String = raw.chars().filter(|value| !value.is_whitespace()).collect();
-    match ::base64::engine::general_purpose::STANDARD.decode(packed.as_bytes()) {
-        Ok(bytes) => Some(String::from_utf8(bytes).unwrap_or_else(|_| raw.to_string())),
-        Err(_) => Some(raw.to_string()),
-    }
+        .cloned()
 }
 
 /// An Amazon EC2 client over the in-process callback into this same emulator, configured the
@@ -1151,6 +1274,184 @@ mod tests {
                     row.case
                 );
             }
+        }
+    }
+
+    /// RULE: the groups a launch applies are the UNION of the ones the environment's compute
+    /// resources state and the ones its launch template declares — neither source replaces the
+    /// other, a group both name is applied once, and a reference with no text names nothing.
+    #[test]
+    fn the_groups_of_a_launch_are_both_sources_combined() {
+        /// One row: what each source names, and the groups the launch applies.
+        struct Row {
+            case: &'static str,
+            environment: &'static [&'static str],
+            template: &'static [&'static str],
+            applied: &'static [&'static str],
+        }
+        // The rows differ along which sources name groups, how many each names, whether the two
+        // overlap, and whether a named reference carries any text at all.
+        const ROWS: &[Row] = &[
+            Row {
+                case: "only the environment names groups",
+                environment: &["sg-environment"],
+                template: &[],
+                applied: &["sg-environment"],
+            },
+            Row {
+                case: "only the launch template names groups",
+                environment: &[],
+                template: &["sg-template"],
+                applied: &["sg-template"],
+            },
+            Row {
+                case: "both name one group each",
+                environment: &["sg-environment"],
+                template: &["sg-template"],
+                applied: &["sg-environment", "sg-template"],
+            },
+            Row {
+                case: "both name several groups",
+                environment: &["sg-env-a", "sg-env-b"],
+                template: &["sg-tpl-a", "sg-tpl-b", "sg-tpl-c"],
+                applied: &["sg-env-a", "sg-env-b", "sg-tpl-a", "sg-tpl-b", "sg-tpl-c"],
+            },
+            Row {
+                case: "a group both sources name is applied once",
+                environment: &["sg-shared", "sg-env"],
+                template: &["sg-shared", "sg-tpl"],
+                applied: &["sg-shared", "sg-env", "sg-tpl"],
+            },
+            Row {
+                case: "a reference with no text names nothing",
+                environment: &["", "sg-environment"],
+                template: &["", "sg-template"],
+                applied: &["sg-environment", "sg-template"],
+            },
+            Row {
+                case: "neither source names a group",
+                environment: &[],
+                template: &[],
+                applied: &[],
+            },
+        ];
+        for row in ROWS {
+            let environment: Vec<String> =
+                row.environment.iter().map(|id| (*id).to_string()).collect();
+            let template: Vec<String> = row.template.iter().map(|id| (*id).to_string()).collect();
+            let applied = launched_security_group_ids(&environment, &template);
+            assert_eq!(
+                applied, row.applied,
+                "case {:?}: expected the launch to apply {:?}, got {applied:?}",
+                row.case, row.applied
+            );
+        }
+    }
+
+    /// RULE: the groups a launch template version declares are read where that version declares
+    /// them — the `Groups` of its PRIMARY network interface when it declares interfaces, and its
+    /// own `SecurityGroupIds` when it declares none — while a version naming its groups by name
+    /// declares no id for a launch to carry.
+    #[test]
+    fn a_templates_groups_are_read_where_the_version_declares_them() {
+        use ::aws_sdk_ec2::types::{
+            LaunchTemplateInstanceNetworkInterfaceSpecification, ResponseLaunchTemplateData,
+        };
+
+        /// One interface a version declares: its device index and the groups on it.
+        fn interface(
+            device_index: Option<i32>,
+            groups: &[&str],
+        ) -> LaunchTemplateInstanceNetworkInterfaceSpecification {
+            let mut built = LaunchTemplateInstanceNetworkInterfaceSpecification::builder()
+                .set_device_index(device_index);
+            for group_id in groups {
+                built = built.groups(*group_id);
+            }
+            built.build()
+        }
+
+        /// One row: the version as the template service answers it, and the ids it declares.
+        struct Row {
+            case: &'static str,
+            data: ResponseLaunchTemplateData,
+            declared: Vec<String>,
+        }
+        let rows = vec![
+            Row {
+                case: "a version declaring its groups on its own member",
+                data: ResponseLaunchTemplateData::builder()
+                    .security_group_ids("sg-template-a")
+                    .security_group_ids("sg-template-b")
+                    .build(),
+                declared: vec!["sg-template-a".to_string(), "sg-template-b".to_string()],
+            },
+            Row {
+                case: "a version declaring nothing at all",
+                data: ResponseLaunchTemplateData::builder().build(),
+                declared: Vec::new(),
+            },
+            Row {
+                case: "a version naming its groups by name alone",
+                data: ResponseLaunchTemplateData::builder()
+                    .security_groups("a-group-name")
+                    .build(),
+                declared: Vec::new(),
+            },
+            Row {
+                case: "a version declaring its groups on its primary interface",
+                data: ResponseLaunchTemplateData::builder()
+                    .network_interfaces(interface(
+                        Some(PRIMARY_INTERFACE_DEVICE_INDEX),
+                        &["sg-primary"],
+                    ))
+                    .build(),
+                declared: vec!["sg-primary".to_string()],
+            },
+            Row {
+                case: "an interface that names no position is the primary one",
+                data: ResponseLaunchTemplateData::builder()
+                    .network_interfaces(interface(None, &["sg-unpositioned"]))
+                    .build(),
+                declared: vec!["sg-unpositioned".to_string()],
+            },
+            Row {
+                case: "the groups of a secondary interface are not the instance's",
+                data: ResponseLaunchTemplateData::builder()
+                    .network_interfaces(interface(Some(1), &["sg-secondary"]))
+                    .network_interfaces(interface(
+                        Some(PRIMARY_INTERFACE_DEVICE_INDEX),
+                        &["sg-primary"],
+                    ))
+                    .build(),
+                declared: vec!["sg-primary".to_string()],
+            },
+            Row {
+                case: "a version declaring only secondary interfaces declares no group",
+                data: ResponseLaunchTemplateData::builder()
+                    .network_interfaces(interface(Some(1), &["sg-secondary"]))
+                    .build(),
+                declared: Vec::new(),
+            },
+            Row {
+                case: "an interface declares the groups over the version's own member",
+                data: ResponseLaunchTemplateData::builder()
+                    .security_group_ids("sg-member")
+                    .network_interfaces(interface(
+                        Some(PRIMARY_INTERFACE_DEVICE_INDEX),
+                        &["sg-primary"],
+                    ))
+                    .build(),
+                declared: vec!["sg-primary".to_string()],
+            },
+        ];
+        for row in &rows {
+            let declared = template_security_group_ids(&row.data);
+            assert_eq!(
+                declared, row.declared,
+                "case {:?}: expected the version to declare {:?}, got {declared:?}",
+                row.case, row.declared
+            );
         }
     }
 }

@@ -270,7 +270,7 @@ fn the_codec_writes_each_timestamp_member_in_the_form_its_member_schema_names() 
                     name: None,
                     description: None,
                     status: "READY".to_string(),
-                    created_at: instant,
+                    created_at: Some(instant),
                     last_updated_at,
                 },
             );

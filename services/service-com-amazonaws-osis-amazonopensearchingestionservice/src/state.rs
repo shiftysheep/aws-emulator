@@ -233,6 +233,13 @@ pub struct StoredPipeline {
     /// what the published value above names and what the plane resolves a request addressed
     /// to it by — resolved once with that value, so the two cannot drift apart.
     pub ingest_endpoint_host: String,
+    /// The `host:port` of the SOCKET this emulator opened for the pipeline
+    /// ([`ingest_socket`]), or `None` where it could open none. It is published in no modelled
+    /// member — the member names the pipeline ([`ingest_endpoint()`]) — and is held here
+    /// because the plane serves what arrives at that address too
+    /// ([`addresses_published_socket`]), which it can answer only against the address the
+    /// socket really answers at.
+    pub ingest_socket_authority: Option<String>,
     pub log_publishing_options: Option<LogPublishingOptions>,
     /// The VPC interface endpoints that have access to the pipeline — one, minted by the
     /// service, when the create named `VpcOptions`; empty for a public pipeline.

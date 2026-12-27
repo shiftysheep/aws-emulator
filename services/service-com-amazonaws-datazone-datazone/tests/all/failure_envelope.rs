@@ -212,7 +212,12 @@ fn expected_pattern_message(member: &str, shown: Option<&str>, reported_pattern:
 /// Every call the pattern half of RULE 2 is asserted over. SOURCE for every modelled
 /// pattern and every `@sensitive` marker named here:
 /// `smithy_query(query="operation", operation="CreateAccountPool,CreateProjectProfile,CreateEnvironmentProfile,CreateAssetFilter,CreateFormType,ListProjects")`.
-fn pattern_rows() -> Vec<PatternRow> {
+///
+/// `served` is a domain the caller may act in, which the one row whose clause the HANDLER
+/// writes is addressed to: a handler's refusal of the input comes after the domain-scoped
+/// authorization decision, so that row has to be authorized to reach it. Every other row is
+/// refused by the request boundary, which decides before anything about the scope is read.
+fn pattern_rows(served: &str) -> Vec<PatternRow> {
     // `AccountPoolName`, `ProjectProfileName`, `EnvironmentProfileName` and `FilterName`
     // are each 1..64 of `^[\w -]+$` and each `@sensitive`, so the value is withheld and
     // the anchors are dropped. `!` is in none of their classes and every name below is
@@ -290,7 +295,7 @@ fn pattern_rows() -> Vec<PatternRow> {
         PatternRow {
             case: "a sensitive member the handler checks (CreateFormType)",
             method: "POST",
-            uri: format!("/v2/domains/{UNSERVED_DOMAIN}/form-types"),
+            uri: format!("/v2/domains/{served}/form-types"),
             body: Some(json!({
                 "name": "0badformtype",
                 "model": { "smithy": "structure SomeForm {}" },
@@ -306,6 +311,9 @@ fn pattern_rows() -> Vec<PatternRow> {
 #[tokio::test]
 async fn a_pattern_refusal_reports_the_modelled_pattern_in_whole_value_form() {
     let dz = Emulator::new();
+    // The one row whose clause the handler writes is addressed to a domain the caller may act
+    // in; see [`pattern_rows`].
+    let served = dz.available_domain("envelope-pattern").await;
 
     for PatternRow {
         case,
@@ -315,7 +323,7 @@ async fn a_pattern_refusal_reports_the_modelled_pattern_in_whole_value_form() {
         member,
         shown,
         reported_pattern,
-    } in pattern_rows()
+    } in pattern_rows(&served)
     {
         let answer = dz.call(method, &uri, body).await;
         assert_eq!(

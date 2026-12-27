@@ -187,11 +187,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(None) => crate::state::initial_etag(&input.kvs_arn),
         };
         if input.if_match != current_version {
-            return Err(DeleteKeyErrorModeled::ConflictException(ConflictException {
-                message: Some(
-                    "the If-Match version does not match the current version of the Key Value Store"
-                        .to_string(),
-                ),
+            return Err(DeleteKeyErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::PRECONDITION_FAILED_MESSAGE.to_string()),
             })
             .into());
         }

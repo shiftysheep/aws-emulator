@@ -186,9 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created in, so the id is resolved in the region this request was signed for
         // and the rename never reaches another region's campaign.
         //
-        // The model declares no `InvalidCampaignStateException` for this operation,
-        // unlike the other campaign updates, so the lifecycle state a campaign is at
-        // does not decide whether it can be renamed.
+        // THIS operation's own model declares no `InvalidCampaignStateException`, so
+        // the lifecycle state a campaign is at does not decide whether it can be
+        // renamed. Which writers of a campaign the shared configuration-state gate does
+        // judge is enumerated once, on the gate itself (`crate::state`'s
+        // `configurable_campaign`) — a list of them restated here would be a second
+        // statement of that membership, free to name a subset of it — and
+        // `tests/all/configuration_gate_membership_is_the_models.rs` holds the
+        // membership to each operation's own declared errors.
         let region = crate::state::request_region(ctx);
         let mut store = state.lock();
         match store.rename_campaign(

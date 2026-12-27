@@ -321,9 +321,10 @@ async fn a_stop_withdraws_the_published_processor_and_a_start_arms_it_again() {
 
 /// RULE: a request this operation cannot act on starts nothing. A parameter it cannot act
 /// without is named in the refusal; a contact that cannot be resolved is the missing resource
-/// it is, reported by the TYPE of what resolved to nothing — the request MEMBER for an
-/// identifier this service could never have minted, and the kind of resource for a contact of
-/// that form the addressed instance does not hold — and never by quoting the identifier the
+/// it is, reported by the TYPE of what resolved to nothing — a request MEMBER for a label that
+/// is no identifier of that member's resource at all (a `ContactId` outside the minted form, an
+/// `InstanceId` carrying a resource name) and the KIND of resource for a contact a lookup did
+/// not find — and never by quoting the identifier the
 /// caller sent; a processor ARN that names no Lambda function names no processor, and the
 /// refusal names that member.
 #[tokio::test]
@@ -450,6 +451,42 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             "an instance that is not an identifier this service mints",
             json!({
                 "InstanceId": "not-an-instance",
+                "ContactId": contact_id,
+                "ProcessorArn": processor,
+                "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: CONTACT".to_string(),
+        ),
+        (
+            "an instance addressed by its own ARN rather than its identifier",
+            json!({
+                "InstanceId": format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{instance_id}"),
+                "ContactId": contact_id,
+                "ProcessorArn": processor,
+                "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "an instance addressed by the ARN of one the account does not hold",
+            json!({
+                "InstanceId": format!("arn:aws:connect:{REGION}:{ACCOUNT}:instance/{ABSENT_ID}"),
+                "ContactId": contact_id,
+                "ProcessorArn": processor,
+                "FailureMode": DO_NOT_DELIVER_UNPROCESSED,
+            }),
+            404,
+            "ResourceNotFoundException",
+            "Resource not found of Type: InstanceId".to_string(),
+        ),
+        (
+            "an instance addressed by an ARN of another service",
+            json!({
+                "InstanceId": format!("arn:aws:connectcases:{REGION}:{ACCOUNT}:instance/{instance_id}"),
                 "ContactId": contact_id,
                 "ProcessorArn": processor,
                 "FailureMode": DO_NOT_DELIVER_UNPROCESSED,

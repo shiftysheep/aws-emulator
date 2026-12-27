@@ -188,6 +188,18 @@ const BODY_QUOTAS: &[BodyQuota] = &[
         named: "PublishLayerVersion",
         max_bytes: 70_167_211,
     },
+    // InvokeAsync: the asynchronous invocation's own published payload quota, 256 KB ("The
+    // payload limit is 256KB. For larger payloads, for up to 1MB, use Invoke", the model's own
+    // `InvokeAsync` documentation). The whole request body IS that payload — `InvokeArgs` is
+    // this operation's `@httpPayload` — so the request quota and the payload quota are one
+    // number here, which is why the invocation's two-ceiling reading
+    // ([`refusing_invocation`]) is not what this entry point is held to: there is no envelope
+    // around the payload for a second ceiling to bound.
+    BodyQuota {
+        operation: "InvokeAsync",
+        named: "InvokeAsync",
+        max_bytes: 256 * 1024,
+    },
     // The INVOCATION is NOT a row here: its request is held to the two ceilings of its own
     // ([`refusing_invocation`]) — the serialized-request-entity ceiling of the invoke action
     // and the payload quota of its invocation type — and each of those is stated in its own
@@ -914,9 +926,12 @@ mod tests {
 
     /// An operation this emulator knows no request quota for is never refused for its
     /// size, however large the body.
+    ///
+    /// `InvokeAsync` is no longer one of them: its whole body IS the event it carries, so it
+    /// is held to the payload quota AWS publishes for it ([`BODY_QUOTAS`]).
     #[test]
     fn an_operation_with_no_quota_is_never_refused_here() {
-        for case in ["GetPolicy", "PutResourcePolicy", "InvokeAsync", ""] {
+        for case in ["GetPolicy", "PutResourcePolicy", "ListFunctions", ""] {
             let stated = refusing_body(case, &request(10 * 1_024 * 1_024, None));
             assert!(
                 stated.is_none(),

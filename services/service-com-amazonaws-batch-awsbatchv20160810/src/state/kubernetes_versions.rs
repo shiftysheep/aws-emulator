@@ -28,6 +28,8 @@
 
 use super::*;
 
+use crate::ops::types::Ec2Configuration;
+
 /// The Kubernetes MAJOR version every version Batch supports is of.
 ///
 /// The window Batch publishes for Batch on Amazon EKS is a `<major>.<minor>` pair of the one
@@ -181,6 +183,43 @@ pub fn unsupported_cluster_kubernetes_version_detail(version: &str) -> Option<St
             supported_kubernetes_versions()
         )),
     }
+}
+
+/// The image type an Amazon EKS compute environment that named no AMI selection is created with.
+///
+/// `Ec2Configuration`'s own doc: "If `Ec2Configuration` isn't specified, the default is
+/// `ECS_AL2023` … for EC2 (ECS) compute environments and `EKS_AL2023` (Amazon EKS-optimized
+/// Amazon Linux 2023 AMI) for EKS compute environments" — so an environment Batch orchestrates
+/// with Amazon EKS that states none is created with this one, and `DescribeComputeEnvironments`
+/// reports it.
+pub const EKS_DEFAULT_IMAGE_TYPE: &str = "EKS_AL2023";
+
+/// The newest Kubernetes version Batch supports, as a `<major>.<minor>` pair: what an AMI
+/// selection that states no `imageKubernetesVersion` falls back to where nothing else answers
+/// for one ("if you don't specify a value, the latest version that Batch supports is used",
+/// `Ec2Configuration$imageKubernetesVersion`).
+pub fn latest_supported_kubernetes_version() -> String {
+    format!("{KUBERNETES_MAJOR_VERSION}.{MAX_KUBERNETES_MINOR_VERSION}")
+}
+
+/// The AMI selection an Amazon EKS compute environment created with NONE carries, for a cluster
+/// whose control plane runs `cluster_version`.
+///
+/// The image type is the EKS default ([`EKS_DEFAULT_IMAGE_TYPE`]), and the Kubernetes version is
+/// the CLUSTER's own: the AMI boots a node that joins that control plane, so the version it is
+/// selected for is the version that plane runs — read off Amazon EKS's answer about the cluster
+/// ([`EksClusterFacts::version`]) rather than invented here, and falling back to the newest
+/// version Batch supports where no cluster answered.
+pub fn default_eks_ec2_configuration(cluster_version: Option<&str>) -> Vec<Ec2Configuration> {
+    vec![Ec2Configuration {
+        image_type: EKS_DEFAULT_IMAGE_TYPE.to_string(),
+        image_kubernetes_version: Some(
+            cluster_version
+                .map(str::to_string)
+                .unwrap_or_else(latest_supported_kubernetes_version),
+        ),
+        ..Ec2Configuration::default()
+    }]
 }
 
 #[cfg(test)]

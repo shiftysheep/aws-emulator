@@ -316,8 +316,8 @@ fn destination_refusal(destination: &Destination) -> Option<ReplicationConfigura
 /// specifying replication metrics-related settings enabling replication metrics and events",
 /// `Destination$Metrics`), so a destination may enable them with no time control at all, while
 /// the `EventThreshold` inside them is the threshold the CONTROL is measured against and pairs
-/// with it — a block naming the threshold with no `ReplicationTime` beside it does not validate
-/// against that schema ([`ReplicationConfigurationRefusal::malformed_xml`]).
+/// with it — a block naming the threshold where the destination states no ENABLED control is
+/// refused for that member ([`EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE`]).
 ///
 /// The requirements are read in the order S3 answers them: the THRESHOLD the control is
 /// measured against before the agreement between the two containers' statuses, so a
@@ -334,16 +334,19 @@ fn replication_time_refusal(destination: &Destination) -> Option<ReplicationConf
         }
     }
     let metrics = destination.metrics.as_ref()?;
-    // The threshold is a member of the TIME CONTROL's requirement rather than of the metrics on
+    // The THRESHOLD is a member of the TIME CONTROL's requirement rather than of the metrics on
     // their own: it is "the time threshold for emitting the
     // `s3:Replication:OperationMissedThreshold` event" (`Metrics$EventThreshold`), and that event
     // is missed against the control's own time — so a block stating one where the destination
-    // states no control states a threshold nothing is measured against, which is the PAIRING
-    // requirement broken from the metrics' side, under the one sentence that requirement is
-    // worded in ([`REPLICATION_TIME_AND_METRICS_MESSAGE`], which states both ways to satisfy it).
-    if metrics.event_threshold.is_some() && destination.replication_time.is_none() {
-        return Some(ReplicationConfigurationRefusal::invalid_request(
-            REPLICATION_TIME_AND_METRICS_MESSAGE,
+    // states no control, or states one that is not ENABLED, states a threshold nothing is
+    // measured against. That is a value the member may not carry in such a destination, which is
+    // the member class of refusal ([`super::INVALID_ARGUMENT_CODE`], HTTP 400), under the
+    // sentence stating when the threshold may not be there
+    // ([`EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE`]). Metrics on their own, with no
+    // threshold inside them, remain a destination S3 applies.
+    if metrics.event_threshold.is_some() && !control_enabled {
+        return Some(ReplicationConfigurationRefusal::invalid_argument(
+            EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE,
         ));
     }
     // The THRESHOLD first: the control is measured against it, so a `Metrics` block that names
@@ -841,16 +844,28 @@ pub const INVALID_EVENT_THRESHOLD_MINUTES_MESSAGE: &str = "Invalid event thresho
 /// the metrics that measure it with: the requirement itself, as fixed text naming the two
 /// containers and both ways to satisfy it. Nothing of the request is in it.
 ///
-/// ONE sentence for the requirement however a destination breaks it — naming one container
-/// without the other (either way round: a control with no metrics, and metrics whose event
-/// threshold has no control to be measured against), and naming both with the control enabled
-/// beside metrics that are not — so the two layers cannot word one refusal two ways.
-///
-/// The sentence AWS words the metrics side's refusal with is not recovered: the recorded unit
-/// compares the message and withholds what it expects, so that side carries the requirement's own
-/// published sentence, which states both ways to satisfy it.
+/// ONE sentence for the requirement however a destination breaks it — naming the control with no
+/// metrics at all, and naming both with the control enabled beside metrics that are not — so the
+/// two layers cannot word one refusal two ways. The metrics' own side of the pairing, an
+/// `EventThreshold` with no enabled control to be measured against, is a member refusal with a
+/// sentence of its own ([`EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE`]).
 pub const REPLICATION_TIME_AND_METRICS_MESSAGE: &str =
     "Replication destination must contain both ReplicationTime and Metrics or neither.";
+
+/// The `<Message>` S3 refuses a `Metrics` block carrying an `EventThreshold` where the
+/// destination states no S3 RTC, or one that is `Disabled`, with: the rule itself, as fixed text
+/// naming the two containers it is about and nothing drawn from the request.
+///
+/// The threshold is "the time threshold for emitting the
+/// `s3:Replication:OperationMissedThreshold` event" (`Metrics$EventThreshold`), and that event is
+/// missed against the time the CONTROL states — so the member may carry a threshold only where
+/// there is an enabled control to measure it against, which is what the sentence states and what
+/// recorded behaviour refuses under [`super::INVALID_ARGUMENT_CODE`]. It is NOT the pairing
+/// sentence [`REPLICATION_TIME_AND_METRICS_MESSAGE`] states: metrics ALONE are a destination S3
+/// applies, so what is refused here is the threshold inside them rather than the metrics beside a
+/// missing control.
+pub const EVENT_THRESHOLD_WITHOUT_REPLICATION_TIME_MESSAGE: &str =
+    "Metrics cannot contain an event threshold when ReplicationTime is not specified or Disabled";
 
 /// The `<Message>` S3 refuses a destination whose S3 RTC is enabled beside metrics that are
 /// not with: the requirement itself, as fixed text naming the two containers whose statuses

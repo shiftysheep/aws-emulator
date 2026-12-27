@@ -195,14 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // outside it before `handle` runs; checking here as well keeps the
         // refusal a 400 `ValidationException` whatever the boundary does with a
         // value the enum does not declare, and states the very clause that
-        // boundary refusal carries so the two layers cannot word one violation
-        // differently.
+        // boundary refusal carries — value set included, which is resolved off
+        // the same schemas that walk checks against — so the two layers cannot
+        // word one violation differently.
         let target = input.account_plan_type.as_str();
-        if let Some(message) = crate::state::enum_value_refusal(
-            ACCOUNT_PLAN_TYPE_MEMBER,
-            target,
-            ACCOUNT_PLAN_TYPE_VALUES,
-        ) {
+        if let Some(message) =
+            crate::state::declared_enum_value_refusal(ACCOUNT_PLAN_TYPE_MEMBER, target)
+        {
             return Err(stated_verbatim(&message));
         }
 

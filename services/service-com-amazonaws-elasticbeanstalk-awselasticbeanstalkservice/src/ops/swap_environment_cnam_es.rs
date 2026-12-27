@@ -160,7 +160,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Nothing here is region-derived: the swap moves CNAMEs that are already
         // stored, so the request's credential scope is not read.
-        let _ = ctx;
+        // The Region the call was made in, which is the one whose environments
+        // it can name: an environment belongs to the Region it was created in
+        // (`crate::state::resolve_environment_id`).
+        let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             SwapEnvironmentCNAMEsError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",
@@ -215,8 +218,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let source_id = resolve(&store, &source)?;
-        let destination_id = resolve(&store, &destination)?;
+        let source_id = resolve(&store, &region, &source)?;
+        let destination_id = resolve(&store, &region, &destination)?;
 
         // Read what both sides hold (and refuse an environment that cannot take
         // part) before writing either, so a refusal leaves the store untouched.
@@ -298,10 +301,11 @@ struct Selector<'a> {
 /// `crate::state::running_environment`): it holds no address to hand over.
 fn resolve(
     store: &crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    region: &str,
     selector: &Selector<'_>,
 ) -> Result<String, SwapEnvironmentCNAMEsError> {
     store
-        .resolve_environment_id(selector.environment_id, selector.environment_name)
+        .resolve_environment_id(region, selector.environment_id, selector.environment_name)
         .filter(|environment_id| {
             store
                 .environments

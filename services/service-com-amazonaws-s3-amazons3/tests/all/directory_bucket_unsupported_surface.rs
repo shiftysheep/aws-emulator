@@ -55,6 +55,11 @@ const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 /// the resource addressed, and the status it carries.
 const NOT_IMPLEMENTED: &str = "NotImplemented";
 const NOT_IMPLEMENTED_STATUS: u16 = 501;
+/// See [`NOT_IMPLEMENTED`] — the standard sentence S3's published error list states that code
+/// with when it is the INFORMATION the request provided, rather than one plane of the bucket,
+/// that implies the functionality.
+const NOT_IMPLEMENTED_MESSAGE: &str =
+    "The information you provided implies functionality that is not implemented.";
 
 /// The refusal an S3 Express session that authorizes nothing on the addressed bucket earns.
 const ACCESS_DENIED: &str = "AccessDenied";
@@ -232,6 +237,10 @@ enum Refusal {
     Document(&'static str),
     /// The method the endpoint serves none of at the subresource the request addressed.
     Method,
+    /// Neither: the whole call is what the bucket's kind does not serve, so the refusal carries
+    /// the standard sentence of the unimplemented code itself — what a bucket-configuration
+    /// WRITE at a subresource the Zonal endpoint routes is recorded answering.
+    Unimplemented,
 }
 
 /// The code and status a submitted document the endpoint does not parse is refused with.
@@ -263,6 +272,11 @@ impl Refusal {
                 METHOD_NOT_ALLOWED_STATUS,
                 METHOD_NOT_ALLOWED,
                 METHOD_NOT_ALLOWED_MESSAGE.to_string(),
+            ),
+            Self::Unimplemented => (
+                NOT_IMPLEMENTED_STATUS,
+                NOT_IMPLEMENTED,
+                NOT_IMPLEMENTED_MESSAGE.to_string(),
             ),
         }
     }
@@ -371,10 +385,10 @@ const UNSUPPORTED_CALLS: [Call; 19] = [
         "",
         Refusal::Feature("ListObjects"),
     ),
-    // The write whose subresource the Zonal endpoint DOES route: it reaches the FEATURE the
-    // bucket's kind does not have, so it is answered 501 for that feature rather than for the
-    // configuration document it submitted, though the model binds it a required one (recorded
-    // behaviour).
+    // The write whose subresource the Zonal endpoint DOES route: it reaches the whole OPERATION
+    // the bucket's kind does not serve, so it is answered 501 under that code's own standard
+    // sentence rather than for the configuration document it submitted (though the model binds it
+    // a required one) or for a plane of the bucket (recorded behaviour).
     (
         "PutBucketDefaultStorageClass",
         "PUT",
@@ -382,7 +396,7 @@ const UNSUPPORTED_CALLS: [Call; 19] = [
         "<DefaultStorageClassConfiguration>\
          <DefaultStorageClass>STANDARD</DefaultStorageClass>\
          </DefaultStorageClassConfiguration>",
-        Refusal::Feature("Default Storage Class"),
+        Refusal::Unimplemented,
     ),
     (
         "GetBucketDefaultStorageClass",

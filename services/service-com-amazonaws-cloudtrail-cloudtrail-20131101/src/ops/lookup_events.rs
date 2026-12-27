@@ -11,9 +11,10 @@
 //! stated of the results returned, so a larger limit is served with the page capped at
 //! it (see [`page_size`]).
 //!
-//! A `LookupAttributes[].AttributeValue` is likewise not bounded by the maximum its member
-//! publishes: a lookup carrying a longer value is served the page that filter selects (see
-//! [`readable_attribute`]).
+//! A `LookupAttributes[].AttributeValue` is NOT held to the maximum its member publishes:
+//! the service reads whatever value the request carries as the filter it names, so a value
+//! past that maximum selects the events it matches and answers an empty page where it
+//! matches none (see [`readable_attribute`]).
 //!
 //! ## Shape of an operation
 //!
@@ -589,15 +590,14 @@ fn invalid_lookup_attributes(message: String) -> LookupEventsError {
 /// cannot read, the absent-value sentence for a value it cannot read, the
 /// attribute-not-valid sentence for a value outside its key's domain.
 ///
-/// A value's LENGTH is not among them. `LookupAttributeValue` publishes a maximum
-/// (`@length` 1..2000, which the member's own doc repeats and qualifies with a weighing for
-/// four characters) that the service does not hold the REQUEST to: CloudTrail answers a
-/// lookup whose value is longer than that maximum with the page the filter selects, so the
-/// published bound describes the value the service reads and is not a condition on the call
-/// — which is why the member carries `skip_validation`
-/// (`crate::ops::types::lookup_events_types`) and why nothing here measures a value against
-/// it. The only length that decides a call is the FLOOR: a value of no characters names
-/// nothing to filter on.
+/// A value's LENGTH decides a call at ONE end only. The floor is a value of no characters,
+/// which names nothing to filter on and is refused in its own words. There is NO ceiling: the
+/// maximum `LookupAttributeValue` publishes is not held to on the wire — a value past it is
+/// read as the filter it names and selects the events that match it, which is none of them
+/// for a value no event carries, so the lookup answers a served page rather than a refusal.
+/// The floor is this error class rather than the boundary's `ValidationException`, which is
+/// why the member carries `skip_validation`
+/// (`crate::ops::types::lookup_events_types`) and why this is the only reader of its bounds.
 fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsError> {
     if !LOOKUP_ATTRIBUTE_KEY_VALUES.contains(&attribute.attribute_key.as_str()) {
         return Err(invalid_lookup_attributes(
@@ -609,8 +609,6 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
             ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string(),
         ));
     }
-    // No length branch above the floor: however long the value is, it is a filter the
-    // lookup reads and the page it selects is the answer.
     if attribute.attribute_key == READ_ONLY_ATTRIBUTE_KEY
         && !READ_ONLY_VALUES.contains(&attribute.attribute_value.as_str())
     {
@@ -1117,4 +1115,118 @@ mod tests {
             );
         }
     }
+
+    /// The maximum the member publishes, which this operation does NOT hold a value to
+    /// (`smithy_query(query="shape",shape="LookupAttribute")` -> `AttributeValue` `@length`
+    /// 1..2000). Written here as the test's own figure, so a value built from it is a value
+    /// past the published maximum whatever the handler believes.
+    const PUBLISHED_MAXIMUM: usize = 2_000;
+
+    /// The characters the member's own doc qualifies that maximum with ("The following
+    /// characters ('_', ' ', ',', '\n') count as two characters towards the 2000 character
+    /// limit", `smithy_query(query="doc",shape="LookupAttribute",member="AttributeValue")`):
+    /// the qualification bounds nothing either, so a value of them is read like any other.
+    const DOUBLE_WEIGHED: [char; 4] = ['_', ' ', ',', '\n'];
+
+    /// The refusal `readable_attribute` answers one attribute with, as the sentence a client
+    /// reads, or `None` for an attribute the service filters on.
+    fn refusal_sentence(attribute: &LookupAttribute) -> Option<String> {
+        match readable_attribute(attribute) {
+            Ok(()) => None,
+            Err(crate::scaffolded::Scaffolded::Modeled(
+                LookupEventsErrorModeled::InvalidLookupAttributesException(refused),
+            )) => Some(refused.message.unwrap_or_default()),
+            Err(other) => panic!("expected an invalid-lookup-attributes refusal, got {other:?}"),
+        }
+    }
+
+    /// `count` copies of `character`, as one value.
+    fn repeated(character: char, count: usize) -> String {
+        ::std::iter::repeat_n(character, count).collect()
+    }
+
+    /// RULE: a lookup attribute's VALUE is read as the filter it names whatever its length —
+    /// the maximum the member publishes is not held to — so no value is refused for being
+    /// long, while the floor keeps its own refusal: a value of no characters names nothing to
+    /// filter on.
+    ///
+    /// The rows differ along what the rule generalises over: how far past the published
+    /// maximum the value reaches, which characters it is built from (the four the member's
+    /// doc qualifies the maximum with included), where those characters stand in it, how wide
+    /// a character is in bytes, and which key carries the value.
+    #[test]
+    fn a_value_is_read_whatever_its_length_and_only_the_empty_one_is_refused() {
+        // (case, the key, the value, the sentence it is refused with)
+        let mut rows: Vec<(String, &str, String, Option<&str>)> = vec![
+            (
+                "one plain character".to_string(),
+                "EventName",
+                "q".to_string(),
+                None,
+            ),
+            (
+                "the published maximum in plain characters".to_string(),
+                "EventName",
+                repeated('q', PUBLISHED_MAXIMUM),
+                None,
+            ),
+            (
+                "one plain character past the published maximum".to_string(),
+                "EventName",
+                repeated('q', PUBLISHED_MAXIMUM + 1),
+                None,
+            ),
+            (
+                "far past the published maximum in plain characters".to_string(),
+                "ResourceName",
+                repeated('q', PUBLISHED_MAXIMUM * 2),
+                None,
+            ),
+            (
+                "one three-byte character past the published maximum".to_string(),
+                "Username",
+                repeated('\u{4e2d}', PUBLISHED_MAXIMUM + 1),
+                None,
+            ),
+            (
+                "no characters at all".to_string(),
+                "EventName",
+                String::new(),
+                Some(ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE),
+            ),
+        ];
+        for weighed in DOUBLE_WEIGHED {
+            rows.push((
+                format!("half the published maximum in {weighed:?}"),
+                "EventId",
+                repeated(weighed, PUBLISHED_MAXIMUM / 2 + 1),
+                None,
+            ));
+            rows.push((
+                format!("the published maximum in plain characters ending in {weighed:?}"),
+                "AccessKeyId",
+                format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM)),
+                None,
+            ));
+            rows.push((
+                format!("the published maximum in plain characters led by {weighed:?}"),
+                "AccessKeyId",
+                format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
+                None,
+            ));
+        }
+
+        for (case, key, value, expected) in &rows {
+            let sentence = refusal_sentence(&attribute(key, value));
+            let expected = expected.map(str::to_string);
+            assert_eq!(
+                sentence,
+                expected,
+                "case {case:?} under {key:?} ({} characters): expected {expected:?}, got \
+                 {sentence:?}",
+                value.chars().count(),
+            );
+        }
+    }
 }
+

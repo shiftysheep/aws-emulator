@@ -6,11 +6,11 @@
 //! it.
 //!
 //! RULE: which sentence a HyperPod cluster refusal carries is decided by WHICH lookup answered
-//! — the lookup for the cluster RESOURCE states its own class in front of the condition
-//! (`ClusterNotExistsException: Specified cluster not found`), the control plane's directory
-//! names the identifier a NAME carried, the node lookup states the node sentence, and a cluster
-//! an operation resolves only to reach something inside it, or that is merely a request
-//! PARAMETER, is refused the condition alone — and by nothing else. How
+//! — the lookup for a cluster addressed by its minted ARN states its own class in front of the
+//! condition (`ClusterNotExistsException: Specified cluster not found`), the control plane's
+//! directory names the identifier a NAME carried, the node lookup states the node sentence, and
+//! a cluster that is merely a request PARAMETER is refused the condition alone — and by nothing
+//! else. How
 //! many clusters the account holds is not part of any of these sentences: an account that never
 //! created a cluster is answered the very same text as the account of the
 //! `cluster_lookup_refusal_sentence` suite, which holds one throughout and whose helpers these
@@ -34,7 +34,7 @@
 use serde_json::json;
 
 use crate::cluster_lookup_refusal_sentence::{
-    arn_cluster_sentence, assert_refused, cluster_operations, CLUSTER_NODE_NOT_FOUND,
+    assert_refused, cluster_operations, ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
     CLUSTER_NOT_FOUND,
 };
 use crate::hyperpod_cluster_node_replacement::in_service_cluster;
@@ -78,7 +78,7 @@ fn absent_cluster_arns() -> Vec<(&'static str, String)> {
 }
 
 /// THE RULE for the ARN form: an account whose directory holds no cluster at all is answered
-/// the same sentence the operation's own subject selects, whatever partition, Region, account
+/// the ARN lookup's own sentence, whatever partition, Region, account
 /// or cluster id the ARN carries.
 #[tokio::test]
 async fn an_empty_directory_answers_an_arn_the_lookups_own_sentence() {
@@ -86,14 +86,7 @@ async fn an_empty_directory_answers_an_arn_the_lookups_own_sentence() {
 
     for (case, identifier) in absent_cluster_arns() {
         for (operation, body) in cluster_operations(&identifier) {
-            assert_refused(
-                &emulator,
-                case,
-                operation,
-                &body,
-                arn_cluster_sentence(operation),
-            )
-            .await;
+            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
         }
     }
 }
@@ -108,14 +101,7 @@ async fn holding_a_cluster_changes_no_sentence_of_an_arn_it_does_not_name() {
 
     for (case, identifier) in &absent {
         for (operation, body) in cluster_operations(identifier) {
-            assert_refused(
-                &emulator,
-                case,
-                operation,
-                &body,
-                arn_cluster_sentence(operation),
-            )
-            .await;
+            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
         }
     }
 
@@ -124,14 +110,7 @@ async fn holding_a_cluster_changes_no_sentence_of_an_arn_it_does_not_name() {
     for (case, identifier) in &absent {
         for (operation, body) in cluster_operations(identifier) {
             let case = format!("{case}, with a cluster held");
-            assert_refused(
-                &emulator,
-                &case,
-                operation,
-                &body,
-                arn_cluster_sentence(operation),
-            )
-            .await;
+            assert_refused(&emulator, &case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
         }
     }
 

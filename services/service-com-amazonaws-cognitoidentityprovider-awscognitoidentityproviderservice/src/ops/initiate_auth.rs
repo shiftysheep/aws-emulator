@@ -1218,12 +1218,13 @@ async fn complete_sign_in(
             authentication,
         )
         .ok_or_else(internal_error)?;
-    authentication_result.new_device_metadata = state.track_sign_in_device(
+    state.track_sign_in_device(
         user_pool_id,
         username,
         device_key,
         &crate::state::DeviceOrigin::of(ctx.parts()),
         now,
+        &mut authentication_result,
     );
     Ok(authenticated(authentication_result))
 }
@@ -1549,12 +1550,13 @@ async fn custom_sign_in(
                     &crate::state::Authentication::unstated(),
                 )
                 .ok_or_else(internal_error)?;
-            authentication_result.new_device_metadata = state.track_sign_in_device(
+            state.track_sign_in_device(
                 &user_pool_id,
                 &username,
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 &crate::state::DeviceOrigin::of(ctx.parts()),
                 now,
+                &mut authentication_result,
             );
             Ok(authenticated(authentication_result))
         }
@@ -2033,8 +2035,12 @@ fn choice_sign_in(
             let code =
                 crate::state::VerificationCode::issued_one_time_password(EMAIL, &destination, now);
             // The delivery is reported as this API reports every sent code: the
-            // medium, and the stored address masked.
-            let challenge_parameters = crate::state::delivered_code_challenge_parameters(&code);
+            // medium, and the stored address masked, beside the user this challenge is
+            // outstanding for ([`crate::state::challenge_parameters_naming`]).
+            let challenge_parameters = crate::state::challenge_parameters_naming(
+                &stored_username,
+                crate::state::delivered_code_challenge_parameters(&code),
+            );
             // The code itself is handed to the custom sender of the medium it
             // travelled over, which on a pool that configures one is the only place
             // this one-time password is delivered at all.
@@ -2098,8 +2104,12 @@ fn choice_sign_in(
                 now,
             );
             // The delivery is reported as this API reports every sent code: the
-            // medium, and the stored number masked.
-            let challenge_parameters = crate::state::delivered_code_challenge_parameters(&code);
+            // medium, and the stored number masked, beside the user this challenge is
+            // outstanding for ([`crate::state::challenge_parameters_naming`]).
+            let challenge_parameters = crate::state::challenge_parameters_naming(
+                &stored_username,
+                crate::state::delivered_code_challenge_parameters(&code),
+            );
             // The code itself is handed to the custom sender of the medium it
             // travelled over, which on a pool that configures one is the only place
             // this one-time password is delivered at all.

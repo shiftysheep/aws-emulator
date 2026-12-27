@@ -7,7 +7,7 @@
 //! ([`virtual_mfa_device_arn`]), the seed and the QR code a create mints for it
 //! ([`mint_virtual_mfa_device_seed`], [`virtual_mfa_device_qr_code`]), the one-time pass codes
 //! a device provisioned with that seed emits ([`virtual_mfa_device_answers`],
-//! [`virtual_mfa_device_answers_in_sequence`], [`virtual_mfa_device_resync_step`]), the
+//! [`virtual_mfa_device_enrolment_step`], [`virtual_mfa_device_resync_step`]), the
 //! sentences every operation on a device refuses one with
 //! ([`INVALID_AUTHENTICATION_CODE`], [`VIRTUAL_MFA_DEVICE_ALREADY_EXISTS`],
 //! [`mfa_device_not_found_message`], [`mfa_device_arn_not_valid_message`],
@@ -312,6 +312,22 @@ const PASS_CODE_DRIFT_STEPS: u64 = 1;
 /// nothing.
 const PASS_CODE_RESYNC_DRIFT_STEPS: u64 = 4;
 
+/// How many time steps either side of the current one an ENROLMENT pair is looked for at.
+///
+/// The widest of the three spans, because AWS states what a LATE enrolment does and it is not a
+/// refusal: "submit your request immediately after generating the authentication codes. If you
+/// generate the codes and then wait too long to submit the request, the MFA device successfully
+/// associates with the user but the MFA device becomes out of sync"
+/// (`EnableMFADeviceRequest$AuthenticationCode1`). So a pair the device emitted a while before
+/// the request is handled still enables the device, and what the holder then owes is a
+/// resynchronisation rather than a second enrolment.
+///
+/// AWS publishes no figure for how long "too long" may be, so the span is the emulator's own:
+/// ten minutes either side covers a caller that generated the pair and then took its time over
+/// the request, and a device whose clock stands minutes from this one, while a pair of an
+/// unrelated instant still enrols nothing.
+pub const PASS_CODE_ENROLMENT_DRIFT_STEPS: u64 = 20;
+
 /// The sentence IAM refuses a pair of codes a device's seed does not answer with — the
 /// `InvalidAuthenticationCodeException` of every operation that authenticates a pass code
 /// pair (`EnableMFADevice`, `ResyncMFADevice`).
@@ -492,28 +508,32 @@ pub fn virtual_mfa_device_answers(
         .any(|step| time_based_pass_code(&key, step) == code)
 }
 
-/// Whether `first` and `second` are the pass codes that device emits in TWO CONSECUTIVE time
-/// steps around `at`.
+/// The time step a device provisioned with `base32_string_seed` emitted `first` in, when `first`
+/// and `second` are the codes it emits in two consecutive steps within the ENROLMENT span
+/// ([`PASS_CODE_ENROLMENT_DRIFT_STEPS`]) of `at` — and `None` when no step in that span emits the
+/// pair.
 ///
 /// What `EnableMFADevice` authenticates a device with: "an authentication code emitted by the
 /// device" and "a subsequent authentication code emitted by the device"
 /// (`EnableMFADeviceRequest$AuthenticationCode1` / `$AuthenticationCode2`) — so the pair proves
-/// the sender holds a device whose clock runs with this one, which one code alone does not.
+/// the sender holds the device, which one code alone does not, and the step it answers is where
+/// that device's clock stood when the pair was generated. A pair generated a while before the
+/// request is handled is still the device's, which is why the span is wider than the allowance a
+/// single presented code is decided within ([`PASS_CODE_DRIFT_STEPS`]).
 #[must_use]
-pub fn virtual_mfa_device_answers_in_sequence(
+pub fn virtual_mfa_device_enrolment_step(
     base32_string_seed: &str,
     first: &str,
     second: &str,
     at: ::std::time::SystemTime,
-) -> bool {
+) -> Option<u64> {
     pass_code_sequence_step(
         base32_string_seed,
         first,
         second,
         at,
-        PASS_CODE_DRIFT_STEPS,
+        PASS_CODE_ENROLMENT_DRIFT_STEPS,
     )
-    .is_some()
 }
 
 /// The time step a device provisioned with `base32_string_seed` emitted `first` in, when
@@ -680,10 +700,50 @@ mod tests {
             ("a code of another instant", first, "287082", false),
         ];
         for (case, one, two, accepted) in rows {
-            let answer = virtual_mfa_device_answers_in_sequence(RFC_6238_SEED, one, two, now);
+            let answer =
+                virtual_mfa_device_enrolment_step(RFC_6238_SEED, one, two, now).is_some();
             assert_eq!(
                 answer, accepted,
                 "case {case:?}: expected accepted={accepted}, got {answer}"
+            );
+        }
+    }
+
+    /// RULE: an ENROLMENT finds the pair over the widest span of the three — a pair the device
+    /// emitted up to [`PASS_CODE_ENROLMENT_DRIFT_STEPS`] steps either side of this one is still
+    /// its own, which is why a late submission associates the device instead of being refused —
+    /// and it reports the step that pair was emitted in. One step past the span it finds
+    /// nothing.
+    #[test]
+    fn an_enrolment_finds_the_pair_over_the_widest_span() {
+        let now = at(1_111_111_109);
+        let here: u64 = 1_111_111_109 / 30;
+        let key = pass_code_key(RFC_6238_SEED).expect("the published seed is base32");
+        let span = i64::try_from(PASS_CODE_ENROLMENT_DRIFT_STEPS).expect("a span of a few steps");
+        // Rows: the offset of the step the pair is taken from, and whether that step is inside
+        // the enrolment span. Both bounds of the span, one step past each of them, the step the
+        // request is handled in, the step before it (the pair a client that generated the codes
+        // at the top of a step presents), and an instant far outside.
+        let offsets: [(i64, bool); 9] = [
+            (0, true),
+            (-1, true),
+            (1, true),
+            (span, true),
+            (-span, true),
+            (span + 1, false),
+            (-span - 1, false),
+            (500, false),
+            (-500, false),
+        ];
+        for (offset, inside) in offsets {
+            let step = here.saturating_add_signed(offset);
+            let first = time_based_pass_code(&key, step);
+            let second = time_based_pass_code(&key, step + 1);
+            let found = virtual_mfa_device_enrolment_step(RFC_6238_SEED, &first, &second, now);
+            let expected = inside.then_some(step);
+            assert_eq!(
+                found, expected,
+                "case {offset}: expected the enrolment step {expected:?}, got {found:?}"
             );
         }
     }
@@ -733,14 +793,15 @@ mod tests {
                 found, expected,
                 "case {offset}: expected the resynchronisation step {expected:?}, got {found:?}"
             );
-            // The same pair, decided as an AUTHENTICATION: only the narrow allowance.
-            let authenticated =
-                virtual_mfa_device_answers_in_sequence(RFC_6238_SEED, &first, &second, now);
+            // The same pair, decided as an ENROLMENT: the widest span of the three, so every
+            // one of these offsets is inside it — a device whose clock has drifted out of the
+            // resynchronisation span can still be enrolled, and is then out of sync.
+            let enrolment =
+                virtual_mfa_device_enrolment_step(RFC_6238_SEED, &first, &second, now);
             assert_eq!(
-                authenticated,
-                offset.abs() <= 1,
-                "case {offset}: expected authenticated={}, got {authenticated}",
-                offset.abs() <= 1
+                enrolment,
+                Some(step),
+                "case {offset}: expected the enrolment to find step {step}, got {enrolment:?}"
             );
         }
     }

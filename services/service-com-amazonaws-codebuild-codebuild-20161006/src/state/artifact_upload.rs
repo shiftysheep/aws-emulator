@@ -145,6 +145,10 @@ pub struct UploadIdentity {
     /// The assumed-role session the build's calls are made in, which is what every other call
     /// made for the build is authorized and refused as ([`super::role_session_arn`]).
     pub principal: String,
+    /// The ARN of the project this build belongs to, which the write carries in its condition
+    /// context: a grant scoped to the project the role is granted FOR is decided against it
+    /// ([`super::build_tools::BuildPrincipal`]).
+    pub project_arn: String,
 }
 
 /// The `ArtifactsType` whose destination CODEPIPELINE manages: "CODEPIPELINE: The build
@@ -531,13 +535,20 @@ pub(super) async fn withheld_object_writes(
             .map(|document| {
                 ::service_common::iam_authorization::PreparedDocument::read(&document)
             });
+    // As whom, and for which build, each of these writes is authorized: composed ONCE for
+    // the same reason the document is read once — every object of one upload is written by
+    // the same build of the same project.
+    let as_whom = super::build_tools::BuildPrincipal {
+        role_arn: &identity.role_arn,
+        principal: &identity.principal,
+        project_arn: &identity.project_arn,
+    };
     for key in keys {
         let object_arn = format!("arn:aws:s3:::{bucket}/{key}");
         let Some(withheld) = super::build_tools::withholds(
             callback,
             region,
-            &identity.role_arn,
-            &identity.principal,
+            &as_whom,
             ARTIFACT_WRITE_ACTION,
             &object_arn,
             shared.as_ref(),

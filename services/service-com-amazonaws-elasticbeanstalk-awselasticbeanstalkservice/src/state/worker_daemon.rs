@@ -244,7 +244,14 @@ pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
         let Some(claim) = claim_delivery(engine, &daemon.environment_id) else {
             continue;
         };
-        let application = state.lock().deployed_application(&daemon.environment_id);
+        // The application this environment's INSTANCES run, which is what the
+        // daemon on them hands a task to: the release the environment reports
+        // deployed, and the sample application an environment that named no
+        // version runs instead ([`super::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::running_application`]) —
+        // the same application its own address is answered by, so a worker
+        // environment's queue is drained by whichever application its instances
+        // are running.
+        let application = state.lock().running_application(&daemon.environment_id);
         let Some(application) = application else {
             // The environment runs no application this emulator can start, so
             // there is nothing to hand a task to: the tasks stay in the queue.

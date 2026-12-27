@@ -54,22 +54,22 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
     // The value this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
     // balancer"), which is the one value a client is handed to reach it by.
     //
-    // A load balancer every client of which is one INSIDE the emulated network publishes the NAME
-    // Elastic Load Balancing's own form gives a load balancer of this FAMILY and SCHEME
-    // ([`load_balancer_dns_name`]): an `internal` load balancer's nodes "have only private IP
-    // addresses", so it "can route requests only from clients with access to the VPC for the load
-    // balancer" (`LoadBalancer$Scheme`) — every such client is one this emulator serves and
-    // resolves names for, so the published value is a host name with no port, exactly as the
-    // member is documented, and the address this emulator serves the load balancer at is kept
-    // beside it ([`super::LoadBalancerRecord::served_authority`]).
+    // EVERY load balancer publishes the `host:port` of the socket opened for it
+    // ([`super::LoadBalancerEndpoint::authority`]), whatever its scheme: the member is the one
+    // address a client is handed, that client OPENS A CONNECTION to the value as it stands, and a
+    // name this emulator minted over a zone of its own is resolved by nothing on the machine that
+    // client runs on — so the socket's own `host:port` is the only value that names a load
+    // balancer at an address its clients reach. An `internal` load balancer is no exception: its
+    // nodes "have only private IP addresses", so it "can route requests only from clients with
+    // access to the VPC for the load balancer" (`LoadBalancer$Scheme`), and this emulator serves
+    // every such client at that very socket too
+    // ([`::service_common::dialable_data_planes`]) — the scheme decides which addresses its nodes
+    // answer at ([`super::published_names`]), not which kind of value the member carries.
     //
-    // Any OTHER load balancer publishes the `host:port` of the socket opened for it
-    // ([`super::LoadBalancerEndpoint::authority`]): a client of one sits outside this process, it
-    // OPENS A CONNECTION to the value it is handed, and a name this emulator minted over a zone of
-    // its own is resolved by nothing out there — so the socket's own `host:port` is the only value
-    // that names such a load balancer at an address its clients can dial. A load balancer this
-    // emulator could open no socket for publishes the name either way: there is no address of this
-    // process to hand out, so a value of the modelled shape is all the member can carry.
+    // A load balancer this emulator could open no socket for publishes the NAME Elastic Load
+    // Balancing's own form gives a load balancer of this FAMILY and SCHEME
+    // ([`load_balancer_dns_name`]): there is no address of this process to hand out, so a value of
+    // the modelled shape is all the member can carry.
     //
     // The name is kept beside the published value in every case
     // ([`super::LoadBalancerRecord::published_host`]), and it is what every resolver of this
@@ -85,10 +85,8 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
     );
     candidate.published_host = published.clone();
     candidate.dns_name = match &endpoint {
-        Some(endpoint) if !publishes_its_name(candidate.scheme.as_deref()) => {
-            endpoint.authority().to_string()
-        }
-        _ => published.clone(),
+        Some(endpoint) => endpoint.authority().to_string(),
+        None => published.clone(),
     };
     // The address this emulator SERVES it at, which is the address a NAME of this emulator's own
     // resolves to: the address the core BOUND the socket on, and nothing at all for an engine
@@ -120,24 +118,6 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
         store.load_balancer_endpoints.insert(arn.clone(), endpoint);
     }
     arn
-}
-
-/// Whether a load balancer of `scheme` publishes as its `DNSName` the NAME Elastic Load
-/// Balancing's form gives it rather than the address this emulator serves it at.
-///
-/// `internal` is the one scheme every client of which is INSIDE the emulated network
-/// ([`super::reached_only_from_inside`], the one reading of that question): such a load
-/// balancer's requests are resolved by the published name by this service's own data plane
-/// ([`crate::service::data_plane`]) and its name is answered with the load balancer's nodes by
-/// this emulator's resolvers ([`super::published_names`]), so the member carries a host name with
-/// no port, exactly as it is documented. A load balancer of any other scheme is reached by
-/// clients outside this process, which resolve no name this emulator minted, so it publishes the
-/// address it is served at instead.
-///
-/// Read HERE, once, so the two creates of a load balancer cannot publish different kinds of value
-/// for one scheme ([`mint_load_balancer`] is the one writer of the member).
-fn publishes_its_name(scheme: Option<&str>) -> bool {
-    super::reached_only_from_inside(scheme)
 }
 
 /// The instant a load balancer minted at `now` is owed its move to `active`

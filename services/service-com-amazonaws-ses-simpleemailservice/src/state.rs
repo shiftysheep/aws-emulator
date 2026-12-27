@@ -987,17 +987,18 @@ pub struct ConfigurationSet {
     /// `TrackingOptionsDoesNotExistException` reports the absence of), and what
     /// `DescribeConfigurationSet` reports as `TrackingOptions`.
     pub custom_redirect_domain: Option<String>,
-    /// The `TlsPolicy` of this set's `DeliveryOptions` sub-resource: whether a
-    /// message that uses the set is only delivered over a TLS connection
-    /// (`Require`) or may fall back to plain text (`Optional`).
+    /// This set's `DeliveryOptions` sub-resource: whether a message that uses the
+    /// set is only delivered over a TLS connection (`Require`) or may fall back to
+    /// plain text (`Optional`).
     ///
     /// The sub-resource EXISTS exactly while this is `Some`: that is what
-    /// `PutConfigurationSetDeliveryOptions` writes and what
-    /// `DescribeConfigurationSet` reports as `DeliveryOptions`. The model
-    /// documents no default for `DeliveryOptions$TlsPolicy`, so a set nobody has
-    /// written delivery options for carries none rather than a policy the
-    /// service never stored.
-    pub tls_policy: Option<String>,
+    /// `PutConfigurationSetDeliveryOptions` writes — and what a put carrying no
+    /// `DeliveryOptions` structure at all REMOVES, the member being optional on
+    /// that request — and what `DescribeConfigurationSet` reports as
+    /// `DeliveryOptions`. The model documents no default for
+    /// `DeliveryOptions$TlsPolicy`, so a block that pins no policy carries none
+    /// rather than a policy the service never stored.
+    pub delivery_options: Option<crate::ops::types::DeliveryOptions>,
     /// When this set's reputation metrics were last reset — a *fresh start* —
     /// and `None` while sending for the set "has never been disabled and later
     /// re-enabled", which is what `ReputationOptions$LastFreshStart` documents
@@ -2059,7 +2060,7 @@ impl ComAmazonawsSesSimpleemailserviceState {
                     custom_redirect_domain: None,
                     // And no `DeliveryOptions` sub-resource either:
                     // `PutConfigurationSetDeliveryOptions` is what writes one.
-                    tls_policy: None,
+                    delivery_options: None,
                     // A set whose sending has never been disabled and later
                     // re-enabled has had no fresh start.
                     last_fresh_start: None,
@@ -4314,6 +4315,20 @@ pub fn forget_configuration_set<Eng: Send + Sync + 'static>(engine: &Eng, name: 
     registry.forget(name);
 }
 
+/// The account's TLS policy for a configuration set, spelled with THIS model's own value
+/// set (`crate::ops::types::TLS_POLICY_VALUES`, mixed case where the v2 surface spells the
+/// same two policies in upper case), so a client of this API reads a value its own model
+/// declares.
+fn spelled_tls_policy(
+    policy: ::service_common::ses_configuration_sets::SesTlsPolicy,
+) -> String {
+    match policy {
+        ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "Require",
+        ::service_common::ses_configuration_sets::SesTlsPolicy::Optional => "Optional",
+    }
+    .to_string()
+}
+
 impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
     for ConfigurationSet
 {
@@ -4337,16 +4352,17 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
         published: &::service_common::ses_configuration_sets::SesConfigurationSetRecord,
     ) {
         self.custom_redirect_domain = published.custom_redirect_domain.clone();
-        // The policy is spelled with THIS model's own value set
+        // The set's delivery options are a sub-resource the account's set either
+        // carries or does not, so a set the account holds none for carries none here
+        // too. The policy inside the block is spelled with THIS model's own value set
         // (`crate::ops::types::TLS_POLICY_VALUES`), which the v2 surface spells in upper
         // case: a client of this API reads a value its own model declares.
-        self.tls_policy = published.tls_policy.map(|policy| {
-            match policy {
-                ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "Require",
-                ::service_common::ses_configuration_sets::SesTlsPolicy::Optional => "Optional",
-            }
-            .to_string()
-        });
+        self.delivery_options =
+            published
+                .delivery_options
+                .map(|options| crate::ops::types::DeliveryOptions {
+                    tls_policy: options.tls_policy.map(spelled_tls_policy),
+                });
         self.reputation_metrics_enabled = published.reputation_metrics_enabled;
         self.sending_enabled = published.sending_enabled;
         self.last_fresh_start = published.last_fresh_start;
@@ -4358,10 +4374,14 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
         ::service_common::ses_configuration_sets::SesConfigurationSetRecord {
             name: self.name.clone(),
             custom_redirect_domain: self.custom_redirect_domain.clone(),
-            tls_policy: self
-                .tls_policy
-                .as_deref()
-                .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+            delivery_options: self.delivery_options.as_ref().map(|options| {
+                ::service_common::ses_configuration_sets::SesDeliveryOptions {
+                    tls_policy: options
+                        .tls_policy
+                        .as_deref()
+                        .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+                }
+            }),
             reputation_metrics_enabled: self.reputation_metrics_enabled,
             sending_enabled: self.sending_enabled,
             last_fresh_start: self.last_fresh_start,
@@ -4381,14 +4401,10 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             sending_enabled: record.sending_enabled,
             reputation_metrics_enabled: record.reputation_metrics_enabled,
             custom_redirect_domain: record.custom_redirect_domain.clone(),
-            tls_policy: record.tls_policy.map(|policy| {
-                match policy {
-                    ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "Require",
-                    ::service_common::ses_configuration_sets::SesTlsPolicy::Optional => {
-                        "Optional"
-                    }
+            delivery_options: record.delivery_options.map(|options| {
+                crate::ops::types::DeliveryOptions {
+                    tls_policy: options.tls_policy.map(spelled_tls_policy),
                 }
-                .to_string()
             }),
             last_fresh_start: record.last_fresh_start,
             event_destinations: Vec::new(),

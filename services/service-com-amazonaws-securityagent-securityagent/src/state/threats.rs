@@ -94,6 +94,25 @@ pub fn threat_list_violation(entries: usize) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct ThreatRecord {
     pub threat_id: String,
+    /// The service's own NUMERIC handle for this threat, beside the opaque `threatId`
+    /// every operation addresses it by.
+    ///
+    /// RECORDED, not modelled: no threat shape of the model declares it, but every recorded
+    /// threat response carries it beside the id. It is drawn from the account's one mint
+    /// together with the id
+    /// ([`super::ComAmazonawsSecurityagentSecurityagentState::mint_threat_identity`]), so two
+    /// threats of this account never share one, and it is STORED rather than derived per
+    /// call, so every later read of the threat reports the same handle and no write of the
+    /// record moves it.
+    pub numeric_id: String,
+    /// The mitigations linked to this threat, by id.
+    ///
+    /// RECORDED, not modelled: every recorded threat response carries the list — empty when
+    /// nothing is linked — so it is a stored member of the record rather than a value a
+    /// response invents. Nothing this service's API exposes links a mitigation to a threat
+    /// (the model declares no mitigation resource and no operation of one), so a record
+    /// carries the empty list its create left until such an operation exists.
+    pub mitigation_ids: Vec<String>,
     /// The agent space the threat's job runs in.
     pub agent_space_id: String,
     /// The threat model job this threat was created under.
@@ -121,6 +140,18 @@ pub struct ThreatRecord {
     pub updated_by: String,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+}
+
+/// The identity of a newly created threat, as
+/// [`super::ComAmazonawsSecurityagentSecurityagentState::mint_threat_identity`] hands it
+/// out: the id the threat is addressed by, and the numeric handle its stored record carries
+/// beside it.
+#[derive(Debug, Clone)]
+pub struct ThreatIdentity {
+    /// The `threatId` every response and every store key carries for this threat.
+    pub threat_id: String,
+    /// See [`ThreatRecord::numeric_id`].
+    pub numeric_id: String,
 }
 
 impl ThreatRecord {
@@ -157,6 +188,20 @@ impl ThreatRecord {
             updated_by: Some(self.updated_by.clone()),
             created_at: Some(timestamp(self.created_at)),
             updated_at: Some(timestamp(self.updated_at)),
+            // RECORDED, not modelled, and reported by every threat response: the stored
+            // handle, the stored (possibly empty) mitigation list, and the agent space the
+            // threat belongs to under both names the service reports it by.
+            numeric_id: self.numeric_id.clone(),
+            mitigation_ids: self.mitigation_ids.clone(),
+            // The agent INSTANCE backing the threat's agent space is that space: the
+            // service's own name for an agent space is an agent instance — its ARN's resource
+            // type is `agent-instance/<agentSpaceId>` (see `super::agent_space_arn`) and
+            // `BatchGetAgentSpaces` answers the same records under `agentInstances` with `id`
+            // equal to `agentSpaceId` — so the instance's id is the space's id, exactly as
+            // the threat model that holds this threat's job reports it
+            // (`super::ThreatModelRecord::modelled`).
+            agent_instance_id: self.agent_space_id.clone(),
+            agent_space_id: self.agent_space_id.clone(),
         }
     }
 
@@ -183,6 +228,10 @@ impl ThreatRecord {
             updated_by: modelled.updated_by,
             created_at: modelled.created_at,
             updated_at: modelled.updated_at,
+            // The one member beyond that shape's own that a recorded listing of a job's
+            // threats carries: the same stored handle the full projection reports, so a
+            // listed threat and a read of it carry one handle.
+            numeric_id: modelled.numeric_id,
         }
     }
 }

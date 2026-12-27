@@ -238,108 +238,191 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
-
-        // A replayed request carrying the same `clientToken` answers with the
-        // memory that token first produced, rather than minting a second one:
-        // "If this token matches a previous request, Amazon Bedrock ignores the
-        // request but does not return an error."
-        if let Some(memory_id) =
-            store.replayed_memory_result(Self::NAME, input.client_token.as_deref())
+        // Whether the key this memory's data would be encrypted under is one AWS KMS would
+        // perform that encryption with at all: a key in a state that admits no cryptographic
+        // use, and a key whose material no data key can be drawn from, are refused here with
+        // the operation's modelled validation error and no memory is created
+        // (`crate::state::memory_encryption_key`). Asked before this service's own store is
+        // locked, because it is a question for another service.
+        if let Some(refusal) = crate::state::memory_encryption_key::memory_key_refusal(
+            ctx,
+            &region,
+            input.encryption_key_arn.as_deref(),
+        )
+        .await
         {
-            // `replayed_memory_result` answers only for a memory the store still
-            // holds, so this lookup cannot miss.
-            if let Some(record) = store.memories.get(&memory_id) {
-                return Ok(CreateMemoryOutput {
-                    memory: Some(record.memory(now)),
-                });
-            }
+            return Err(CreateMemoryErrorModeled::ValidationException(refusal).into());
         }
 
-        // "The name must be unique within your account", so a repeated name is a
-        // conflict, not a second memory that later reads cannot tell apart. The
-        // refusal names the name the REQUEST carried and nothing of the memory
-        // already holding it (`crate::state::name_conflicts`).
-        if store.memory_names.contains_key(&input.name) {
+        // Everything this create would refuse on its OWN state, settled under one guard that
+        // is then given up: what it hands back is the identity the memory will carry, which
+        // the grant below is confined to and which no later request mints again. A create any
+        // later step refuses leaves those ids unused and writes nothing.
+        let (memory_id, minted_ids, strategies) = {
+            let mut store = state.lock();
+
+            // A replayed request carrying the same `clientToken` answers with the
+            // memory that token first produced, rather than minting a second one:
+            // "If this token matches a previous request, Amazon Bedrock ignores the
+            // request but does not return an error."
+            if let Some(memory_id) =
+                store.replayed_memory_result(Self::NAME, input.client_token.as_deref())
+            {
+                // `replayed_memory_result` answers only for a memory the store still
+                // holds, so this lookup cannot miss.
+                if let Some(record) = store.memories.get(&memory_id) {
+                    return Ok(CreateMemoryOutput {
+                        memory: Some(record.memory(now)),
+                    });
+                }
+            }
+
+            // "The name must be unique within your account", so a repeated name is a
+            // conflict, not a second memory that later reads cannot tell apart. The
+            // refusal names the name the REQUEST carried and nothing of the memory
+            // already holding it (`crate::state::name_conflicts`).
+            if store.memory_names.contains_key(&input.name) {
+                return Err(CreateMemoryErrorModeled::ConflictException(
+                    crate::state::memory_name_conflict(&input.name),
+                )
+                .into());
+            }
+
+            // The store this request would grow is bounded, so a caller looping on
+            // create meets the modelled quota instead of this process's memory limit.
+            if store.memories.len() >= crate::state::MAX_MEMORIES {
+                return Err(CreateMemoryErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(crate::state::memory_quota_met()),
+                    },
+                )
+                .into());
+            }
+
+            // Each prepared strategy gets its own `strategyId`, minted against the
+            // ids already minted for this memory so no two of them collide. The list
+            // is capped above, so this is the only caller-sized work under the guard
+            // and it is bounded.
+            let mut minted_ids: ::std::collections::BTreeSet<String> =
+                ::std::collections::BTreeSet::new();
+            let mut strategies: Vec<MemoryStrategy> = Vec::with_capacity(prepared.len());
+            for one in prepared {
+                let strategy_id = store.mint_memory_strategy_id(&one.name, now, &minted_ids);
+                minted_ids.insert(strategy_id.clone());
+                strategies.push(crate::state::memory_strategy(one, strategy_id, now));
+            }
+
+            (store.mint_memory_id(&input.name, now), minted_ids, strategies)
+        };
+        let arn = crate::state::memory_arn(&region, &memory_id);
+
+        // The AUTHORIZATION a memory encrypted under a customer managed key needs on that
+        // key, taken on the caller's behalf with no store of this service held: a key AWS KMS
+        // will not let this service take that grant on is a key the memory's data could never
+        // be encrypted under, so the create is refused and nothing is written. The grant is
+        // confined to THIS memory — the ARN it acts on behalf of.
+        let kms_grants = match crate::state::memory_encryption_key::take(
+            &*self.engine,
+            ctx,
+            &region,
+            input.encryption_key_arn.as_deref(),
+            &memory_id,
+            &arn,
+        )
+        .await
+        {
+            Ok(grants) => grants,
+            Err(refusal) => {
+                // Which modelled error words it is what KMS answered: a caller whose own
+                // permissions do not reach the key is this operation's authorization refusal,
+                // carrying the sentence KMS worded for it, and everything else KMS said about
+                // the key fails the value the request carried
+                // (`crate::state::memory_encryption_key::KeyGrantRefusal::stated_message`).
+                return Err(if refusal.unauthorized() {
+                    CreateMemoryErrorModeled::AccessDeniedException(AccessDeniedException {
+                        message: Some(refusal.stated),
+                    })
+                } else {
+                    CreateMemoryErrorModeled::ValidationException(
+                        crate::state::memory_encryption_key::memory_key_rejected(
+                            refusal.stated_message().to_string(),
+                        ),
+                    )
+                }
+                .into());
+            }
+        };
+
+        // The name was free when the id above was minted; a create that LOST it in between
+        // writes no memory, so the authorization just taken is given back rather than left on
+        // the key for a memory that does not exist. The check and the write are one guard — two
+        // creates of the same name cannot both pass it — and the retirement is made after that
+        // guard is released: no store of this service is held across a call into another.
+        let created = {
+            let mut store = state.lock();
+            if store.memory_names.contains_key(&input.name) {
+                None
+            } else {
+                let record = crate::state::MemoryRecord {
+                    arn,
+                    id: memory_id.clone(),
+                    name: input.name.clone(),
+                    description: input.description,
+                    encryption_key_arn: input.encryption_key_arn,
+                    // What this memory holds on that key, as KMS minted it: the memory's own
+                    // deletion retires it again.
+                    kms_grants: kms_grants.clone(),
+                    memory_execution_role_arn: input.memory_execution_role_arn,
+                    event_expiry_duration: input.event_expiry_duration,
+                    created_at: now,
+                    updated_at: now,
+                    // A new memory is created, not active: the transition to ACTIVE is
+                    // owed by the clock, not by this call.
+                    transient_status: crate::state::MEMORY_STATUS_CREATING.to_string(),
+                    settled_status: crate::state::MEMORY_STATUS_ACTIVE.to_string(),
+                    settles_at: now + crate::state::MEMORY_SETTLE_DELAY,
+                    // Every strategy a create mints is created WITH the memory, so each
+                    // is `CREATING` for exactly as long as the memory is.
+                    creating_strategy_ids: minted_ids,
+                    deleting_strategy_ids: ::std::collections::BTreeMap::new(),
+                    strategies,
+                    indexed_keys: input.indexed_keys,
+                    namespace_keys: input.namespace_keys,
+                    stream_delivery_resources: input.stream_delivery_resources,
+                    tags: crate::state::sorted_map(input.tags),
+                    // Nobody has deleted this memory, so the clock owes no removal.
+                    removal_due_at: None,
+                    // A memory the caller created is the caller's own: no resource of this
+                    // service manages it, so strategy changes and its deletion go through
+                    // the memory's own operations.
+                    managed_by_resource_arn: None,
+                    // No extraction job of this memory has run, let alone failed, so every
+                    // strategy it holds reports zero failures.
+                    failed_extraction_jobs: ::std::collections::BTreeMap::new(),
+                };
+                let output = CreateMemoryOutput {
+                    memory: Some(record.memory(now)),
+                };
+                store
+                    .memory_names
+                    .insert(record.name.clone(), memory_id.clone());
+                store.remember_memory_client_token(Self::NAME, input.client_token, &memory_id);
+                store.memories.insert(memory_id.clone(), record);
+                Some(output)
+            }
+        };
+        let Some(output) = created else {
+            crate::state::memory_encryption_key::retire(ctx, &region, &kms_grants).await;
             return Err(CreateMemoryErrorModeled::ConflictException(
                 crate::state::memory_name_conflict(&input.name),
             )
             .into());
-        }
-
-        // The store this request would grow is bounded, so a caller looping on
-        // create meets the modelled quota instead of this process's memory limit.
-        if store.memories.len() >= crate::state::MAX_MEMORIES {
-            return Err(CreateMemoryErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(crate::state::memory_quota_met()),
-                },
-            )
-            .into());
-        }
-
-        // Each prepared strategy gets its own `strategyId`, minted against the
-        // ids already minted for this memory so no two of them collide. The list
-        // is capped above, so this is the only caller-sized work under the guard
-        // and it is bounded.
-        let mut minted_ids: ::std::collections::BTreeSet<String> =
-            ::std::collections::BTreeSet::new();
-        let mut strategies: Vec<MemoryStrategy> = Vec::with_capacity(prepared.len());
-        for one in prepared {
-            let strategy_id = store.mint_memory_strategy_id(&one.name, now, &minted_ids);
-            minted_ids.insert(strategy_id.clone());
-            strategies.push(crate::state::memory_strategy(one, strategy_id, now));
-        }
-
-        let memory_id = store.mint_memory_id(&input.name, now);
-        let record = crate::state::MemoryRecord {
-            arn: crate::state::memory_arn(&region, &memory_id),
-            id: memory_id.clone(),
-            name: input.name,
-            description: input.description,
-            encryption_key_arn: input.encryption_key_arn,
-            memory_execution_role_arn: input.memory_execution_role_arn,
-            event_expiry_duration: input.event_expiry_duration,
-            created_at: now,
-            updated_at: now,
-            // A new memory is created, not active: the transition to ACTIVE is
-            // owed by the clock, not by this call.
-            transient_status: crate::state::MEMORY_STATUS_CREATING.to_string(),
-            settled_status: crate::state::MEMORY_STATUS_ACTIVE.to_string(),
-            settles_at: now + crate::state::MEMORY_SETTLE_DELAY,
-            // Every strategy a create mints is created WITH the memory, so each
-            // is `CREATING` for exactly as long as the memory is.
-            creating_strategy_ids: minted_ids,
-            deleting_strategy_ids: ::std::collections::BTreeMap::new(),
-            strategies,
-            indexed_keys: input.indexed_keys,
-            namespace_keys: input.namespace_keys,
-            stream_delivery_resources: input.stream_delivery_resources,
-            tags: crate::state::sorted_map(input.tags),
-            // Nobody has deleted this memory, so the clock owes no removal.
-            removal_due_at: None,
-            // A memory the caller created is the caller's own: no resource of this
-            // service manages it, so strategy changes and its deletion go through
-            // the memory's own operations.
-            managed_by_resource_arn: None,
-            // No extraction job of this memory has run, let alone failed, so every
-            // strategy it holds reports zero failures.
-            failed_extraction_jobs: ::std::collections::BTreeMap::new(),
-        };
-        let output = CreateMemoryOutput {
-            memory: Some(record.memory(now)),
         };
 
-        store
-            .memory_names
-            .insert(record.name.clone(), memory_id.clone());
-        store.remember_memory_client_token(Self::NAME, input.client_token, &memory_id);
-        store.memories.insert(memory_id.clone(), record);
         // The container now exists, so the AgentCore DATA plane — which writes the
         // events and records INSIDE it and creates no container of its own — can
         // resolve the id this call minted. Taken AFTER this service's own store, the
         // one lock order every reader of the inventory keeps.
-        drop(store);
         if let Some(inventory) = crate::state::resource_inventory(&*self.engine) {
             inventory.lock().register_memory(&memory_id);
         }

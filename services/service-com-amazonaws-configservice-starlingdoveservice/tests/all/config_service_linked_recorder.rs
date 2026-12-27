@@ -582,11 +582,24 @@ async fn service_linked_recorders_are_no_customer_managed_recorder() {
         .as_array()
         .unwrap_or_else(|| panic!("expected a recorder list, got {described}"))
         .clone();
+    // The unnamed read reports the account's CUSTOMER MANAGED recorders only ("If a
+    // configuration recorder is not specified, this operation returns details for the
+    // customer managed configuration recorder configured for the account, if applicable",
+    // `smithy_query(query="doc", shape="DescribeConfigurationRecorders")`), so the two
+    // service-linked recorders are not in it — each is reached through its own service.
     assert_eq!(
         recorders.len(),
-        3,
-        "two service-linked recorders and the account's own must coexist, got {described}"
+        1,
+        "the unnamed describe reports the account's own recorder alone, got {described}"
     );
+    for (case, service_principal, want_name) in NAMING {
+        let linked = self::described(case, &emulator, service_principal).await;
+        assert_eq!(
+            linked["name"], want_name,
+            "case {case:?}: the service-linked recorder is reached through its service, \
+             got {linked}"
+        );
+    }
     let own: Vec<&Value> = recorders
         .iter()
         .filter(|recorder| recorder.get("servicePrincipal").is_none())

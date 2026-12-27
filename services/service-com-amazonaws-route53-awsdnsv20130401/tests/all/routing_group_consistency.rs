@@ -298,12 +298,27 @@ async fn multivalue_answer_routing_is_selected_by_the_mark_being_true() {
     );
 
     // The same member set to false marks nothing: the rows differ along the
-    // identifier, the action that would write the record set and the record
-    // type it carries.
+    // identifier that tells the record set from its siblings, the action that
+    // would write it and the record type it carries. The refusal states the
+    // rule over the boolean the member carries and names no record set, so
+    // every row draws the SAME sentence whatever the change carries.
     let unmarked = [
-        ("with an identifier", "one", "CREATE", "A", "192.0.2.41"),
+        ("with a short identifier", "one", "CREATE", "A", "192.0.2.41"),
         ("upserted", "edge", "UPSERT", "A", "192.0.2.42"),
-        ("on another record type", "two", "CREATE", "AAAA", "2001:db8::7"),
+        (
+            "on another record type",
+            "two",
+            "CREATE",
+            "AAAA",
+            "2001:db8::7",
+        ),
+        (
+            "on a name that routes to another name",
+            "a-much-longer-set-identifier",
+            "UPSERT",
+            "CNAME",
+            "target.example.com.",
+        ),
     ];
     for (index, (label, identifier, action, rr_type, value)) in unmarked.into_iter().enumerate() {
         let record = Rrset::new(&format!("mv-false{index}.{ZONE}"), rr_type)
@@ -324,7 +339,10 @@ async fn multivalue_answer_routing_is_selected_by_the_mark_being_true() {
             refused.body
         );
         let got = message(&refused);
-        let expected = "[Multivalue answer rrset should have MultiValueAnswer set to true. \
+        // The refusal AWS serves for this rule: fixed text, which spells the
+        // boolean out under the legacy name it is served with rather than the
+        // wire member name, and interpolates nothing of the request.
+        let expected = "[The MultiRecordAnswer boolean may not be false if present. \
                         No changes made.]";
         assert_eq!(
             got, expected,

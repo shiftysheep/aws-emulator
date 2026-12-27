@@ -34,14 +34,10 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     base64url, create_secret, get_provider, harness, harness_with_secrets_manager, jwt,
-    list_providers, member, provider_arn, register, stored_provider_count, token_header, Harness,
-    PENDING, RED_HAT, SIGNATURE_SEGMENT, TOKEN_REFUSAL_MESSAGE,
+    list_providers, member, offline_payload as shared_offline_payload, provider_arn, register,
+    stored_provider_count, token_header, Harness, PENDING, RED_HAT, SIGNATURE_SEGMENT, SSO_ISSUER,
+    TOKEN_REFUSAL_MESSAGE,
 };
-
-/// The issuer an offline token names: the provider's single sign-on realm. Part of the
-/// token's payload, not of what makes it well formed, so a case carries it the way a real
-/// token does.
-const SSO_ISSUER: &str = "https://sso.example-provider.com/auth/realms/external";
 
 /// One row: what the registration's secret holds, and whether a registration naming that
 /// secret is one the service can take.
@@ -75,15 +71,14 @@ impl Case {
     }
 }
 
-/// The payload of a well-formed OFFLINE token: it declares the offline token type, which
-/// is what makes it the credential a subscription provider registration needs.
+/// The payload of a well-formed OFFLINE token: the crate's one statement of the claims that
+/// make a value the credential a subscription provider registration needs, carrying beside
+/// them the session claim a token issued by a single sign-on also states — so a case here
+/// reads a payload no leaner than a real one.
 fn offline_payload() -> Value {
-    json!({
-        "typ": "Offline",
-        "iss": SSO_ISSUER,
-        "scope": "offline_access",
+    shared_offline_payload(&json!({
         "session_state": "e1b0c631-6c0e-4f43-9f2e-2a5e1f3c8a77",
-    })
+    }))
 }
 
 /// An offline token, unpadded — the form a provider hands the account holder.

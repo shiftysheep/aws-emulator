@@ -1889,25 +1889,25 @@ pub fn archive_arn(region: &str, name: &str) -> String {
 /// back: the name is the whole remainder after the `archive/` segment, so an ARN
 /// this service minted resolves to the archive it was minted for.
 ///
-/// WHICH RESOURCE the ARN addresses is what this reading answers — `ArchiveArn`'s
-/// modelled pattern constrains neither the resource type nor the text after it
-/// beyond requiring one (`.+\/.+`), so an ARN addressing another kind of this
-/// service's resources names no archive.
+/// WHICH RESOURCE the ARN addresses is what this reading answers, and it is the
+/// RESOURCE TYPE that answers it — `ArchiveArn`'s modelled pattern constrains
+/// neither the resource type nor the text after it beyond requiring one
+/// (`.+\/.+`), so an ARN addressing another kind of this service's resources
+/// names no archive and is refused as the parameter it is
+/// ([`must_be_an_archive_arn`]).
 ///
-/// The remainder has to be a name an archive can CARRY ([`is_archive_name`]),
-/// exactly as the name an event-bus ARN carries is held to
-/// `EventBusName`'s grammar ([`event_bus_name_in_arn`]): the modelled pattern
-/// admits 1600 characters of text there, and no archive of any account was
-/// created under a name outside `ArchiveName`'s own `@length 1..48` and
-/// `@pattern ^[\.\-_A-Za-z0-9]+$`, so such a value names no archive RESOURCE at
-/// all rather than one that does not exist — which is [`arn_form`]'s rule for
-/// every member documenting the kind of resource it names. Whether an archive of
-/// that name EXISTS is the store's answer, never this reading's: a name this
-/// grammar admits that no create minted still names an archive, one that is not
-/// there, which is what the caller is told ([`no_such_archive`]).
+/// The name the `archive/` segment carries is NOT part of that question: it is
+/// the archive this ARN names, whatever text it holds, and whether an archive of
+/// that name exists is the store's answer rather than this reading's. The
+/// grammar `ArchiveName` declares (`@length 1..48`,
+/// `@pattern ^[\.\-_A-Za-z0-9]+$`) is what a CREATE is held to, so a name outside
+/// it is a name no create could have minted — an archive that is not there, which
+/// is what the caller is told ([`no_such_archive`]) — and never a value that is no
+/// archive ARN at all. The two refusals say different things to a client: one is
+/// an ARN built wrong, the other an archive to create or to wait for.
 pub fn archive_name_in_arn(arn: &str) -> Option<&str> {
     let (prefix, name) = arn.split_once(":archive/")?;
-    (prefix.starts_with("arn:") && is_archive_name(name)).then_some(name)
+    (prefix.starts_with("arn:") && !name.is_empty()).then_some(name)
 }
 
 /// `arn:aws:events:<region>:<account>:replay/<name>`.
@@ -4129,8 +4129,8 @@ pub fn invalid_arn_violation(value: &str) -> String {
 /// — stated once there and reached from each member that holds one.
 mod arn_form;
 pub use arn_form::{
-    arn_form_violation, event_bus_arn_violation, is_archive_name, is_event_bus_name, is_rule_name,
-    not_a_tagged_resource, MAX_ARCHIVE_NAME_CHARS, MAX_EVENT_BUS_NAME_CHARS, MAX_RULE_NAME_CHARS,
+    arn_form_violation, event_bus_arn_violation, is_event_bus_name, is_rule_name,
+    not_a_tagged_resource, MAX_EVENT_BUS_NAME_CHARS, MAX_RULE_NAME_CHARS,
 };
 
 /// The Region a request names, held to the set of Regions that EXIST before the

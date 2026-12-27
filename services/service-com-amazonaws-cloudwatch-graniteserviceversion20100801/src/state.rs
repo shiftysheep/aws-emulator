@@ -3546,7 +3546,12 @@ pub const RESERVED_TAG_KEY_DENIED: &str =
 /// The kind of CloudWatch resource an `AmazonResourceName` names, for the operations that
 /// read and write a resource's tags: "Currently, the only CloudWatch resources that can be
 /// tagged are alarms, dashboards, metric streams and Contributor Insights rules."
-/// (`TagResource`)
+/// (`TagResource`), and the two kinds this model adds beside them — the alarm mute rule, whose
+/// write takes "A list of key-value pairs to associate with the alarm mute rule. You can use
+/// tags to categorize and manage your mute rules." (`PutAlarmMuteRuleInput$Tags`), and the
+/// metric data query definition, which names these very operations as the way to change its own
+/// ("To change the tags of an existing definition, use TagResource and UntagResource.",
+/// `PutMetricDataQueryDefinitionInput$Tags`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaggableKind {
     /// An alarm — metric, composite or log — whose ARN's resource part is `alarm:<name>`.
@@ -3557,6 +3562,13 @@ pub enum TaggableKind {
     MetricStream,
     /// A Contributor Insights rule, whose ARN's resource part is `insight-rule/<name>`.
     InsightRule,
+    /// An alarm mute rule, whose ARN's resource part is `alarm-mute-rule:<Name>`
+    /// (`arn:aws:cloudwatch:[REGION]:123456789012:alarm-mute-rule:*`, `PutAlarmMuteRule`).
+    AlarmMuteRule,
+    /// A metric data query definition, whose ARN's resource part is
+    /// `metric-query-definition/<Id>` (`PutMetricDataQueryDefinition`: "The resource ARN has
+    /// the format arn:aws:cloudwatch:Region:account-id:metric-query-definition/Id.").
+    MetricQueryDefinition,
 }
 
 impl TaggableKind {
@@ -3568,6 +3580,10 @@ impl TaggableKind {
             Self::Dashboard => "Dashboard",
             Self::MetricStream => "MetricStream",
             Self::InsightRule => "InsightRule",
+            Self::AlarmMuteRule => "AlarmMuteRule",
+            // The kind every not-found about a definition names, stated once beside the
+            // records themselves so this and the definition's own operations agree.
+            Self::MetricQueryDefinition => METRIC_DATA_QUERY_DEFINITION_RESOURCE_TYPE,
         }
     }
 
@@ -3592,6 +3608,11 @@ impl TaggableKind {
                     && is_metric_stream_name(name)
             }
             Self::InsightRule => insight_rule_name_refusal(name).is_none(),
+            // A mute rule's name is bounded by the member every write of one carries it on
+            // (`PutAlarmMuteRuleInput$Name` targets `Name`, `@length 1..255`), the same bound
+            // an alarm's name carries.
+            Self::AlarmMuteRule => (1..=MAX_ALARM_NAME_LEN).contains(&name.chars().count()),
+            Self::MetricQueryDefinition => is_metric_data_query_definition_id(name),
         }
     }
 }
@@ -3616,11 +3637,18 @@ pub struct TaggableResource<'a> {
 /// ARN format of a dashboard is arn:aws:cloudwatch::account-id:dashboard/dashboard-name The
 /// ARN format of a metric stream is
 /// arn:aws:cloudwatch:Region:account-id:metric-stream/metric-stream-name"
-/// (`TagResourceInput$ResourceARN`).
-const TAGGABLE_ARN_PREFIXES: [(&str, TaggableKind); 4] = [
+/// (`TagResourceInput$ResourceARN`), and the two forms documented on the resource that mints
+/// them rather than on this member:
+/// `arn:aws:cloudwatch:Region:account-id:metric-query-definition/Id` for a metric data query
+/// definition (`PutMetricDataQueryDefinition`) and
+/// `arn:aws:cloudwatch:[REGION]:123456789012:alarm-mute-rule:*` for an alarm mute rule
+/// (`PutAlarmMuteRule`).
+const TAGGABLE_ARN_PREFIXES: [(&str, TaggableKind); 6] = [
+    ("alarm-mute-rule:", TaggableKind::AlarmMuteRule),
     ("alarm:", TaggableKind::Alarm),
     ("dashboard/", TaggableKind::Dashboard),
     ("insight-rule/", TaggableKind::InsightRule),
+    ("metric-query-definition/", TaggableKind::MetricQueryDefinition),
     ("metric-stream/", TaggableKind::MetricStream),
 ];
 
@@ -3893,6 +3921,19 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
                 .dashboards
                 .get(resource.name)
                 .map(|stored| stored.tags.as_slice()),
+            // A definition is keyed by the Region it was written in, which its ARN carries.
+            TaggableKind::MetricQueryDefinition => self
+                .metric_data_query_definitions
+                .get(&metric_data_query_definition_key(
+                    resource.region,
+                    resource.name,
+                ))
+                .map(|stored| stored.tags.as_slice()),
+            // A mute rule is keyed by Region too, for the same reason.
+            TaggableKind::AlarmMuteRule => self
+                .alarm_mute_rules
+                .get(&alarm_mute_rule_key(resource.region, resource.name))
+                .map(|stored| stored.tags.as_slice()),
         }
     }
 
@@ -3922,6 +3963,17 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
             TaggableKind::Dashboard => self
                 .dashboards
                 .get_mut(resource.name)
+                .map(|stored| &mut stored.tags),
+            TaggableKind::MetricQueryDefinition => self
+                .metric_data_query_definitions
+                .get_mut(&metric_data_query_definition_key(
+                    resource.region,
+                    resource.name,
+                ))
+                .map(|stored| &mut stored.tags),
+            TaggableKind::AlarmMuteRule => self
+                .alarm_mute_rules
+                .get_mut(&alarm_mute_rule_key(resource.region, resource.name))
                 .map(|stored| &mut stored.tags),
         }
     }

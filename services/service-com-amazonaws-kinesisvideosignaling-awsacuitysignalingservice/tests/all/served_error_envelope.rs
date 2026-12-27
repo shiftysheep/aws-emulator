@@ -7,21 +7,22 @@
 //!
 //! > This endpoint speaks `restJson1`, so a failure names its ERROR in the
 //! > `x-amzn-errortype` response header — the header a client of that protocol resolves the
-//! > error from, so the name there is the one the LAYER that raised the failure owns — and its
+//! > error from, so the name there is always a shape THIS MODEL declares, whichever layer of
+//! > the endpoint raised the failure — and its
 //! > BODY
 //! > carries that error's own
 //! > modelled members and nothing else: no `__type` discriminator beside them, which belongs
 //! > to the AWS JSON protocol family and which no client generated from this model can read.
-//! > A refusal the layer AHEAD of the service states for a body it would not accept is
-//! > therefore the one fixed sentence under `message` and nothing else, announced under that
-//! > layer's own error code, and a refusal this
+//! > A refusal the shared validator AHEAD of the service states for a body it would not accept
+//! > is therefore the one fixed sentence under `message` and nothing else, announced under the
+//! > shape this model declares for an invalid input value, and a refusal this
 //! > service's own code states is that modelled shape's `Message` and nothing else, announced
 //! > under that shape's name. A success
 //! > names no error at all and keeps every member it serves.
 //!
 //! The rows differ along what the rule generalises over: the error CLASS (a body the layer
 //! ahead of the service refuses, an ARN the service cannot parse, a channel nobody created, a
-//! member the request omits), the LAYER that renders it (the front door ahead of the
+//! member the request omits), the LAYER that renders it (the shared validator ahead of the
 //! operations, the framework's constraint walk worded by this service, a handler's own
 //! modelled error), the ROUTE answering it, and the member that broke its requirement —
 //! each member carrying a modelled `@length` bound, at its bound and one past it, and the one
@@ -63,16 +64,17 @@ const ABSENT_ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ab
 /// each declares the single member `Message`).
 const MODELLED_MESSAGE_MEMBER: &str = "Message";
 
-/// The member the layer AHEAD of the service states its one sentence under: lowercase, which
-/// is part of what tells a client that layer answered rather than the service.
+/// The member the layer AHEAD of the service states its one sentence under: lowercase — the
+/// casing every AWS JSON error deserializer reads a sentence from, whichever casing the shape
+/// declares.
 const FRONT_DOOR_MESSAGE_MEMBER: &str = "message";
 
-/// The error the layer ahead of the service names for a body it would not accept, and
-/// the whole sentence it states. Spelled out here rather than read off the implementation, so
-/// this suite pins the wire identity itself: the refusal is raised ahead of the code that owns
-/// the modelled errors, so it is announced under that layer's OWN code
-/// (`service_common::front_door`), a name this model declares no shape for.
-const BODY_REJECTION_CODE: &str = "BadRequestException";
+/// The error this endpoint names for a body it would not accept, and the whole sentence the
+/// layer ahead of the service states for it. Spelled out here rather than read off the
+/// implementation, so this suite pins the wire identity itself: the shape this MODEL declares
+/// for an invalid input value, which is the only kind of name a `restJson1` client generated
+/// from this model can resolve.
+const BODY_REJECTION_CODE: &str = "InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = "Invalid request body";
 
 /// The shape this service's own code names for a value it cannot use, and the one the
@@ -212,8 +214,8 @@ struct Row {
     member: &'static str,
 }
 
-/// RULE: a body the layer ahead of the service refuses is answered under THAT LAYER's own
-/// error code, named in `x-amzn-errortype`, with the
+/// RULE: a body the layer ahead of the service refuses is answered under the error shape THIS
+/// MODEL declares for an invalid input value, named in `x-amzn-errortype`, with the
 /// one fixed sentence under `message` and NOTHING else
 /// in the document — no discriminator, no member name, no limit and no value of the request.
 ///
@@ -221,7 +223,7 @@ struct Row {
 /// minimum and past its maximum), and the one enumerated member outside its value set; the
 /// controls at the end are the same members AT their bound, which are served.
 #[tokio::test]
-async fn a_refused_body_carries_the_front_doors_sentence_and_nothing_else() {
+async fn a_refused_body_carries_the_shared_validators_sentence_and_nothing_else() {
     let (engine, router) = emulator();
     seed(&engine, ARN);
 
@@ -527,8 +529,8 @@ async fn a_refusal_the_service_states_carries_its_modelled_message_alone() {
 /// `ClientLimitExceededException,InvalidArgumentException,NotAuthorizedException,
 /// ResourceNotFoundException`, and `GetIceServerConfig` errors `InvalidClientException,
 /// SessionExpiredException`). Written out from the model rather than read off the
-/// implementation, so a refusal this SERVICE raises under a name no client of this model can
-/// resolve fails this suite — and so does a refusal raised AHEAD of it that borrows one.
+/// implementation, so a refusal this endpoint raises under a name no client of this model can
+/// resolve fails this suite — whichever of its layers raised it.
 const MODELLED_ERROR_SHAPES: &[&str] = &[
     "ClientLimitExceededException",
     "InvalidArgumentException",
@@ -538,9 +540,10 @@ const MODELLED_ERROR_SHAPES: &[&str] = &[
     "SessionExpiredException",
 ];
 
-/// Whether the layer that refuses a row's request is the service's own code (so the name in
-/// the header is one of [`MODELLED_ERROR_SHAPES`]) or the body validator AHEAD of it (so it is
-/// that layer's own code, which this model declares no shape for).
+/// Which layer of this endpoint noticed the value a row's request carries: the body validator
+/// AHEAD of the service, or the service's own code. The name in the header is one of
+/// [`MODELLED_ERROR_SHAPES`] either way — that is the rule the rows below pin — so this says
+/// which layer the row exercises, not which family of names to expect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RaisedBy {
     /// The shared body validator each operation is served behind, before any handler runs.
@@ -551,18 +554,20 @@ enum RaisedBy {
 }
 
 /// RULE: whichever layer of this endpoint refuses a request a modelled operation was addressed
-/// with, the name it writes into `x-amzn-errortype` is the one THAT LAYER owns — a refusal the
-/// service's own code raises names the shape THIS model declares for it, and a refusal raised
-/// ahead of that code, by the shared body validator, names the validator's own error code,
-/// which this model declares no shape for, so a client can tell the two classes apart.
+/// with, the name it writes into `x-amzn-errortype` is a shape THIS MODEL declares — a
+/// `restJson1` client resolves the failure's shape from that header and can resolve only a
+/// declared one, so a name outside the model classifies as nothing at all. A value of a
+/// modelled member the endpoint will not accept is the shape declared for an invalid input
+/// value, whichever layer noticed it, so one logical failure keeps one code.
 ///
-/// The rows span the layers that refuse one (the door ahead of the operations, the framework's
-/// constraint walk worded by this service, the handler's own modelled errors), both routes,
-/// and the classes those layers refuse: a value outside a `@length` bound, a value outside an
+/// The rows span the layers that refuse one (the shared validator ahead of the operations, the
+/// framework's constraint walk worded by this service, the handler's own modelled errors), both
+/// routes, and the classes those layers refuse: a value outside a `@length` bound (below its
+/// minimum and past its maximum), a value outside an
 /// enumerated type's value set, a member the request omits, a value the service cannot parse,
 /// and a channel the registry does not hold.
 #[tokio::test]
-async fn every_refusal_names_the_error_of_the_layer_that_raised_it() {
+async fn every_refusal_names_a_shape_this_model_declares() {
     let (engine, router) = emulator();
     seed(&engine, ARN);
 
@@ -607,6 +612,35 @@ async fn every_refusal_names_the_error_of_the_layer_that_raised_it() {
             Some(BODY_REJECTION_CODE),
         ),
         (
+            "an empty MessagePayload on the offer route",
+            SEND_ALEXA_OFFER_TO_MASTER,
+            offer_body(ARN, "alexa-1", ""),
+            RaisedBy::TheDoorAheadOfTheService,
+            Some(BODY_REJECTION_CODE),
+        ),
+        (
+            "an empty Username on the viewer route",
+            GET_ICE_SERVER_CONFIG,
+            serde_json::json!({ "ChannelARN": ARN, "ClientId": "viewer-1", "Username": "" })
+                .to_string(),
+            RaisedBy::TheDoorAheadOfTheService,
+            Some(BODY_REJECTION_CODE),
+        ),
+        (
+            "a ChannelARN past its modelled maximum",
+            GET_ICE_SERVER_CONFIG,
+            serde_json::json!({
+                "ChannelARN": format!(
+                    "arn:aws:kinesisvideo:us-east-1:123456789012:channel/{}/1700000000",
+                    "c".repeat(CHANNEL_ARN_MAX)
+                ),
+                "ClientId": "viewer-1",
+            })
+            .to_string(),
+            RaisedBy::TheDoorAheadOfTheService,
+            Some(BODY_REJECTION_CODE),
+        ),
+        (
             "a required member the request omits",
             SEND_ALEXA_OFFER_TO_MASTER,
             serde_json::json!({ "ChannelARN": ARN, "SenderClientId": "alexa-1" }).to_string(),
@@ -646,24 +680,17 @@ async fn every_refusal_names_the_error_of_the_layer_that_raised_it() {
             .shape()
             .unwrap_or_else(|| panic!("case {case:?}: a failure must name an error, got {answered:?}"));
         let modelled = MODELLED_ERROR_SHAPES.contains(&named.as_str());
-        match raised_by {
-            RaisedBy::TheServiceItself => assert!(
-                modelled,
-                "case {case:?}: a refusal this service raises must name one of the shapes its \
-                 model declares ({MODELLED_ERROR_SHAPES:?}), got {named:?}"
-            ),
-            RaisedBy::TheDoorAheadOfTheService => assert!(
-                !modelled,
-                "case {case:?}: a refusal raised ahead of this service must not borrow one of \
-                 its modelled shapes ({MODELLED_ERROR_SHAPES:?}), got {named:?}"
-            ),
-        }
+        assert!(
+            modelled,
+            "case {case:?}: a refusal raised by the {raised_by:?} must name one of the shapes \
+             this model declares ({MODELLED_ERROR_SHAPES:?}), got {named:?}"
+        );
         if let Some(expected) = expected {
             assert_eq!(
                 named.as_str(),
                 *expected,
-                "case {case:?}: expected the error {expected:?} the {raised_by:?} owns, got \
-                 {named:?}"
+                "case {case:?}: expected the error {expected:?} for this class, raised by the \
+                 {raised_by:?}, got {named:?}"
             );
         }
     }

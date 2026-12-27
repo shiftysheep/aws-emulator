@@ -191,6 +191,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // WHO the ARN was issued to, asked before the job is looked up: this service MINTS a
+        // job's ARN for the account that submitted the job, so an in-region job ARN this
+        // account's endpoint never issued names a job of SOMEBODY ELSE — an authorization
+        // answer in the sentence this service states for that class
+        // (`crate::state::issued_resource_ids`), not a report about what this account holds.
+        // The BARE id the member also admits is resolved within this account instead, so one
+        // that names no job keeps the family's own not-found below.
+        if store.arn_was_issued_to_another_account(
+            &input.job_identifier,
+            crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_RESOURCE_TYPE,
+            &region,
+        ) {
+            return Err(
+                GetAdvancedPromptOptimizationJobErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::CROSS_ACCOUNT_RESOURCE_ARN.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
         let Some(job) = store.advanced_prompt_optimization_job(&input.job_identifier, &region, now)
         else {
             return Err(unknown_job(&input.job_identifier));

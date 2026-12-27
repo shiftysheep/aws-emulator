@@ -16,9 +16,10 @@
 //! # What is stated here
 //!
 //! The key shape's constraints, re-declared once ([`TAG_KEY_PATTERN`] and the two bounds
-//! beside it) as the trait map the framework's own walk reads, so the DECISION is that
-//! walk's — the same regular-expression engine and the same character counting a reported
-//! member gets — and the sentence is `service-common`'s one wording of a map-key clause.
+//! beside it) as the facts the shared map-key mechanism takes ([`super::map_key_shape`]), so
+//! the DECISION is the framework's own constraint walk's — the same regular-expression engine
+//! and the same character counting a reported member gets — and the sentence is
+//! `service-common`'s one wording of a map-key clause.
 //! Every operation that accepts a map keyed by `TagKey` asks [`tag_key_shape_refusal`] for
 //! the top-level `Tags` member, or [`tag_map_key_shape_refusal`] for a map of the same key
 //! shape held on another member (`PropagateTags$ExplicitTags`), so one tag key cannot be
@@ -60,58 +61,29 @@ const TAGS_MEMBER: &str = "tags";
 /// shape and the same requirements).
 pub const PROPAGATED_TAGS_MEMBER: &str = "propagateTags.explicitTags";
 
-/// [`TAG_KEY_MIN_LEN`]/[`TAG_KEY_MAX_LEN`]/[`TAG_KEY_PATTERN`] as the framework's
-/// constraint walk reads them.
+/// [`TAG_KEY_MIN_LEN`]/[`TAG_KEY_MAX_LEN`]/[`TAG_KEY_PATTERN`] as the shared map-key mechanism
+/// takes them ([`super::map_key_shape`]).
+const TAG_KEY: super::map_key_shape::MapKeyShape = super::map_key_shape::MapKeyShape {
+    shape_id: "com.amazonaws.lambda#Tags$key",
+    member_path: TAGS_MEMBER,
+    min_len: TAG_KEY_MIN_LEN,
+    max_len: TAG_KEY_MAX_LEN,
+    pattern: TAG_KEY_PATTERN,
+};
+
+/// [`TAG_KEY`]'s constraints as the framework's constraint walk reads them.
 static TAG_KEY_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    ::std::sync::LazyLock::new(|| {
-        let mut traits = ::aws_smithy_schema::TraitMap::new();
-        traits.insert(Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(
-                Some(TAG_KEY_MIN_LEN),
-                Some(TAG_KEY_MAX_LEN),
-            ),
-        ));
-        traits.insert(Box::new(
-            ::aws_smithy_schema_server::constraints::PatternTrait::new(TAG_KEY_PATTERN),
-        ));
-        traits
-    });
+    ::std::sync::LazyLock::new(|| TAG_KEY.traits());
 
 /// The key leaf of a `Tags` map, as the member it arrives on: a string shape carrying the
-/// key shape's own traits, which is what [`violations_of`] runs the walk over.
+/// key shape's own traits, which is what [`is_shaped_tag_key`] runs the framework's walk over.
 static TAG_KEY_SCHEMA: ::std::sync::LazyLock<::aws_smithy_schema::Schema> =
-    ::std::sync::LazyLock::new(|| {
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.lambda#Tags$key",
-                "com.amazonaws.lambda",
-                TAGS_MEMBER,
-            ),
-            ::aws_smithy_schema::ShapeType::String,
-            TAGS_MEMBER,
-            0,
-        )
-        .with_traits(&TAG_KEY_TRAITS)
-    });
-
-/// The constraint violations `value` raises against `schema`, judged by the framework's own
-/// constraint walk — the one place this crate drives that walk over a single string.
-fn violations_of(
-    schema: &::aws_smithy_schema::Schema,
-    value: &str,
-) -> Vec<::aws_smithy_schema_server::constraints::Violation> {
-    use ::aws_smithy_schema::serde::ShapeSerializer as _;
-
-    let mut validator = ::aws_smithy_schema_server::constraints::ValidatingSerializer::new();
-    // Infallible: the validator accumulates violations instead of failing.
-    let _ = validator.write_string(schema, value);
-    validator.into_violations()
-}
+    ::std::sync::LazyLock::new(|| TAG_KEY.schema(&TAG_KEY_TRAITS));
 
 /// Whether `key` is inside the shape the model declares for a tag key.
 #[must_use]
 pub fn is_shaped_tag_key(key: &str) -> bool {
-    violations_of(&TAG_KEY_SCHEMA, key).is_empty()
+    super::map_key_shape::admits(&TAG_KEY_SCHEMA, key)
 }
 
 /// The refusal a request whose `Tags` map carries a key outside its modelled shape gets, or
@@ -157,13 +129,7 @@ where
     let rendered = ::service_common::validation::rendered_map(&entries);
     let quoted = (rendered.len() <= crate::service::LARGEST_QUOTED_VALUE_BYTES)
         .then_some(rendered.as_str());
-    Some(::service_common::validation_message::map_key_refusal_quoting(
-        member_path,
-        quoted,
-        TAG_KEY_MIN_LEN,
-        TAG_KEY_MAX_LEN,
-        Some(&::service_common::validation::unanchored(TAG_KEY_PATTERN)),
-    ))
+    Some(TAG_KEY.refusal_at(member_path, quoted))
 }
 
 #[cfg(test)]

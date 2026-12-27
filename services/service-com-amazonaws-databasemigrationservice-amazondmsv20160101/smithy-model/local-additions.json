@@ -26,6 +26,59 @@
         }
       }
     },
+    "com.amazonaws.databasemigrationservice#EndpointSetting": {
+      "type": "structure",
+      "members": {
+        "Name": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "Type": {
+          "target": "com.amazonaws.databasemigrationservice#EndpointSettingTypeValue"
+        },
+        "EnumValues": {
+          "target": "com.amazonaws.databasemigrationservice#EndpointSettingEnumValues"
+        },
+        "Sensitive": {
+          "target": "com.amazonaws.databasemigrationservice#BooleanOptional"
+        },
+        "Units": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "ServerlessObject": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        },
+        "Applicability": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "IntValueMin": {
+          "target": "com.amazonaws.databasemigrationservice#IntegerOptional"
+        },
+        "IntValueMax": {
+          "target": "com.amazonaws.databasemigrationservice#IntegerOptional"
+        },
+        "DefaultValue": { "target": "com.amazonaws.databasemigrationservice#String" }
+      }
+    },
+    "com.amazonaws.databasemigrationservice#EndpointSettingTypeValue": {
+      "type": "enum",
+      "members": {
+        "string": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "string" }
+        },
+        "boolean": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "boolean" }
+        },
+        "integer": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "integer" }
+        },
+        "enum": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "enum" }
+        }
+      }
+    },
+    "com.amazonaws.databasemigrationservice#EndpointSettingEnumValues": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.databasemigrationservice#String" }
+    },
+    "com.amazonaws.databasemigrationservice#IntegerOptional": { "type": "integer" },
     "com.amazonaws.databasemigrationservice#String": { "type": "string" },
     "com.amazonaws.databasemigrationservice#Boolean": {
       "type": "boolean",

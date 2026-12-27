@@ -713,23 +713,21 @@ async fn a_schema_attribute_name_already_declared_is_refused_with_the_structured
 // A domain the asking pool, or another pool, already holds
 // ---------------------------------------------------------------------------
 
-/// The one sentence the refusal of a domain ANOTHER user pool holds carries.
-const DOMAIN_OF_ANOTHER_POOL: &str = "Domain already associated with another user pool.";
-
 /// The one sentence the refusal of a SECOND domain of a kind the pool the
 /// request NAMES already has one of carries, under a name that pool does not
 /// already hold. It reports the STATE OF THE POOL rather than a name that is
-/// taken, which is what distinguishes it from the two sentences a name already
+/// taken, which is what distinguishes it from the sentence a name already
 /// in use earns.
 const POOL_ALREADY_HAS_A_DOMAIN: &str = "User pool already has a domain configured.";
 
-/// The one sentence the refusal of a domain the ASKING pool already holds
-/// carries — the same name again. It reports that the NAME exists, and is
-/// answered ahead of the pool's own one-domain-per-kind refusal.
+/// The one sentence the refusal of a name that is ALREADY IN USE carries — the same name
+/// again on the pool that holds it, or a name another pool holds. It reports that the NAME
+/// exists, whichever pool's configuration holds it, and is answered ahead of the pool's own
+/// one-domain-per-kind refusal.
 const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
 
 #[tokio::test]
-async fn a_taken_domain_is_refused_with_the_sentence_for_whose_configuration_it_is() {
+async fn a_taken_name_is_refused_as_a_name_that_exists_whichever_pool_holds_it() {
     let router = router();
 
     // The domains span what `DomainType` admits (length 1..63, pattern
@@ -757,14 +755,16 @@ async fn a_taken_domain_is_refused_with_the_sentence_for_whose_configuration_it_
 
         // The rows differ along WHOSE domain configuration the requested name
         // collides with: another pool's, or the asking pool's own — by the same
-        // name again, or by a second prefix domain of a different name.
+        // name again, or by a second prefix domain of a different name. A name
+        // already in use is ONE class whichever pool holds it; the pool's own
+        // filled slot is the other.
         let second = format!("second-prefix-{index}");
         let rows: &[(&str, &str, &str, &str)] = &[
             (
                 "another pool asking for a name this one holds",
                 claimant.as_str(),
                 domain.as_str(),
-                DOMAIN_OF_ANOTHER_POOL,
+                DOMAIN_ALREADY_EXISTS,
             ),
             (
                 "the holding pool asking for the same name again",
@@ -916,7 +916,7 @@ async fn a_name_that_already_exists_is_refused_before_the_pools_own_domain_slot(
                 "another pool asking for that name",
                 claimant.as_str(),
                 taken,
-                DOMAIN_OF_ANOTHER_POOL,
+                DOMAIN_ALREADY_EXISTS,
             ),
             (
                 "the holding pool asking for a free name of the same kind",

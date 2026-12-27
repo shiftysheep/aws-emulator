@@ -666,7 +666,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     VerificationCode::issued_one_time_password(EMAIL_ATTRIBUTE, &destination, now);
                 Ok(AnsweredChoice::Delivered {
                     challenge_name: EMAIL_OTP_CHALLENGE.to_string(),
-                    challenge_parameters: delivered_code_challenge_parameters(&code),
+                    challenge_parameters: challenge_parameters_naming(
+                        &session.username,
+                        delivered_code_challenge_parameters(&code),
+                    ),
                     code,
                 })
             }
@@ -689,7 +692,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 );
                 Ok(AnsweredChoice::Delivered {
                     challenge_name: SMS_OTP_CHALLENGE.to_string(),
-                    challenge_parameters: delivered_code_challenge_parameters(&code),
+                    challenge_parameters: challenge_parameters_naming(
+                        &session.username,
+                        delivered_code_challenge_parameters(&code),
+                    ),
                     code,
                 })
             }
@@ -786,6 +792,8 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             };
             (authentication, request)
         };
+        // The username as the pool STORES it, which is the name the challenge is for.
+        let stored_username = authentication.username.clone();
         let challenge = self.start_web_authn_authentication(now, authentication);
         let mut challenge_parameters = HashMap::new();
         challenge_parameters.insert(
@@ -794,9 +802,31 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         );
         Some(ServedWebAuthnChallenge {
             challenge,
-            challenge_parameters,
+            // The user this ceremony is for, named as every outstanding challenge of
+            // these operations names it ([`challenge_parameters_naming`]).
+            challenge_parameters: challenge_parameters_naming(
+                &stored_username,
+                challenge_parameters,
+            ),
         })
     }
+}
+
+/// `parameters`, naming the user an outstanding challenge is for.
+///
+/// A challenge response "requires `USERNAME`" whatever challenge it answers
+/// (`ChallengeResponses` in this service's model), so the challenge itself names the
+/// user the next call has to be made for — the username as the pool STORES it. The
+/// challenges whose parameters also report the SRP name take both entries from the
+/// shared builder ([`super::named_user_challenge_parameters`]); the ones this wraps
+/// report no SRP exchange, so they name the user alone.
+#[must_use]
+pub fn challenge_parameters_naming(
+    username: &str,
+    mut parameters: HashMap<String, String>,
+) -> HashMap<String, String> {
+    parameters.insert(CHALLENGE_USERNAME.to_string(), username.to_string());
+    parameters
 }
 
 /// A passkey challenge a sign-in just SERVED: the ceremony it minted, and the

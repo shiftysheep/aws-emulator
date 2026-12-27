@@ -210,6 +210,9 @@ pub mod get_prompt_file_types;
 pub mod get_task_template_types;
 pub mod get_test_case_execution_summary_types;
 pub mod get_traffic_distribution_types;
+// The granular access control of a security profile: hand-written because the WIRE carries a
+// sub-structure the on-disk model does not declare — see that module's own note.
+pub mod granular_access_control_wire;
 pub mod import_phone_number_types;
 pub mod import_workspace_media_types;
 pub mod list_agent_statuses_types;
@@ -827,6 +830,8 @@ pub use get_task_template_types::*;
 pub use get_test_case_execution_summary_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_traffic_distribution_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use granular_access_control_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use import_phone_number_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

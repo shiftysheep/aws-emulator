@@ -87,8 +87,9 @@ struct Row {
 /// Source: the `Capabilities` members the recorded catalog carries
 /// (`smithy_query shape=Capabilities` declares the three supported-* lists; the flags are
 /// recorded behaviour), which this crate declares in its overlay model
-/// (`smithy-model/local-additions.json`). A read of a connection type a REST CONFIGURATION
-/// drives carries one flag more, whether the connector retrieves the resources of its source.
+/// (`smithy-model/local-additions.json`). The fourth flag the catalog records per type —
+/// whether the connector retrieves the resources of its source — is published beside them
+/// ([`READ_ONLY_CAPABILITY_FLAG`]).
 const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsCatalogFederation",
     "SupportsCustomHttpProxy",
@@ -96,8 +97,7 @@ const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
 ];
 
 /// The capability flag stating whether the connector RETRIEVES the resources of its source,
-/// which a READ of one type publishes for a connector a REST CONFIGURATION drives — a type an
-/// account registered, or one the catalog publishes as a REST integration.
+/// which both connection-type reads publish for every type they answer.
 const READ_ONLY_CAPABILITY_FLAG: &str = "SupportsResourceRetrieval";
 
 /// The asset every type the catalog publishes no logo of its own for resolves to.
@@ -433,8 +433,8 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
 /// The capability document carries exactly the flags the catalog publishes for a connector the
 /// service CATALOGUES, each the value recorded for THAT type: no flag is computed from the
 /// lists beside it or from the way the type reaches its source, and no other flag is reported,
-/// because the catalog publishes no other — the resource-retrieval flag belongs to a connector
-/// a REST configuration drives.
+/// because the catalog publishes no other — the resource-retrieval flag beside the three being
+/// the fourth it records per type.
 #[tokio::test]
 async fn the_capability_flags_follow_the_types_own_capabilities() {
     let router = emulator();
@@ -475,7 +475,11 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
             .unwrap_or_default();
         assert_eq!(
             reported,
-            PUBLISHED_CAPABILITY_FLAGS.iter().copied().collect(),
+            PUBLISHED_CAPABILITY_FLAGS
+                .iter()
+                .copied()
+                .chain([READ_ONLY_CAPABILITY_FLAG])
+                .collect(),
             "case {case}: the capabilities must carry exactly the published flags, got \
              {capabilities}"
         );

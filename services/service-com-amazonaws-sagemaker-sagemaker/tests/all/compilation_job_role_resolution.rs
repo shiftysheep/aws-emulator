@@ -159,7 +159,7 @@ fn assume_role_failure(role: &str) -> String {
     format!(
         "AssumeRoleException: <InvalidInputException(message=\"SageMaker is not authorized to \
          perform: sts:AssumeRole on resource: {role}. Check if you have a trust relationship for \
-         ''sagemaker.amazonaws.com'' to assume the role.\")>  For further troubleshooting common \
+         'sagemaker.amazonaws.com' to assume the role.\")>  For further troubleshooting common \
          failures please visit: \
          https://docs.aws.amazon.com/sagemaker/latest/dg/neo-troubleshooting-compilation.html"
     )

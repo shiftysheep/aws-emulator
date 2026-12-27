@@ -177,17 +177,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value outside the enum selects nothing, so it is refused rather than
         // served as an empty page. The framework's walk refuses such a list
         // before `handle` runs, and this states the very clause that refusal
-        // carries — at the list member, quoting the whole list — so the two
+        // carries — at the list member, quoting the whole list, naming the value
+        // set read off the same schemas that walk checks against — so the two
         // layers cannot word one violation differently.
         let wanted: &[String] = input
             .filter_activity_statuses
             .as_deref()
             .unwrap_or_default();
-        if let Some(message) = crate::state::enum_element_refusal(
-            FILTER_ACTIVITY_STATUSES_MEMBER,
-            wanted,
-            ACTIVITY_STATUS_VALUES,
-        ) {
+        if let Some(message) =
+            crate::state::declared_enum_element_refusal(FILTER_ACTIVITY_STATUSES_MEMBER, wanted)
+        {
             return Err(refusal(message));
         }
 

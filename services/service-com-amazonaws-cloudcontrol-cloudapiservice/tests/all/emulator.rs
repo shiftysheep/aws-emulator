@@ -133,6 +133,14 @@ pub(crate) const SSM_TARGET_PREFIX: &str = "AmazonSSM";
 /// Smithy service shape.
 pub(crate) const SFN_TARGET_PREFIX: &str = "AWSStepFunctions";
 
+/// The sigv4 signing name of the AWS Glue service, whose own Data Catalog holds the databases
+/// `AWS::Glue::Database` names.
+pub(crate) const GLUE_SIGNING_NAME: &str = "glue";
+
+/// The `X-Amz-Target` prefix a client writes for that service: the local name of its Smithy
+/// service shape.
+pub(crate) const GLUE_TARGET_PREFIX: &str = "AWSGlue";
+
 /// The sigv4 signing name of the AWS Secrets Manager service, whose own store holds the
 /// secrets `AWS::SecretsManager::Secret` names.
 pub(crate) const SECRETSMANAGER_SIGNING_NAME: &str = "secretsmanager";
@@ -897,6 +905,39 @@ impl Emulator {
     /// One operation of the Amazon DynamoDB service, required to succeed.
     pub(crate) async fn dynamodb_ok(&self, operation: &str, body: Value) -> Value {
         let (status, decoded) = self.dynamodb(operation, body).await;
+        assert_eq!(
+            status, 200,
+            "{operation}: expected HTTP 200, got {status} with body {decoded:?}"
+        );
+        decoded
+    }
+
+    /// One emulator with the service that OWNS `AWS::Glue::Database` mounted beside this one:
+    /// a Data Catalog database lives in the AWS Glue service's own store.
+    pub(crate) fn with_glue() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_glue_awsglue::EmulatedService::new(engine),
+            );
+        })
+    }
+
+    /// One operation of the AWS Glue service — the OWNING service's own API, the one a client
+    /// uses when it is not going through Cloud Control API. That service speaks `awsJson1_1`,
+    /// as its model declares.
+    pub(crate) async fn glue(&self, operation: &str, body: Value) -> (u16, Value) {
+        self.post(
+            GLUE_SIGNING_NAME,
+            "application/x-amz-json-1.1",
+            &format!("{GLUE_TARGET_PREFIX}.{operation}"),
+            body,
+        )
+        .await
+    }
+
+    /// One operation of that service, required to succeed.
+    pub(crate) async fn glue_ok(&self, operation: &str, body: Value) -> Value {
+        let (status, decoded) = self.glue(operation, body).await;
         assert_eq!(
             status, 200,
             "{operation}: expected HTTP 200, got {status} with body {decoded:?}"

@@ -7,13 +7,12 @@
 //! at: `VALIDATION_FAILED` exactly when the status it reports was reached because a
 //! PRE-DEPLOYMENT VALIDATION failed the operation ("template validation failed because of
 //! invalid properties in the template. The ResourceStatusReason field shows what properties
-//! are defined incorrectly"), `CONFIGURATION_COMPLETE` on the one in-progress record a
-//! resource the owning service does not hold usable the moment it accepts the create owes once
-//! its configuration has been applied, and no `DetailedStatus` at all on every other event —
-//! so a client can tell a deployment CloudFormation refused at its validation stage from one
-//! that failed for any other reason, and can see such a resource's configuration finish ahead
-//! of its stabilisation. The decision belongs to the event and not to the reader, so
-//! `DescribeStackEvents` and `DescribeEvents` report the same value for the same event.
+//! are defined incorrectly"), and no `DetailedStatus` at all on every other event — a
+//! resource's provisioning reports no stage of its own, whatever the type, so none of its
+//! records carries one. So a client can tell a deployment CloudFormation refused at its
+//! validation stage from one that failed for any other reason. The decision belongs to the
+//! event and not to the reader, so `DescribeStackEvents` and `DescribeEvents` report the same
+//! value for the same event.
 //!
 //! The rows differ along what the rule generalises over: WHICH stage ended the operation — the
 //! property validation, the existence check, the owning service's own refusal of a resource,
@@ -48,9 +47,10 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status
 /// `[CONFIGURATION_COMPLETE, VALIDATION_FAILED]`).
 pub(crate) const VALIDATION_FAILED: &str = "VALIDATION_FAILED";
 
-/// ...and the one the in-progress record of a resource with a consistency stage carries once
-/// the configuration the operation asked for has been applied, from the same enum.
-/// `configured_resource_events.rs` is the suite that pins which types report it.
+/// ...and the OTHER value that enum declares, which no event this service records carries: a
+/// resource's provisioning reports no configuration stage of its own, whatever the type.
+/// `configured_resource_events.rs` is the suite that pins that, over the type whose owning
+/// service does not hold a created resource usable at once.
 const CONFIGURATION_COMPLETE: &str = "CONFIGURATION_COMPLETE";
 
 /// The two `EventType` values the rows below read a detailed status off, from the model's
@@ -122,9 +122,9 @@ struct Row {
     /// ...and as `DescribeEvents` reports them, `(LogicalResourceId, EventType)`.
     operation_events: &'static [(&'static str, &'static str)],
     /// The events that must carry [`CONFIGURATION_COMPLETE`] as `DescribeStackEvents`
-    /// reports them, `(LogicalResourceId, ResourceStatus)`: one per resource whose create
-    /// this row FINISHED, which for every row whose operation failed before any resource was
-    /// created is none at all.
+    /// reports them, `(LogicalResourceId, ResourceStatus)`: none, for every row — a
+    /// provisioning reports no configuration stage of its own, so the list is what pins that
+    /// nothing carries that value.
     configured_events: &'static [(&'static str, &'static str)],
     /// ...and as `DescribeEvents` reports the same records, `(LogicalResourceId, EventType)`.
     configured_operation_events: &'static [(&'static str, &'static str)],
@@ -252,10 +252,10 @@ fn rows() -> Vec<Row> {
             settles_in: status::CREATE_COMPLETE,
             stack_events: &[],
             operation_events: &[],
-            // The one resource it creates is usable in its owning service the moment that
-            // service answers the create, so its provisioning has no configuration stage to
-            // report and none of its records carries a detailed status.
-            // `configured_resource_events.rs` is the suite that drives the type that does.
+            // The one resource it creates reports no stage of its own provisioning — no type
+            // does — so none of its records carries a detailed status.
+            // `configured_resource_events.rs` drives the type whose owning service does not
+            // hold a created resource usable at once, which reports none either.
             configured_events: &[],
             configured_operation_events: &[],
             refused_resource: None,
@@ -419,9 +419,8 @@ async fn only_a_validation_failure_carries_a_detailed_status() {
         );
 
         // What `DescribeStackEvents` reports: the stack's own failure event carries the
-        // detailed status where a validation is what reached that status, a resource whose
-        // create the operation finished carries the one that reports its configuration
-        // applied, and nothing else carries one.
+        // detailed status where a validation is what reached that status, and nothing else
+        // carries one — no record of a resource's provisioning reports a stage of its own.
         let carrying = stack_events_carrying_a_detailed_status(&router, case, row.stack).await;
         let as_pairs = pairs_carrying(&carrying, VALIDATION_FAILED);
         assert_eq!(

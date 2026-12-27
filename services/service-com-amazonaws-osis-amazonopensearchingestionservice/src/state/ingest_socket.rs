@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SOCKET one pipeline's ingestion endpoint is served on: the port a client that read
-//! `Pipeline$IngestEndpointUrls` dials, and the handover of what arrives there to this
-//! emulator's own front door.
+//! The SOCKET one pipeline's ingestion endpoint is also served on: a port of this emulator's
+//! own that answers that pipeline's source paths, and the handover of what arrives there to
+//! this emulator's own front door.
 //!
 //! `Pipeline$IngestEndpointUrls` is "the ingestion endpoints for the pipeline, which you can
 //! send data to": a client takes the entry, appends the path its own Data Prepper `http`
-//! source declares and POSTs its records there. So the entry has to be an address that client
-//! can OPEN A CONNECTION TO as it stands — and a name in the zone the real service publishes
-//! its endpoints in resolves nowhere near this process, while a name of this emulator's own
-//! resolves nowhere on the machine a client outside this process runs on.
+//! source declares and POSTs its records there. What the entry carries is the HOST this
+//! service's own form gives the pipeline, on the port this emulator answers on
+//! ([`super::ingest_endpoint`]) — the value NAMES the pipeline, which is what a client reads
+//! the pipeline, the Region and one endpoint apart from another's by, and a bare interface
+//! literal carries none of that.
 //!
-//! So a pipeline gets a SOCKET of its own, opened through the core
+//! Beside it a pipeline gets a SOCKET of its own, opened through the core
 //! (`engine.listeners().http(..)`, which owns the socket, the bind interface, the port range
-//! and the TLS), and what it publishes is that socket's `host:port`
-//! ([`::service_common::data_plane_addressing::published_listener_authority`], the workspace's
-//! one reading of the address a service publishes for a plane it serves on a core listener of
-//! its own). ONE socket per pipeline, because the published value carries no path a client
-//! would have to be told about: the PORT is what says which pipeline a request is for, leaving
-//! the whole path to the pipeline's own source.
+//! and the TLS): ONE socket per pipeline, so the PORT alone says which pipeline a request that
+//! arrives there is for, leaving the whole path to the pipeline's own source. It is served and
+//! published in no modelled member ([`super::ingest_endpoint`]), exactly as the path-style
+//! addressing of the same endpoint is — and it is no address the published host could be served
+//! at either, since a resource listener of the core admits only a `Host` that names the
+//! interface it is bound on.
 //!
 //! The socket is the ADDRESS, not the data plane: everything a request it accepts is answered
 //! BY — which pipeline it reached, the source paths that pipeline's configuration declares,
@@ -34,8 +35,8 @@
 //! (`smithy_server_runtime::EmbeddedEmulator::http_connector`) dispatches it back into the very
 //! router this pipeline was created through, which opens no connection and reaches no address
 //! outside this emulator. Nothing a caller sends chooses that destination — there is no target
-//! to configure — and the host the request carries is only read, as the address the pipeline's
-//! own record published.
+//! to configure — and the host the request carries is only read, as an address the pipeline's
+//! own record holds.
 //!
 //! What it hands over is a request to THIS endpoint: this port carries one pipeline's ingestion
 //! endpoint, and the port is what says which pipeline that is, so a request that reached it
@@ -50,18 +51,16 @@
 //! ([`super::ComAmazonawsOsisAmazonopensearchingestionserviceState::ingest_sockets`]), so the
 //! records that say which pipelines exist and the ports those pipelines answer on are read
 //! under ONE lock and cannot drift apart. Dropping it — which the delete does — closes the port
-//! and severs what is in flight on it, so a pipeline that is gone answers at its published
-//! address no longer. How many ports one store can hold open is bounded by the resources a
-//! caller may create: one per pipeline, and a store holds at most [`super::MAX_PIPELINES`] of
-//! those.
+//! and severs what is in flight on it, so a pipeline that is gone answers at that address no
+//! longer. How many ports one store can hold open is bounded by the resources a caller may
+//! create: one per pipeline, and a store holds at most [`super::MAX_PIPELINES`] of those.
 //!
 //! An emulator that can open NO socket at all (an engine that vends no listeners, a host
 //! driving this emulator on a runtime with no IO, a port range or a descriptor table with no
-//! room left — the last two reported as a warning naming the bind that failed) has no socket to
-//! name, and the pipeline publishes the ingestion-endpoint HOST this service's own form gives it
-//! instead ([`super::ingest_endpoint`]) — a value of the modelled shape, naming the pipeline
-//! and nothing of AWS's own zone, for an emulator that can hand out no dialable address of any
-//! kind.
+//! room left — the last two reported as a warning naming the bind that failed) leaves the
+//! pipeline with no socket of its own, and nothing of what it PUBLISHES changes: the endpoint
+//! is the pipeline-named host on this emulator's own endpoint either way
+//! ([`super::ingest_endpoint`]), which is also where its path-style addressing is served.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -114,11 +113,12 @@ const HEADERS_NOT_FORWARDED: &[::http::HeaderName] = &[
     ::http::header::UPGRADE,
 ];
 
-/// One pipeline's ingestion-endpoint socket: the `host:port` it publishes, and the handle that
+/// One pipeline's ingestion-endpoint socket: the `host:port` it answers at, and the handle that
 /// keeps that port open.
 pub struct IngestSocket {
-    /// The address a client dials this pipeline's ingestion endpoint at, which is the value
-    /// `Pipeline$IngestEndpointUrls` carries.
+    /// The address this pipeline's ingestion endpoint is also served at, which the pipeline's
+    /// own record keeps ([`super::StoredPipeline::ingest_socket_authority`]) so the plane
+    /// serves what arrives there.
     authority: String,
     /// Held only to keep the port open; the core owns the socket and its TLS. Dropping it
     /// closes the port and severs what is in flight.
@@ -126,7 +126,7 @@ pub struct IngestSocket {
 }
 
 impl IngestSocket {
-    /// The `host:port` this pipeline's ingestion endpoint is published at.
+    /// The `host:port` this pipeline's ingestion endpoint is served at.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
@@ -145,11 +145,10 @@ impl std::fmt::Debug for IngestSocket {
     }
 }
 
-/// Open the socket one pipeline's ingestion endpoint is served on, or `None` where this
+/// Open the socket one pipeline's ingestion endpoint is also served on, or `None` where this
 /// emulator can open none — an engine that vends no listeners, no runtime to bind a socket on,
-/// and a bind that could not be made at all. Each of those leaves the pipeline publishing the
-/// endpoint host this service's own form gives it (see the module docs) rather than taking the
-/// create down with it.
+/// and a bind that could not be made at all. Each of those leaves the pipeline served at the
+/// endpoint it publishes (see the module docs) rather than taking the create down with it.
 ///
 /// `reached` is the address the create's own caller reached this emulator at, which is the one
 /// of this machine's addresses to publish when the core bound every one of them.
@@ -212,7 +211,7 @@ fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::
     (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()
 }
 
-/// Serves ONE pipeline's published address: it hands every request the core accepts there to
+/// Serves ONE pipeline's own address: it hands every request the core accepts there to
 /// this emulator's own front door, which verifies the credential it carries and routes it to
 /// the ingest plane (see the module docs).
 struct IngestEndpointSocket {
@@ -220,7 +219,7 @@ struct IngestEndpointSocket {
     /// was serving — so the request is answered by the very router the control plane is served
     /// by, out of the same records.
     callback: EmbeddedEmulator,
-    /// The address this socket answers at — the one the pipeline's record publishes — which is
+    /// The address this socket answers at — the one the pipeline's record holds — which is
     /// what a request reaching it has to address ([`serves_this_endpoint`]). Shared with the
     /// open above because the core assigns the port as it binds, which is after this handler is
     /// built.
@@ -244,7 +243,7 @@ impl ::emulator_server::HttpHandler for IngestEndpointSocket {
 /// The request travels as the client sent it — the same method, the same path and query, the
 /// same body, and the same fields but the connection's own framing — so the signature the
 /// client computed over it is the signature the router verifies, and the host it addressed is
-/// the one the pipeline's record publishes.
+/// the one the pipeline's record holds.
 async fn forwarded(
     callback: &EmbeddedEmulator,
     served_at: Option<&str>,
@@ -344,7 +343,7 @@ fn serves(path: &str) -> bool {
 /// addresses no pipeline, since the address is what names one.
 fn handed_over(req: ::http::Request<Vec<u8>>) -> Option<RtRequest> {
     let (parts, body) = req.into_parts();
-    // The host the client ADDRESSED, which is both the address a pipeline's record publishes
+    // The host the client ADDRESSED, which is both an address a pipeline's record holds
     // and the host its signature was computed over.
     let authority = parts
         .headers

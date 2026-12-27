@@ -177,6 +177,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{now_ms, ResourceKind};
         let _ = ctx;
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetMetadataGenerationRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own input: a permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the input is examined rather than reported as a malformed request or
+        // as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetMetadataGenerationRunErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         // `type` targets an enum SHAPE, whose member set the request walk does not
         // check, so the members the model declares are checked here rather than taken.
         if let Some(named) = input.r#type.as_deref() {
@@ -191,28 +215,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            GetMetadataGenerationRunErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the DataZone store is unavailable".to_string(),
-                },
-            )
-        })?;
-        let mut store = state.lock();
-        store.settle_clock(now_ms());
-
-        // Authorization comes FIRST: a permission is held on a domain, so a caller holds
-        // none on an identifier this store serves no domain for, and the request is
-        // denied before any resource lookup rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(GetMetadataGenerationRunErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
         }
 
         let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {

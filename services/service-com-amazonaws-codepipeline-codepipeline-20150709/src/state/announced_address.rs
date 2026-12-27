@@ -5,22 +5,20 @@
 //!
 //! # The rule this module implements
 //!
-//! A URL this service hands a caller to DEREFERENCE — the trigger URL a webhook publishes
-//! for a provider to POST to ([`crate::service::webhook_trigger`]), the deep link an action's
-//! reported state carries for the resource the action acts on
-//! ([`crate::state::action_urls`]) — is published on the `host[:port]` the request that
-//! minted it reached this emulator at. That address is the only one a client on the machine
-//! this process runs on resolves, so a URL announced anywhere else is one no caller of this
-//! emulator can reach.
+//! A URL this service hands a caller to DEREFERENCE AGAINST THIS EMULATOR — the trigger URL a
+//! webhook publishes for a provider to POST to ([`crate::service::webhook_trigger`]) — is
+//! published on the `host[:port]` the request that minted it reached this emulator at. That
+//! address is the only one a client on the machine this process runs on resolves, so a URL
+//! announced anywhere else is one no caller of this emulator can reach.
 //!
-//! It is NOT the reading for template TEXT this service merely reports: an action type's
-//! published `entityUrlTemplate` is "[t]he URL returned to the CodePipeline console that
-//! provides a deep link to the resources of the external system", a template the READER
-//! resolves, so the catalog publishes it as the catalog holds it — the console it opens in
-//! written as the substitution point that reader fills in
-//! ([`crate::state::CATALOG_CONSOLE_PLACEHOLDER`]) — and a template a partner or a
-//! caller wrote keeps the host its own text names. What this module addresses is every URL
-//! this service RESOLVES for the caller to follow.
+//! It is NOT the reading for a URL that names someone else's page. An action type's published
+//! `entityUrlTemplate` is "[t]he URL returned to the CodePipeline console that provides a deep
+//! link to the resources of the external system", a template whose console substitution point
+//! stands for the AWS management console: a listing publishes it as the catalog holds it
+//! ([`crate::state::CATALOG_CONSOLE_PLACEHOLDER`]), and the link an action's state resolves
+//! from it opens on that console ([`crate::state::action_urls`]), while a template a partner or
+//! a caller wrote keeps the host its own text names. What this module addresses is the URLs
+//! this emulator itself answers.
 //!
 //! The reading is `service_common::data_plane_addressing`'s, in the order every data plane
 //! served at the front door announces an address in, so this service cannot drift from the
@@ -36,8 +34,8 @@
 //!   `OperationContext::endpoint` reports for it — a host nothing resolves, which is the
 //!   truth about an emulator serving no port, rather than a name of AWS's.
 //!
-//! Nothing here opens a connection or resolves a name: both functions read request parts
-//! and return a string.
+//! Nothing here opens a connection or resolves a name: the function reads request parts
+//! and returns a string.
 
 use ::service_common::data_plane_addressing::{
     reached_emulator_endpoint, served_endpoint_authority, url_authority,
@@ -62,16 +60,4 @@ pub fn announced_authority(ctx: &OperationContext<'_>) -> String {
     )
     .or_else(|| served_endpoint_authority(base.as_str()))
     .unwrap_or_else(|| url_authority(base.as_str()).trim_end_matches('/').to_string())
-}
-
-/// The scheme and authority a URL this service REPORTS for a caller to dereference is
-/// published on: [`announced_authority`] under HTTPS, with no trailing slash, so a path, a
-/// query and a fragment follow it unchanged.
-///
-/// The scheme is HTTPS whatever the endpoint base is written as, because every listener of
-/// this process presents the core's certificate — the same reason [`announced_authority`] is
-/// an authority rather than a URL.
-#[must_use]
-pub fn announced_base(ctx: &OperationContext<'_>) -> String {
-    format!("https://{}", announced_authority(ctx))
 }

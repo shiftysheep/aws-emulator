@@ -740,13 +740,13 @@ async fn an_update_that_rekeys_nothing_leaves_the_archive_writable() {
 ///
 /// The rows differ along the kind of resource the ARN addresses — every other kind
 /// of this service's resources whose ARN carries the separator the member's
-/// modelled pattern requires — along whether the name after the `archive/` segment
-/// is one an archive can CARRY (`ArchiveName` is `@length 1..48` with
-/// `@pattern ^[\.\-_A-Za-z0-9]+$`, from
-/// `smithy_query(query="shape", shape="ArchiveName")`, tested at that bound and one
-/// past it — a name past it is a name no archive of any account carries, so such an
-/// ARN addresses no archive at all), and along whether the archive
-/// it names exists, which is a FILTER question and not a refusal.
+/// modelled pattern requires — and along whether the archive the `archive/` segment
+/// names exists, which is a FILTER question and not a refusal. The name that
+/// segment carries is the archive's, whatever text it holds: a name at
+/// `ArchiveName`'s bound (`@length 1..48`, from
+/// `smithy_query(query="shape", shape="ArchiveName")`) and one past it both name an
+/// archive, because that bound is what a CREATE is held to and not what makes an
+/// ARN an archive's.
 #[tokio::test]
 async fn the_replay_listing_refuses_an_event_source_that_names_no_archive() {
     let emulator = emulator();
@@ -781,7 +781,7 @@ async fn the_replay_listing_refuses_an_event_source_that_names_no_archive() {
         (
             "an archive ARN whose name is past the published bound",
             past_the_bound,
-            false,
+            true,
         ),
         (
             "an archive ARN whose name is at the published bound",

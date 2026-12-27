@@ -391,6 +391,11 @@ async fn a_started_import_reports_every_line_of_its_file_to_the_pools_log_group(
         )
         .await;
 
+        // A started job REPORTS the lines of its file once its import has run, which the
+        // clock makes due a moment after the start: the job reaching its terminal status
+        // is that run having happened, so the reports are read once it has.
+        let completed = poll_until_status(&router, case, &user_pool_id, &job_id, row.status).await;
+
         let log_group = import_log_group(&user_pool_id, row.pool_name);
         let events = reported(&router, &log_group).await.unwrap_or_else(|| {
             panic!("case {case:?}: CloudWatch Logs must hold the group {log_group:?}")
@@ -422,7 +427,6 @@ async fn a_started_import_reports_every_line_of_its_file_to_the_pools_log_group(
         }
         // The counters the job settles with and the lines it reported are the same reading
         // of the file.
-        let completed = poll_until_status(&router, case, &user_pool_id, &job_id, row.status).await;
         let counted = |marker: &str| -> usize {
             row.reports
                 .iter()
@@ -519,6 +523,9 @@ async fn each_job_of_a_pool_reports_into_a_stream_of_its_own() {
             &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
         )
         .await;
+        // Each job reports its own file's lines once its import has run, which the job
+        // reaching its terminal status is.
+        poll_until_status(&router, case, &user_pool_id, &job_id, SUCCEEDED).await;
         streams.push(import_log_stream(&job_id, job_name));
     }
     let log_group = import_log_group(&user_pool_id, pool_name);

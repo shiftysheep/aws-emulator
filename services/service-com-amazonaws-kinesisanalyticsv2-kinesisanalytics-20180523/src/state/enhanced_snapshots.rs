@@ -281,14 +281,32 @@ pub fn missing_snapshot_for_operation_message(snapshot: &str) -> String {
 }
 
 /// How this service words a name this account already holds an enhanced snapshot under, for
-/// the operations that create or import one: "You can't reuse the name of an existing
+/// the operation that IMPORTS one: "You can't reuse the name of an existing
 /// snapshot, including a snapshot in the FAILED status, until you delete that snapshot"
 /// (`CreateSnapshotRequest$SnapshotName`).
-/// The sentence states the name the request asked for and the account it is held under — the
-/// scope a snapshot that is not scoped to an application is unique within — and then what to
-/// do about the collision, which is the one thing that gets the caller past it. Neither value
-/// is quoted.
+/// The sentence states the name the request asked for and the account the collision was
+/// resolved in — the scope a snapshot that is not scoped to an application is unique within —
+/// and nothing else: both values are single-quoted, so tooling that parses the name out of the
+/// refusal finds it, and the sentence closes at the account with a period rather than
+/// continuing into remediation this surface does not emit. The surface that TAKES a snapshot
+/// words the same collision its own way ([`created_snapshot_name_in_use_message`]).
 pub fn existing_enhanced_snapshot_message(snapshot: &str) -> String {
+    format!(
+        "A snapshot named '{snapshot}' already exists in account '{}'.",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// How the operation that TAKES a snapshot of a running application words the same collision:
+/// the name the request asked for and the account it was resolved in, both UNQUOTED, followed
+/// by the remediation sentence that surface closes with.
+///
+/// "You can't reuse the name of an existing snapshot, including a snapshot in the FAILED
+/// status, until you delete that snapshot" (`CreateSnapshotRequest$SnapshotName`): the
+/// create surface states that remedy in the refusal itself, where the IMPORT surface
+/// ([`existing_enhanced_snapshot_message`]) states the collision alone — so each operation
+/// keeps the sentence AWS words it with rather than one sentence answering both.
+pub fn created_snapshot_name_in_use_message(snapshot: &str) -> String {
     format!(
         "Snapshot with name {snapshot} already exists under account {}. Delete the existing \
          snapshot before reusing the name.",

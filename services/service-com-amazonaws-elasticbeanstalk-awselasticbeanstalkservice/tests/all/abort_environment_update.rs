@@ -26,7 +26,7 @@
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-use crate::lifecycle::{Emulator, PAST_DUE, SOLUTION_STACK};
+use crate::lifecycle::{wait_for_status, Emulator, PAST_DUE, SOLUTION_STACK, TEST_REGION};
 
 /// The `EnvironmentStatus` the real service reports while a configuration
 /// update or an application-version deployment is in flight: "Updating:
@@ -54,9 +54,8 @@ fn begin_update(emulator: &Emulator, environment_name: &str) -> String {
     let state = emulator.store();
     let mut store = state.lock();
     let environment_id = store
-        .environment_name_index
-        .get(environment_name)
-        .cloned()
+        .environment_named(TEST_REGION, environment_name)
+        .map(|environment| environment.environment_id.clone())
         .unwrap_or_else(|| panic!("case {environment_name:?}: the environment must exist first"));
     let environment = store
         .environments
@@ -278,9 +277,8 @@ async fn an_abort_with_nothing_to_cancel_is_refused_with_the_services_own_error_
         let state = emulator.store();
         let store = state.lock();
         store
-            .environment_name_index
-            .get("ready-env")
-            .cloned()
+            .environment_named(TEST_REGION, "ready-env")
+            .map(|environment| environment.environment_id.clone())
             .expect("the environment was just created")
     };
 
@@ -301,7 +299,11 @@ async fn an_abort_with_nothing_to_cancel_is_refused_with_the_services_own_error_
             created.body
         );
     }
-    std::thread::sleep(PAST_DUE);
+    // Both launches must have FINISHED before the rows below act on them: waited
+    // for as the CONDITION each environment reaches, never as a fixed time.
+    for environment in ["aborting-env", "gone-env"] {
+        wait_for_status(&emulator, environment, environment, eb::state::STATUS_READY).await;
+    }
     begin_update(&emulator, "aborting-env");
     let first_abort = emulator
         .call(

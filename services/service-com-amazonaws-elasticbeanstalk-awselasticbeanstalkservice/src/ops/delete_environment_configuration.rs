@@ -151,9 +151,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // This operation deletes a record the store holds; nothing here is
-        // derived from the request's region.
-        let _ = ctx;
+        // The Region the call was made in: the environment the pair names is one
+        // of that Region's (`crate::state::environment_named`).
+        let region = crate::state::request_region(ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteEnvironmentConfigurationError::internal_failure(
@@ -190,9 +190,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the resolution `DescribeConfigurationSettings` makes for the same
         // pair.
         let environment_id = store
-            .environment_name_index
-            .get(&input.environment_name)
-            .cloned();
+            .environment_named(&region, &input.environment_name)
+            .map(|environment| environment.environment_id.clone());
         let environment = environment_id
             .and_then(|environment_id| store.environments.get_mut(&environment_id))
             .filter(|environment| {

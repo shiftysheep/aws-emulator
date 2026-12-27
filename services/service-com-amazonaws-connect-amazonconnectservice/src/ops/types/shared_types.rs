@@ -1356,11 +1356,9 @@ pub struct AIAgent {
     pub r#type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GranularAccessControlConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct GranularAccessControlConfiguration {
-    pub data_table_access_control_configuration: Option<DataTableAccessControlConfiguration>,
-}
+// `GranularAccessControlConfiguration` is declared in `types/granular_access_control_wire.rs`
+// rather than here: the wire carries a sub-structure the on-disk model does not declare, which
+// the derive below cannot express (see that module's note).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#DataTableAccessControlConfiguration")]
 #[derive(Debug, Clone, Default)]

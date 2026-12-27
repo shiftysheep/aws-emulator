@@ -10,27 +10,29 @@
 //! that shape's own modelled members and nothing else ([`super::rest_json_error_body`], which
 //! owns that rule and the layers it is applied at).
 //!
-//! RULE: the identity named in that header is the one the LAYER THAT RAISED the failure owns,
-//! because the header is what tells a client which error it is looking at. The service's own
-//! layers raise the model's own errors and name those shapes: a value this service's code
-//! cannot use is [`super::channel_refusal::INVALID_ARGUMENT`], a channel the registry does not
-//! hold is the handler's `ResourceNotFoundException`, a request the framework's constraint
-//! walk refused is worded by [`super::EmulatedService::override_refusal`] in the shape this
-//! model declares for that class. A refusal raised AHEAD of the service's application code —
-//! the shared body validator every operation is served behind
-//! ([`super::body_rejection`]) — is not one of the model's errors at all, so it is announced
-//! under that layer's OWN error code, `service_common::front_door::BAD_REQUEST_EXCEPTION`, a
-//! name this model deliberately does not declare.
+//! RULE: the identity named in that header is always a shape THIS MODEL declares, whichever
+//! layer of this endpoint raised the failure, because that header is the only thing a client
+//! generated from this model classifies the failure by: a name the model does not declare
+//! resolves to no shape at all, so it falls through every typed branch and a caller cannot tell
+//! a permanently invalid argument from throttling or an authorization failure on the same
+//! status.
 //!
-//! WHY a name outside the model is right there: the refusal itself is outside the model. The
-//! door answers before the code that owns the modelled errors runs, with a sentence that is not
-//! any modelled error's `Message` and under a member no error shape of this model declares
-//! ([`super::rest_json_error_body`]), so a client that read a modelled shape's name off the
-//! header would be told to deserialize an envelope with none of that shape's members and an
-//! error-code branch would fire on a class nothing in the service raised. The door's own code
-//! is what separates the two, and it is what recorded behaviour of this endpoint shows for a
-//! body outside a modelled `@length` bound or an enumerated type's value set.
+//! Which shape each class is, then:
+//!
+//! * a value this service's code cannot use is [`super::channel_refusal::INVALID_ARGUMENT`];
+//! * a channel the registry does not hold is the handler's `ResourceNotFoundException`;
+//! * a request the framework's constraint walk refused is worded by
+//!   [`super::EmulatedService::override_refusal`] in the shape this model declares for that
+//!   class;
+//! * a body refused by the shared validator every operation is served behind
+//!   ([`super::body_rejection`]) — a member outside its modelled `@length`, a value outside an
+//!   enumerated type's value set — is that same `InvalidArgumentException`, "The value for this
+//!   input parameter is invalid", announced with the fixed sentence that layer states.
+//!
+//! So ONE logical failure — a value of a modelled member the endpoint will not accept — keeps
+//! ONE code, whichever layer of this endpoint notices it first, which is what a client
+//! branching on the code needs; the layers differ in what they can SAY about the value (the
+//! shared validator names neither the member nor the limit), not in what they are.
 //!
 //! No shape name is written out here: each is its model's, named through
-//! [`super::channel_refusal`] or through the handlers' own modelled errors, and the door's code
-//! is the shared door's own constant.
+//! [`super::channel_refusal`] or through the handlers' own modelled errors.

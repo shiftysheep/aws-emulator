@@ -1543,6 +1543,7 @@ fn no_guest_code_can_begin_its_own_invoke_phase() {
         "deadline_epoch_ms",
         "durable",
         "durable_callback",
+        "durable_chained_child",
         "durable_invoked",
         "ephemeral",
         "error_shapes",
@@ -1750,6 +1751,153 @@ fn the_environment_a_run_sees_holds_nothing_of_the_host() {
         names,
         vec!["SECRET"],
         "expected only the invocation's own variables, got {names:?}"
+    );
+}
+
+/// RULE: the standard library this runtime presents includes the EXTENSION module its TLS
+/// layer is written over, so a program that names `_ssl` — which is how a program, and the
+/// library itself, asks whether the interpreter under it speaks TLS at all — imports it, and
+/// every name it reads off it is the TLS layer's OWN object rather than a second one.
+///
+/// The one run below reads the whole surface, so the rows are the parts of it the rule
+/// generalises over: the three forms the import takes (the module, a name out of it, and the
+/// module resolved by name while the program runs), the types the layer is written over, its
+/// error classes, the integer constants an extension publishes, the randomness calls, the
+/// X.509 objects it names (asked by identifier, by name and by number, and refused for one it
+/// names none of) and the default certificate store it reports.
+///
+/// Source of the expected values: the `ssl` module's own documented constants
+/// ([`super::super::guest_tls`], which states them), and OpenSSL's object table for the
+/// numeric identifiers of the two extended key usages a context is built for.
+#[test]
+fn the_tls_extension_module_the_layer_is_written_over_imports() {
+    let source = r#"
+import importlib
+import ssl
+import _ssl
+from _ssl import RAND_bytes, SSLError
+
+
+def _refused(call):
+    try:
+        call()
+    except BaseException as error:
+        return type(error).__name__
+    return ""
+
+
+def handler(event, context):
+    resolved = importlib.import_module("_ssl")
+    first = RAND_bytes(16)
+    second = RAND_bytes(16)
+    paths = ssl.get_default_verify_paths()
+    return {
+        "same_module": resolved is _ssl,
+        "types": [
+            _ssl._SSLContext is ssl.SSLContext,
+            _ssl._SSLSocket is ssl.SSLSocket,
+            _ssl.MemoryBIO is ssl.MemoryBIO,
+            _ssl.SSLSession is ssl.SSLSession,
+        ],
+        "errors": [
+            SSLError is ssl.SSLError,
+            _ssl.SSLWantReadError is ssl.SSLWantReadError,
+            _ssl.SSLCertVerificationError is ssl.SSLCertVerificationError,
+        ],
+        "cert_required": _ssl.CERT_REQUIRED,
+        "protocol_tls_client": _ssl.PROTOCOL_TLS_CLIENT,
+        "proto_tls_v1_2": _ssl.PROTO_TLSv1_2,
+        "proto_tls_v1_3": _ssl.PROTO_TLSv1_3,
+        "want_read": _ssl.SSL_ERROR_WANT_READ,
+        "no_compression": _ssl.OP_NO_COMPRESSION,
+        "x509_strict": _ssl.VERIFY_X509_STRICT,
+        "constants_are_integers": all(
+            type(held) is int
+            for held in (
+                _ssl.CERT_REQUIRED,
+                _ssl.PROTOCOL_TLS_CLIENT,
+                _ssl.PROTO_TLSv1_2,
+                _ssl.SSL_ERROR_WANT_READ,
+                _ssl.OP_NO_COMPRESSION,
+                _ssl.VERIFY_X509_STRICT,
+            )
+        ),
+        "openssl_version_agrees": (
+            _ssl.OPENSSL_VERSION == ssl.OPENSSL_VERSION
+            and _ssl._OPENSSL_API_VERSION == ssl.OPENSSL_VERSION_INFO
+        ),
+        "has_sni": _ssl.HAS_SNI,
+        "context_built": isinstance(_ssl._SSLContext(), ssl.SSLContext),
+        "rand_status": _ssl.RAND_status(),
+        "rand_length": len(first),
+        "rand_differs": first != second,
+        "rand_refused": _refused(lambda: RAND_bytes(-1)),
+        "by_identifier": list(_ssl.txt2obj(ssl.Purpose.SERVER_AUTH.oid)),
+        "by_name": list(_ssl.txt2obj("clientAuth", True)),
+        "by_number": list(_ssl.nid2obj(129)),
+        "unknown_object": _refused(lambda: _ssl.txt2obj("1.2.3.4")),
+        "unknown_number": _refused(lambda: _ssl.nid2obj(4242)),
+        "verify_paths_agree": _ssl.get_default_verify_paths() == (
+            paths.openssl_cafile_env,
+            paths.openssl_cafile,
+            paths.openssl_capath_env,
+            paths.openssl_capath,
+        ),
+        "verify_path_variables": [
+            _ssl.get_default_verify_paths()[0],
+            _ssl.get_default_verify_paths()[2],
+        ],
+    }
+"#;
+    // Importing the TLS layer and its extension is more work than the small budget above
+    // allows, and is work a real invocation's own budget covers, so this row is given a run's
+    // own — the way the standard-library row below is.
+    let mut whole = budget();
+    whole.wall_clock = Duration::from_secs(120);
+    whole.steps = 20_000_000;
+    let finished = ran_with(source, "lambda_function.handler", None, &BTreeMap::new(), whole);
+    let answered = returned(&finished, "the TLS extension module");
+    assert_eq!(
+        answered,
+        ::serde_json::json!({
+            "same_module": true,
+            "types": [true, true, true, true],
+            "errors": [true, true, true],
+            // The documented values of the names an extension publishes as plain integers.
+            "cert_required": 2,
+            "protocol_tls_client": 16,
+            "proto_tls_v1_2": 771,
+            "proto_tls_v1_3": 772,
+            "want_read": 2,
+            "no_compression": 0x0002_0000,
+            "x509_strict": 0x0000_0020,
+            "constants_are_integers": true,
+            "openssl_version_agrees": true,
+            "has_sni": true,
+            "context_built": true,
+            // The generator is the host's own, so it is seeded and two draws differ.
+            "rand_status": 1,
+            "rand_length": 16,
+            "rand_differs": true,
+            "rand_refused": "ValueError",
+            // The two extended key usages a context is built for, by identifier, by name and
+            // by the number OpenSSL's object table publishes for each.
+            "by_identifier": [
+                129, "serverAuth", "TLS Web Server Authentication", "1.3.6.1.5.5.7.3.1",
+            ],
+            "by_name": [
+                130, "clientAuth", "TLS Web Client Authentication", "1.3.6.1.5.5.7.3.2",
+            ],
+            "by_number": [
+                129, "serverAuth", "TLS Web Server Authentication", "1.3.6.1.5.5.7.3.1",
+            ],
+            "unknown_object": "ValueError",
+            "unknown_number": "ValueError",
+            // The store the extension reports is the one the layer itself reports.
+            "verify_paths_agree": true,
+            "verify_path_variables": ["SSL_CERT_FILE", "SSL_CERT_DIR"],
+        }),
+        "expected the TLS layer's own objects through its extension module, got {answered}"
     );
 }
 

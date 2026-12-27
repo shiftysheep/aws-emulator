@@ -603,6 +603,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // the limit's amount and its period and no device at all, so a declaration naming
         // another device asks for a different limit.
         BRAKET_SPENDING_LIMIT => &["DeviceArn"],
+        // A support permit keeps everything its create recorded: AWS Support Authorization
+        // publishes no update of a permit at all — `CreateSupportPermit` records the
+        // authorization and `DeleteSupportPermit` revokes it — so a declaration restating the
+        // authorized actions and resources, the description, the signing key or the support case
+        // it was raised for asks for a DIFFERENT permit, which CloudFormation replaces. (Its
+        // NAME is in that position through [`name_is_create_only`], and its `Tags` are
+        // reconciled through that service's own `TagResource`/`UntagResource`.)
+        SUPPORTAUTHZ_SUPPORT_PERMIT => &[
+            "Description",
+            "Permit",
+            "SigningKeyInfo",
+            "SupportCaseDisplayId",
+        ],
         // A vocabulary FILTER keeps the language its words are in: `UpdateVocabularyFilter`
         // takes the filter's own name together with the words it is rebuilt from and takes no
         // `LanguageCode` at all, so a declaration naming another language asks for a DIFFERENT
@@ -1533,11 +1546,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // (`crate::state::provisioner::ApiGatewayV2Child::create_only`).
         //
         // Each type whose identifier that service ASSIGNS publishes that identifier as a
-        // READ-ONLY property, and a declaration stating one is the resource's physical id
+        // READ-ONLY property, and for the types below a declaration stating one is the
+        // resource's physical id
         // (`crate::state::provisioner::apigatewayv2_stated_identifier`) — an identity no call
         // of the type can move — so a declaration stating it differently asks for a resource
         // with another identity, which CloudFormation makes by replacing this one. (A STAGE
-        // publishes no such property: it is addressed by the name its own declaration states.)
+        // publishes no such property: it is addressed by the name its own declaration states.
+        // An INTEGRATION's is in that position for the same reason, and a revision cannot
+        // state it differently in any case: that type's provider deploys the declaration
+        // WITHOUT the property, so neither revision's document carries it
+        // (`crate::state::template::READ_ONLY_PROPERTIES`).)
         APIGATEWAYV2_STAGE => &["ApiId"],
         APIGATEWAYV2_INTEGRATION => &["ApiId", "IntegrationId"],
         APIGATEWAYV2_ROUTE => &["ApiId", "RouteId"],

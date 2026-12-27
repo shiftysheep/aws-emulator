@@ -171,8 +171,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accept different values. The whole member is the state this operation owns, so
         // the set afterwards is configured as this request describes and not as an
         // earlier one did — a request that states no member RESETS the ones an earlier
-        // write stored, leaving the set carrying nothing of its own, which is what the
-        // projection answers.
+        // write stored, leaving the set carrying the sub-resource and nothing configured
+        // in it, which is what the projection answers.
         let options = crate::state::configuration_set_delivery_options(DeliveryOptions {
             tls_policy: input.tls_policy,
             sending_pool_name: input.sending_pool_name,
@@ -188,8 +188,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // write, and reported after it, so the set the request addresses is what a
         // caller is told about first.
         let missing_pool = options
-            .as_ref()
-            .and_then(|options| options.sending_pool_name.clone())
+            .sending_pool_name
+            .clone()
             .filter(|pool_name| !store.dedicated_ip_pools.contains_key(pool_name));
         let Some(record) = store.configuration_sets.get_mut(&name) else {
             // The configuration this operation writes belongs to a configuration set, so
@@ -205,12 +205,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &pool_name,
             )));
         }
-        record.delivery_options = options;
+        record.delivery_options = Some(options);
 
         // The set's delivery configuration belongs to the ACCOUNT's set, so the change is
         // published to the account's configuration-set registry: the classic SES surface
         // reports the TLS policy this call wrote, and none where this call left the set
-        // carrying no delivery configuration. The store lock is dropped first, since the
+        // pinning no policy. The store lock is dropped first, since the
         // publication takes it itself.
         drop(store);
         crate::state::publish_configuration_set(&*self.engine, &name);

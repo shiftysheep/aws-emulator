@@ -6,11 +6,11 @@
 //! one address):
 //!
 //! > Every address this plane announces for a client to DIAL names the SOCKET THIS emulator
-//! > answers on — the base the core publishes post-bind (host and port together), else, for a
-//! > process reporting no socket at all, the emulator's own endpoint the request reached, else
-//! > the address it is configured to serve on — never a host AWS publishes an endpoint at and
-//! > never an authority a request merely carried, in the `turn:`/`turns:` URI form
-//! > `IceServer$Uris` documents.
+//! > answers on AND one THIS CALLER can reach — the emulator's own endpoint this request
+//! > reached, port and all, where this process answers on the host it names, else the base the
+//! > core publishes post-bind, else the address it is configured to serve on — never a host AWS
+//! > publishes an endpoint at and never an authority this process does not answer on, in the
+//! > `turn:`/`turns:` URI form `IceServer$Uris` documents.
 //!
 //! So a case asserts the announced authority as a PROPERTY as well as a value: it is READ
 //! back out of each announced URI by the tree's own reading of which address a URI names
@@ -84,7 +84,18 @@ async fn get_ice_server_config(
     authority: &str,
     arn: &str,
 ) -> (u16, serde_json::Value) {
-    let request = http::Request::builder()
+    get_ice_server_config_stating(router, authority, &[], arn).await
+}
+
+/// [`get_ice_server_config`] with whatever a forwarding front end `stated` about the address
+/// its own client dialled it at.
+async fn get_ice_server_config_stating(
+    router: &MultiServiceRouter,
+    authority: &str,
+    stated: &[(&str, &str)],
+    arn: &str,
+) -> (u16, serde_json::Value) {
+    let mut builder = http::Request::builder()
         .method("POST")
         .uri(format!("https://{authority}{GET_ICE_SERVER_CONFIG}"))
         .header("host", authority)
@@ -94,7 +105,11 @@ async fn get_ice_server_config(
             "AWS4-HMAC-SHA256 \
              Credential=AKIDEXAMPLE/20260101/us-east-1/kinesisvideo/aws4_request, \
              SignedHeaders=host, Signature=00",
-        )
+        );
+    for (name, value) in stated {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder
         .body(Bytes::from(
             serde_json::json!({ "ChannelARN": arn }).to_string(),
         ))
@@ -243,32 +258,33 @@ async fn every_announced_relay_uri_names_the_socket_this_emulator_answers_on() {
             expected_authority: "127.0.0.1:9297",
         },
         AddressCase {
-            case: "a port this process does not serve is not announced",
+            case: "another port of this emulator the caller reached it at is announced as \
+                   reached",
             arn: "arn:aws:kinesisvideo:eu-west-2:000000000001:channel/second.channel_2/1",
             addressed: "127.0.0.1:18443",
             served_base: Some("https://127.0.0.1:9297"),
-            expected_authority: "127.0.0.1:9297",
+            expected_authority: "127.0.0.1:18443",
         },
         AddressCase {
-            case: "a loopback name the client reached this emulator at does not move it",
+            case: "a loopback name the client reached this emulator at",
             arn: "arn:aws:kinesisvideo:ap-southeast-1:999999999999:channel/named-host/42",
             addressed: "localhost:9297",
             served_base: Some("https://127.0.0.1:9297"),
-            expected_authority: "127.0.0.1:9297",
+            expected_authority: "localhost:9297",
         },
         AddressCase {
-            case: "a bracketed IPv6 addressing, which names the other family's socket",
+            case: "a bracketed IPv6 addressing, kept in the form the client dialled",
             arn: "arn:aws:kinesisvideo:sa-east-1:123456789012:channel/ipv6-host/7",
             addressed: "[::1]:9297",
             served_base: Some("https://127.0.0.1:9297"),
-            expected_authority: "127.0.0.1:9297",
+            expected_authority: "[::1]:9297",
         },
         AddressCase {
-            case: "an addressing naming no port at all does not move it either",
+            case: "an addressing naming no port is dialled on the port https implies",
             arn: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/no-port/1700000002",
             addressed: "localhost",
             served_base: Some("https://127.0.0.1:9297"),
-            expected_authority: "127.0.0.1:9297",
+            expected_authority: "localhost:443",
         },
         AddressCase {
             case: "a routable host this process is not bound on is not announced",
@@ -389,12 +405,13 @@ async fn a_stored_credential_set_is_re_addressed_onto_the_endpoint_each_call_rea
     const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
     // The rows are the endpoints one client after another addresses it on, in order, differing
     // along the spelling (a literal, a name, a bracketed IPv6 literal, a port this process does
-    // not serve, one of AWS's own hosts) — every one of them answered at the served port.
+    // not serve, one of AWS's own hosts) — each answered at the address its own call reached,
+    // and the last, which is no endpoint of this emulator, at the served one.
     let addressings = [
         ("127.0.0.1:9297", SERVED_AUTHORITY),
-        ("localhost:9297", SERVED_AUTHORITY),
-        ("[::1]:9297", SERVED_AUTHORITY),
-        ("127.0.0.1:43577", SERVED_AUTHORITY),
+        ("localhost:9297", "localhost:9297"),
+        ("[::1]:9297", "[::1]:9297"),
+        ("127.0.0.1:43577", "127.0.0.1:43577"),
         ("kinesisvideo.us-west-2.amazonaws.com", SERVED_AUTHORITY),
     ];
 
@@ -572,6 +589,133 @@ async fn an_emulator_served_on_no_port_announces_the_endpoint_the_request_reache
             !authority.contains("invalid"),
             "case {addressed:?}: the announced relay authority must not name the host an \
              unserved base reports, got {authority:?}"
+        );
+    }
+}
+
+/// One row of the mapped-or-forwarded rule: how the call states where it arrived, the base
+/// this process is served at, and the authority every announced relay URI must then name.
+struct ReachedRow {
+    case: &'static str,
+    /// The `Host` the call carries.
+    addressed: &'static str,
+    /// What a forwarding front end states about the address its own client dialled it at.
+    stated: &'static [(&'static str, &'static str)],
+    /// The base this process is served at.
+    base: &'static str,
+    /// The `host:port` every announced relay URI must name.
+    expected: &'static str,
+    /// The channel the call asks about: its region and name are part of no answer, so they
+    /// differ with the rows.
+    arn: &'static str,
+}
+
+/// RULE, on the class the reported instances belong to: a caller that reached this emulator at
+/// an address OTHER than the socket this process reports for itself — a published port mapping
+/// it dialled, or a forwarding front end that states where its own client dialled it — is
+/// announced THAT address, on every offered relay and on every transport of each, and again on
+/// a repeat call inside the issuance's `Ttl` (where the held credentials are re-addressed).
+///
+/// This is the half of the rule a served socket alone cannot show: the socket this process
+/// reports is spelled in its own namespace, and announcing it sends such a caller at a port
+/// nothing answers on from where it stands.
+///
+/// The rows differ along how that address reaches the handler (the `Host` the client wrote, a
+/// front end's forwarded host carrying the port, the same split across the forwarded host and
+/// port fields, a loopback NAME on a mapped port) and along the base this process is served at
+/// behind it (another port of this host, a name carrying no port).
+#[tokio::test]
+async fn a_caller_reached_through_a_mapping_or_a_front_end_is_announced_the_address_it_reached() {
+    use service_common::data_plane_addressing as addressing;
+
+    // The `Host` the call carries, what a front end states about its own client, the base this
+    // process is served at, the authority every announced URI must then name, and the channel.
+    let cases: [ReachedRow; 4] = [
+        ReachedRow {
+            case: "a published port mapping the client dialled",
+            addressed: "127.0.0.1:31001",
+            stated: &[],
+            base: "https://127.0.0.1:35713",
+            expected: "127.0.0.1:31001",
+            arn: "arn:aws:kinesisvideo:us-west-2:123456789012:channel/mapped-port/1700000000",
+        },
+        ReachedRow {
+            case: "a front end stating the address its client dialled it at",
+            addressed: "127.0.0.1:35713",
+            stated: &[(addressing::FORWARDED_HOST_HEADER, "localhost:8443")],
+            base: "https://127.0.0.1:35713",
+            expected: "localhost:8443",
+            arn: "arn:aws:kinesisvideo:eu-west-1:000000000001:channel/front.door_1/1700000001",
+        },
+        ReachedRow {
+            case: "a front end stating that host and that port in separate fields",
+            addressed: "127.0.0.1:35713",
+            stated: &[
+                (addressing::FORWARDED_HOST_HEADER, "127.0.0.1"),
+                (addressing::FORWARDED_PORT_HEADER, "8443"),
+            ],
+            base: "https://127.0.0.1:35713",
+            expected: "127.0.0.1:8443",
+            arn: "arn:aws:kinesisvideo:ap-southeast-2:999999999999:channel/front-door-split/7",
+        },
+        ReachedRow {
+            case: "a loopback name on a mapped port, served at a base naming no port",
+            addressed: "localhost:31002",
+            stated: &[],
+            base: "https://localhost",
+            expected: "localhost:31002",
+            arn: "arn:aws:kinesisvideo:sa-east-1:123456789012:channel/mapped-name/1700000002",
+        },
+    ];
+
+    for ReachedRow {
+        case,
+        addressed,
+        stated,
+        base,
+        expected,
+        arn,
+    } in cases
+    {
+        let (engine, router) = emulator_served_at(Some(base));
+        seed_channel(&engine, arn);
+
+        let (status, answer) =
+            get_ice_server_config_stating(&router, addressed, stated, arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {answer}"
+        );
+
+        // EVERY entry of the offered set and every transport of each: a client walks the list
+        // and the transports within it, so one wrong authority destroys the whole fallback.
+        let uris = served_uris(case, &answer);
+        let authority = announced_authority(case, &uris);
+        assert_eq!(
+            authority, expected,
+            "case {case:?}: expected the relay authority {expected:?}, got {authority:?}"
+        );
+        names_an_address_of_this_emulator(case, &authority);
+        assert_ne!(
+            authority,
+            addressing::url_authority(base),
+            "case {case:?}: the socket this process reports for itself is no address this \
+             caller can dial, got {authority:?}"
+        );
+
+        // The repeat call inside the issuance's lifetime re-addresses the HELD set, so it is
+        // answered the same address rather than the one the served base names.
+        let (repeat_status, repeated) =
+            get_ice_server_config_stating(&router, addressed, stated, arn).await;
+        assert_eq!(
+            repeat_status, 200,
+            "case {case:?}: expected HTTP 200 on the repeat call, got {repeat_status} with \
+             {repeated}"
+        );
+        let repeated_uris = served_uris(case, &repeated);
+        assert_eq!(
+            repeated_uris, uris,
+            "case {case:?}: a repeat call inside the Ttl must announce the same relay URIs"
         );
     }
 }

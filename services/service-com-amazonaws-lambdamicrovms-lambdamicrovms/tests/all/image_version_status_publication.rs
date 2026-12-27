@@ -8,10 +8,11 @@
 //!
 //! RULE: a version's STATUS is the availability a caller publishes ("ACTIVE (can be used
 //! by RunMicrovm) or INACTIVE (blocked from launching new MicroVMs)") and its STATE is
-//! what its build settled on; publishing a status therefore never rewrites the state, and
-//! it moves the image's own `latestActiveImageVersion` — exactly one version of an image
-//! is ACTIVE, so the one just published takes that pointer and the one that held it steps
-//! down, and taking the status off the version the image was serving leaves it with none.
+//! what its build settled on; publishing a status therefore never rewrites the state, it
+//! writes the availability of the ONE version it addresses, and it moves the image's own
+//! `latestActiveImageVersion` — "the latest active version of the MicroVM image" — to the
+//! version just published, while taking the status off the version the pointer names
+//! leaves the image with none.
 //! A MicroVM is launched from what a build PRODUCED, so a version published ACTIVE whose
 //! builds produced no image is refused by `RunMicrovm` with the modelled 404 naming the
 //! missing build.
@@ -35,6 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::image_build_outcome::{
     create_image, emulator, get_image, get_version, stage_object,
 };
+use crate::image_version_availability_scope::poll_until_built;
 use crate::microvm_lifecycle::{as_uri_value, call, image_body, PAST_THE_SPAN, REGION};
 
 /// The bucket the suite stages a fetchable artifact in, so a build of it succeeds.
@@ -186,18 +188,24 @@ async fn publishing_a_status_leaves_the_state_the_build_settled_on() {
     }
 }
 
-/// RULE: exactly one version of an image is ACTIVE, and publishing a status is what moves
-/// the image's `latestActiveImageVersion`: the version just published takes it, the one
-/// that held it steps down to INACTIVE, and publishing INACTIVE on the version the image
-/// was serving leaves the image with no active version. The image itself settles
-/// `UPDATED`, because publishing a status is an update of it.
+/// One row of the pointer table below: what a failing assertion calls it, the version the
+/// publication addresses, the availability it publishes, the image's expected
+/// `latestActiveImageVersion` afterwards, and the availability each of the image's two
+/// generations then carries.
+type PointerRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, [&'a str; 2]);
+
+/// RULE: publishing a status is what moves the image's `latestActiveImageVersion`: the
+/// version just published ACTIVE becomes the latest active one, and publishing INACTIVE on
+/// the version the pointer names leaves the image with no active version. The image itself
+/// settles `UPDATED`, because publishing a status is an update of it — and no OTHER
+/// version's availability is written, so a generation that was never blocked stays ACTIVE.
 #[tokio::test]
 async fn publishing_a_status_moves_the_images_active_version() {
     let router = emulator();
 
     let image_arn = image_with_successful_build(&router, "status-pointer").await;
     // A SECOND version of the same image, so the rows can span which of two versions is
-    // published — the dimension the "exactly one ACTIVE" rule generalises over.
+    // published — the dimension the pointer rule generalises over.
     let (status, updated) = call(
         &router,
         "PUT",
@@ -212,39 +220,53 @@ async fn publishing_a_status_moves_the_images_active_version() {
         status, 200,
         "the second version must be minted, got {status} {updated}"
     );
-    tokio::time::sleep(PAST_THE_SPAN).await;
     let second = next_image_version([FIRST_IMAGE_VERSION]);
+    // Looked at again until that generation's build has SETTLED, so the case waits for the
+    // condition the clock owes rather than for any duration.
+    poll_until_built(
+        &router,
+        "the second generation of the image",
+        &image_arn,
+        &second,
+    )
+    .await;
 
-    // Rows: the version published, the status asked for, and the image's expected
-    // `latestActiveImageVersion` afterwards.
-    let rows: Vec<(&str, &str, &str, Option<&str>)> = vec![
+    // Rows: the version published, the status asked for, the image's expected
+    // `latestActiveImageVersion` afterwards, and the availability each version then
+    // carries — which for a version the row does not address is whatever was last
+    // published for THAT version. Both generations start ACTIVE, each on its own build.
+    let rows: Vec<PointerRow<'_>> = vec![
         (
             "the newest version is the active one after its build",
             second.as_str(),
             VERSION_STATUS_ACTIVE,
             Some(second.as_str()),
+            [VERSION_STATUS_ACTIVE, VERSION_STATUS_ACTIVE],
         ),
         (
-            "publishing the older version steps the newer one down",
+            "publishing the older version makes it the latest active one",
             FIRST_IMAGE_VERSION,
             VERSION_STATUS_ACTIVE,
             Some(FIRST_IMAGE_VERSION),
+            [VERSION_STATUS_ACTIVE, VERSION_STATUS_ACTIVE],
         ),
         (
-            "blocking the active version leaves the image with none",
+            "blocking the version the pointer names leaves the image with none",
             FIRST_IMAGE_VERSION,
             VERSION_STATUS_INACTIVE,
             None,
+            [VERSION_STATUS_INACTIVE, VERSION_STATUS_ACTIVE],
         ),
         (
             "publishing the newer version again",
             second.as_str(),
             VERSION_STATUS_ACTIVE,
             Some(second.as_str()),
+            [VERSION_STATUS_INACTIVE, VERSION_STATUS_ACTIVE],
         ),
     ];
 
-    for (case, image_version, status_asked, expected_active) in rows {
+    for (case, image_version, status_asked, expected_active, expected_statuses) in rows {
         let (status, published) =
             publish_status(&router, &image_arn, image_version, status_asked).await;
         assert_eq!(
@@ -269,11 +291,12 @@ async fn publishing_a_status_moves_the_images_active_version() {
             "case {case:?}: publishing a status updates the image, got {image}"
         );
 
-        // Every OTHER version of the image is INACTIVE, whichever one was published.
-        for other in [FIRST_IMAGE_VERSION, second.as_str()] {
-            if Some(other) == actual_active {
-                continue;
-            }
+        // Each version's availability is the one last published for THAT version: a
+        // version the call did not address is not written at all.
+        for (other, expected_status) in [FIRST_IMAGE_VERSION, second.as_str()]
+            .into_iter()
+            .zip(expected_statuses)
+        {
             let (status, read) = get_version(&router, &image_arn, other).await;
             assert_eq!(
                 status, 200,
@@ -281,8 +304,9 @@ async fn publishing_a_status_moves_the_images_active_version() {
             );
             assert_eq!(
                 read["status"].as_str(),
-                Some(VERSION_STATUS_INACTIVE),
-                "case {case:?}: only one version is ACTIVE, got {read}"
+                Some(expected_status),
+                "case {case:?}: version {other} carries the availability published for it \
+                 ({expected_status}), got {read}"
             );
         }
     }

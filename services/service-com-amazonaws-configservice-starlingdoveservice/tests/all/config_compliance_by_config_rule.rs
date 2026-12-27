@@ -407,9 +407,13 @@ async fn the_compliance_filter_selects_rules_by_what_they_roll_up_to() {
         ("unevaluated-rule", &[]),
     ];
 
-    // Rows cover every published ComplianceType on its own, a pair, the whole
-    // modelled maximum of three, and no filter at all; the last row combines the
-    // filter with a name selection.
+    // Rows cover each value the filter may name on its own, both of them together, no
+    // filter at all, and the filter combined with a name selection. The two values are
+    // every one this read admits: it reports the `Compliance` data type, for which
+    // "Config does not support the NOT_APPLICABLE value" (`smithy_query(query="doc",
+    // shape="Compliance", member="ComplianceType")`) and whose `INSUFFICIENT_DATA` no
+    // filter may name — both are refused, which the
+    // `recorder_and_compliance_read_refusals` suite pins.
     struct Case {
         case: &'static str,
         compliance_types: Option<&'static [&'static str]>,
@@ -442,42 +446,16 @@ async fn the_compliance_filter_selects_rules_by_what_they_roll_up_to() {
             expected: &["noncompliant-rule"],
         },
         Case {
-            case: "INSUFFICIENT_DATA only",
-            compliance_types: Some(&[INSUFFICIENT_DATA]),
-            names: None,
-            expected: &["not-applicable-rule", "unevaluated-rule"],
-        },
-        Case {
-            // No rule rolls up to NOT_APPLICABLE: a rule whose results are all
-            // NOT_APPLICABLE has nothing placing it either way, which is
-            // INSUFFICIENT_DATA.
-            case: "NOT_APPLICABLE only",
-            compliance_types: Some(&[NOT_APPLICABLE]),
-            names: None,
-            expected: &[],
-        },
-        Case {
-            case: "a pair of compliance types",
+            case: "both values the filter may name",
             compliance_types: Some(&[NON_COMPLIANT, COMPLIANT]),
             names: None,
             expected: &["compliant-rule", "noncompliant-rule"],
         },
         Case {
-            case: "the modelled maximum of three",
-            compliance_types: Some(&[COMPLIANT, NON_COMPLIANT, INSUFFICIENT_DATA]),
-            names: None,
-            expected: &[
-                "compliant-rule",
-                "noncompliant-rule",
-                "not-applicable-rule",
-                "unevaluated-rule",
-            ],
-        },
-        Case {
             case: "a compliance type and a name selection",
-            compliance_types: Some(&[INSUFFICIENT_DATA]),
+            compliance_types: Some(&[COMPLIANT]),
             names: Some(&["unevaluated-rule", "compliant-rule"]),
-            expected: &["unevaluated-rule"],
+            expected: &["compliant-rule"],
         },
     ];
 

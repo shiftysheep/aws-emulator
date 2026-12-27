@@ -366,14 +366,25 @@ fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let refused = refusal::refusing_violations::<O>(protocol, req);
+    stated_from(
+        O::NAME,
+        refusal::refusing_violations::<O>(protocol, req),
+        &refusal::submitted_request::<O>(protocol, req),
+    )
+}
+
+/// The violations of one refused request beside the refusal this service words them as: the
+/// same work for every operation, so it is one shared body rather than a copy per operation.
+fn stated_from(
+    operation: &'static str,
+    refused: Vec<(Violation, ::service_common::validation::SubmittedEcho)>,
+    submitted: &refusal::Submitted,
+) -> Option<(Vec<Violation>, Refused)> {
     let violations: Vec<Violation> = refused
         .iter()
         .map(|(violation, _)| violation.clone())
         .collect();
-    let submitted = refusal::submitted_request::<O>(protocol, req);
-    let stated =
-        refusal::validation_refusal_quoting_collections(O::NAME, refused, &submitted)?;
+    let stated = refusal::validation_refusal_quoting_collections(operation, refused, submitted)?;
     Some((violations, stated))
 }
 
@@ -409,6 +420,123 @@ fn record_refusal(
     );
 }
 
+/// [`stated_refusal`] with the operation it was instantiated for already bound: how a request
+/// to ONE operation is refused, as a value the shared serving body can hold without naming a
+/// type parameter.
+type StatedRefusalReader =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+
+/// What the per-operation wrapper needs of ONE operation to serve a request, with the
+/// operation's own TYPE erased.
+///
+/// The serving body below is the same work for every operation — the Region gate, this
+/// service's own refusal wording, the audit record and the dispatch — and only four things
+/// about it come from the operation: its modelled name, its read/write kind, how a request to
+/// it is refused ([`stated_refusal`], reached as a function pointer so the body names no type
+/// parameter) and the generated sequence it is dispatched through (`dyn ErasedOperation`,
+/// which the framework already erases). Holding them here compiles ONE copy of that body for
+/// the whole service instead of one per modelled operation, which is what keeps this crate's
+/// contribution to every linked binary in proportion to the work rather than to how many
+/// operations the model declares.
+struct ServedOperation<'r> {
+    /// The operation's modelled name, as every record and refusal of it names it.
+    operation: &'static str,
+    /// The OPERATION's own read/write kind, which a refused call is recorded with too.
+    kind: CallKind,
+    /// Whether the Region the request addresses serves this account at all.
+    admits_region: &'r RegionAdmission,
+    /// What records the call.
+    recorder: &'r dyn AuditedService,
+    /// [`stated_refusal`] for this operation, as a function pointer.
+    stated_refusal: StatedRefusalReader,
+    /// The generated sequence the request is handed to when nothing refuses it.
+    dispatch: &'r dyn ErasedOperation,
+}
+
+/// Serve one request for the operation `served` names: the ONE copy of what
+/// [`StatedPerOperation`] does, shared by every operation of this service.
+async fn serving_request<'r>(
+    served: ServedOperation<'r>,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> RtResponse {
+    let started = std::time::Instant::now();
+    // The Region the ENDPOINT was reached at, decided ahead of everything the request
+    // says: a Region this account has not turned on serves it nothing, so the request
+    // performs nothing and reads nothing ([`crate::state::region_opt_in`]). Held to
+    // the rule is a CLIENT's request — the call one emulated service makes INTO this
+    // one in-process presents the emulator's own root credential rather than an
+    // account's credential at a regional front door, and nothing a client sends can
+    // claim to be one.
+    if !crate::state::is_in_process_call(ctx)
+        && !(served.admits_region)(
+            &crate::state::request_region(ctx.parts()),
+            std::time::SystemTime::now(),
+        )
+    {
+        let response = region_not_enabled_response();
+        record_refusal(
+            ctx,
+            served.operation,
+            crate::state::REGION_NOT_ENABLED_CODE,
+            &response,
+            started.elapsed(),
+        );
+        // The call this account's API answered, recorded with the fault it was
+        // answered with, exactly as every other refusal this wrapper words itself is.
+        ::service_common::audited_operation::hold_refused_before_dispatch(
+            served.recorder,
+            ctx,
+            served.operation,
+            served.kind,
+            crate::state::REGION_NOT_ENABLED_CODE,
+            crate::state::REGION_NOT_ENABLED_MESSAGE,
+        );
+        return reporting_the_request(response);
+    }
+    // The definition is read, used and dropped inside each statement:
+    // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
+    // below would make this future non-`Send`.
+    let refused = (served.stated_refusal)(svc.definition().protocol(), req);
+    if let Some((violations, stated)) = refused {
+        let code = stated.code.clone();
+        let message = stated.message.clone();
+        // The SAME renderer the centralized walk would have reached — this
+        // service's own pre-dispatch envelope and the status the protocol gives a
+        // refusal — with this service's code and message in place of the
+        // framework's.
+        let response = svc
+            .definition()
+            .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
+        record_refusal(ctx, served.operation, &code, &response, started.elapsed());
+        // The call this account's API answered, recorded with the fault it was
+        // answered with, through the shared builder for a call refused before
+        // dispatch. Nothing is awaited after it, which is what the hand-off to the
+        // recording layer outside this one rests on.
+        ::service_common::audited_operation::hold_refused_before_dispatch(
+            served.recorder,
+            ctx,
+            served.operation,
+            served.kind,
+            &code,
+            &message,
+        );
+        return reporting_the_request(response);
+    }
+    // A read that reports STEP EXECUTIONS or OPSITEM SUMMARIES also carries the
+    // member the live wire renders on each of them, which the model declares none of
+    // (see [`recorded_response_members`]); every other answer passes through. An
+    // OpsItem's ARN names the Region the call was addressed to, which is why the
+    // Region is read here. Whatever the operation answered, the response names the
+    // request it answered ([`reporting_the_request`]).
+    reporting_the_request(recorded_response_members::with_served_success_body(
+        served.operation,
+        &crate::state::request_region(ctx.parts()),
+        served.dispatch.run(svc, req, ctx).await,
+    ))
+}
+
 impl<O, S> ErasedOperation for StatedPerOperation<O, S>
 where
     O: Operation + ErasedOperation,
@@ -420,82 +548,19 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            // The Region the ENDPOINT was reached at, decided ahead of everything the request
-            // says: a Region this account has not turned on serves it nothing, so the request
-            // performs nothing and reads nothing ([`crate::state::region_opt_in`]). Held to
-            // the rule is a CLIENT's request — the call one emulated service makes INTO this
-            // one in-process presents the emulator's own root credential rather than an
-            // account's credential at a regional front door, and nothing a client sends can
-            // claim to be one.
-            if !crate::state::is_in_process_call(ctx)
-                && !(self.admits_region)(
-                    &crate::state::request_region(ctx.parts()),
-                    std::time::SystemTime::now(),
-                )
-            {
-                let response = region_not_enabled_response();
-                record_refusal(
-                    ctx,
-                    O::NAME,
-                    crate::state::REGION_NOT_ENABLED_CODE,
-                    &response,
-                    started.elapsed(),
-                );
-                // The call this account's API answered, recorded with the fault it was
-                // answered with, exactly as every other refusal this wrapper words itself is.
-                ::service_common::audited_operation::hold_refused_before_dispatch(
-                    &*self.recorder,
-                    ctx,
-                    O::NAME,
-                    self.kind,
-                    crate::state::REGION_NOT_ENABLED_CODE,
-                    crate::state::REGION_NOT_ENABLED_MESSAGE,
-                );
-                return reporting_the_request(response);
-            }
-            // The definition is read, used and dropped inside each statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
-            if let Some((violations, stated)) = refused {
-                let code = stated.code.clone();
-                let message = stated.message.clone();
-                // The SAME renderer the centralized walk would have reached — this
-                // service's own pre-dispatch envelope and the status the protocol gives a
-                // refusal — with this service's code and message in place of the
-                // framework's.
-                let response = svc
-                    .definition()
-                    .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
-                record_refusal(ctx, O::NAME, &code, &response, started.elapsed());
-                // The call this account's API answered, recorded with the fault it was
-                // answered with, through the shared builder for a call refused before
-                // dispatch. Nothing is awaited after it, which is what the hand-off to the
-                // recording layer outside this one rests on.
-                ::service_common::audited_operation::hold_refused_before_dispatch(
-                    &*self.recorder,
-                    ctx,
-                    O::NAME,
-                    self.kind,
-                    &code,
-                    &message,
-                );
-                return reporting_the_request(response);
-            }
-            // A read that reports STEP EXECUTIONS or OPSITEM SUMMARIES also carries the
-            // member the live wire renders on each of them, which the model declares none of
-            // (see [`recorded_response_members`]); every other answer passes through. An
-            // OpsItem's ARN names the Region the call was addressed to, which is why the
-            // Region is read here. Whatever the operation answered, the response names the
-            // request it answered ([`reporting_the_request`]).
-            reporting_the_request(recorded_response_members::with_served_success_body(
-                O::NAME,
-                &crate::state::request_region(ctx.parts()),
-                self.operation.run(svc, req, ctx).await,
-            ))
-        })
+        Box::pin(serving_request(
+            ServedOperation {
+                operation: O::NAME,
+                kind: self.kind,
+                admits_region: &self.admits_region,
+                recorder: &*self.recorder,
+                stated_refusal: stated_refusal::<O>,
+                dispatch: &self.operation,
+            },
+            svc,
+            req,
+            ctx,
+        ))
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change

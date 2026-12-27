@@ -46,13 +46,28 @@ use super::STATUS_TRANSITION;
 /// backfilling, you can use UpdateTable to perform other operations" — the `UpdateTable`
 /// doc, a phase that exists only because the index outlasts the table's own update), and the
 /// per-table limit on how many of a table's indexes may be built at once stays in force for
-/// that whole span. Building the index DEPENDS on the table's own update having settled, so
-/// it is the next level of one piece of work and takes the same span every clock-owed step
-/// of this service takes ([`STATUS_TRANSITION`]): an index added online is `ACTIVE` two
-/// spans after the call, one for the table and one for the index, and the table and the
-/// index settle by one convergence model rather than two. Nothing sleeps for it — the
-/// instant is stored and materialised when a later request reads it.
-pub const INDEX_BACKFILL_SPAN: Duration = STATUS_TRANSITION;
+/// that whole span. Nothing sleeps for it — the instant is stored and materialised when a
+/// later request reads it.
+///
+/// It is LONGER than one [`STATUS_TRANSITION`], and deliberately so: a client observes an
+/// index's build by POLLING — it waits for the table, reads the index's `IndexStatus` and
+/// `Backfilling`, and only then issues the call that phase decides (a second index change,
+/// which the limit refuses, or the delete of the index being built, which the backfilling
+/// phase serves). A build that ended one transition span after the table's own update would
+/// be over before any such client looked, so every refusal and every allowance this service
+/// states over the build would be unobservable: the client would see the index already
+/// `ACTIVE` and get the ANSWER for a settled index. The span is therefore sized to outlast a
+/// client's read-then-act cycle, which is what makes the phases AWS documents reachable at
+/// all, while staying short enough that waiting for the build is bounded work. It is stated
+/// as a MULTIPLE of this service's own transition span ([`BUILD_TRANSITION_SPANS`]), so the
+/// whole convergence model still has one unit.
+pub const INDEX_BACKFILL_SPAN: Duration =
+    Duration::from_secs(STATUS_TRANSITION.as_secs() * BUILD_TRANSITION_SPANS);
+
+/// How many of this service's transition spans one index BUILD takes
+/// ([`INDEX_BACKFILL_SPAN`]) — enough that a client which polls the table, reads the index's
+/// phase and then acts on it is still inside the build when its call arrives.
+const BUILD_TRANSITION_SPANS: u64 = 5;
 
 /// The backfill one stored index has to do, as its description's `Backfilling` reports it.
 ///
@@ -172,6 +187,64 @@ mod tests {
     /// One instant to count the schedule from, so every assertion below is about the stored
     /// instants rather than about how fast the host runs: nothing here reads a clock.
     const CALL: SystemTime = SystemTime::UNIX_EPOCH;
+
+    /// RULE: the build of an index ADDED to a live table outlasts a CLIENT's own
+    /// read-then-act cycle — it is still unfinished a transition span after the table's own
+    /// update settled, and another after that, which is where a client that waited for the
+    /// table, read the index's phase and then issued the call that phase decides arrives. A
+    /// build that ended with the client's first read would answer that call as a SETTLED
+    /// index, so neither the per-table limit the build holds nor the delete the backfilling
+    /// phase serves would ever be reachable.
+    ///
+    /// The rows span what the rule generalises over: whether the table already held items for
+    /// the added index to read, crossed with the instants of that cycle — the call itself,
+    /// the table's own settle, each of the two transition spans after it, and the instant the
+    /// build ends.
+    #[test]
+    fn an_added_indexs_build_outlasts_a_clients_read_then_act_cycle() {
+        let with_table = CALL + STATUS_TRANSITION;
+        for (case, holds_items) in [
+            ("an index added to a table that already holds items", true),
+            ("an index added to a table holding no items at all", false),
+        ] {
+            let backfill = IndexBackfill::added(holds_items, CALL, STATUS_TRANSITION);
+            let built_at = backfill.settled_at(with_table);
+            // (the moment of the cycle, the instant it falls at, whether the index is still
+            // being built then)
+            for (moment, at, building) in [
+                ("the call that asked for the index", CALL, true),
+                ("the client's waiter for the table returning", with_table, true),
+                (
+                    "the client's read of the index's phase",
+                    with_table + STATUS_TRANSITION,
+                    true,
+                ),
+                (
+                    "the call that read decided",
+                    with_table + STATUS_TRANSITION + STATUS_TRANSITION,
+                    true,
+                ),
+                ("the instant the build ends", built_at, false),
+            ] {
+                assert_eq!(
+                    at < built_at,
+                    building,
+                    "case {case:?} at {moment:?}: expected the index {} at {at:?}, built at \
+                     {built_at:?}",
+                    if building { "still building" } else { "built" }
+                );
+            }
+            // ...and the phase a client READS over that cycle is the backfilling one — the
+            // phase a delete of the index being built is served in — for an index that has
+            // the table's items to read.
+            assert_eq!(
+                backfill.backfilling(with_table + STATUS_TRANSITION),
+                holds_items.then_some(true),
+                "case {case:?}: expected the phase the client's read falls in, got {:?}",
+                backfill.backfilling(with_table + STATUS_TRANSITION)
+            );
+        }
+    }
 
     #[test]
     fn an_added_index_is_still_building_when_the_tables_own_update_settles() {

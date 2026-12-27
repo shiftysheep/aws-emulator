@@ -750,3 +750,274 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Seconds in one day — the unit `BackupRetentionPeriod` counts in: "the number of days for
+    /// which automated backups of the DB cluster group are retained".
+    const A_DAY: f64 = 24.0 * 60.0 * 60.0;
+
+    /// How far apart two instants this projection derived may lie and still be read as the same
+    /// one.
+    ///
+    /// The projection reads the clock once per call, so the bounds it answers are exact to well
+    /// under a second; a whole minute of room keeps every assertion below independent of how
+    /// fast or how loaded the host is, while still being far narrower than the day the closest
+    /// two retention periods differ by.
+    const SAME_INSTANT_SECONDS: f64 = 60.0;
+
+    /// What the earliest point-in-time bound of one row is pinned to.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum EarliestBound {
+        /// The group reports no bounds at all.
+        None,
+        /// The window reaches back to the moment the group was created, because its automated
+        /// backups hold nothing older than the group itself.
+        CreateTime,
+        /// The window reaches `BackupRetentionPeriod` days back from the instant the backups
+        /// cover up to, because the group is older than that.
+        RetentionBack,
+    }
+
+    /// One row of the restorable-bounds table: a stored group, and what it reports for the
+    /// point-in-time restore window.
+    #[derive(Debug)]
+    struct RestorableCase {
+        case: &'static str,
+        status: &'static str,
+        /// How long ago the group was created, in the days its retention is counted in.
+        created_days_ago: f64,
+        backup_retention_period: i32,
+        earliest: EarliestBound,
+    }
+
+    /// The rows: every status the group's own vocabulary holds, each published bound of
+    /// `BackupRetentionPeriod` and its default, and a group younger as well as older than the
+    /// period it retains.
+    const RESTORABLE_CASES: &[RestorableCase] = &[
+        RestorableCase {
+            case: "available, retained a day, created long before that",
+            status: DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+            created_days_ago: 100.0,
+            // The published floor of `BackupRetentionPeriod`: "must be a value from 1 to 35".
+            backup_retention_period: 1,
+            earliest: EarliestBound::RetentionBack,
+        },
+        RestorableCase {
+            case: "available, retained the published ceiling, created long before that",
+            status: DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+            created_days_ago: 100.0,
+            // The published ceiling of the same member.
+            backup_retention_period: 35,
+            earliest: EarliestBound::RetentionBack,
+        },
+        RestorableCase {
+            case: "available, retained a week, created long before that",
+            status: DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+            created_days_ago: 40.0,
+            backup_retention_period: 7,
+            earliest: EarliestBound::RetentionBack,
+        },
+        RestorableCase {
+            case: "available, younger than the period it retains",
+            status: DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+            created_days_ago: 0.5,
+            backup_retention_period: 35,
+            earliest: EarliestBound::CreateTime,
+        },
+        RestorableCase {
+            case: "available, created moments ago with the default retention",
+            status: DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+            created_days_ago: 0.0,
+            backup_retention_period: DEFAULT_DB_CLUSTER_GROUP_BACKUP_RETENTION_PERIOD,
+            earliest: EarliestBound::CreateTime,
+        },
+        RestorableCase {
+            case: "a change being applied does not interrupt the backups",
+            status: DB_CLUSTER_GROUP_STATUS_MODIFYING,
+            created_days_ago: 100.0,
+            backup_retention_period: 5,
+            earliest: EarliestBound::RetentionBack,
+        },
+        RestorableCase {
+            case: "an upgrade being applied does not interrupt them either",
+            status: DB_CLUSTER_GROUP_STATUS_UPGRADING,
+            created_days_ago: 10.0,
+            backup_retention_period: 5,
+            earliest: EarliestBound::RetentionBack,
+        },
+        RestorableCase {
+            case: "a group still being created has no backup to restore from",
+            status: DB_CLUSTER_GROUP_STATUS_CREATING,
+            created_days_ago: 0.0,
+            backup_retention_period: 5,
+            earliest: EarliestBound::None,
+        },
+        RestorableCase {
+            case: "a group on its way out is no longer restorable",
+            status: DB_CLUSTER_GROUP_STATUS_DELETING,
+            created_days_ago: 10.0,
+            backup_retention_period: 5,
+            earliest: EarliestBound::None,
+        },
+    ];
+
+    /// RULE: a DB cluster group whose automated backups are in effect reports both
+    /// point-in-time bounds, the window ending at the instant its backups cover up to and
+    /// reaching `BackupRetentionPeriod` days back from it, never before the group itself
+    /// existed; a group with no backup to restore from reports neither bound.
+    #[test]
+    fn the_restorable_bounds_follow_the_groups_retention_and_its_creation() {
+        for row in RESTORABLE_CASES {
+            let group = group_for_tests(row);
+            let reported = group.to_wire();
+            let (earliest, latest) = (
+                reported.earliest_restorable_time,
+                reported.latest_restorable_time,
+            );
+            if row.earliest == EarliestBound::None {
+                assert!(
+                    earliest.is_none() && latest.is_none(),
+                    "case {:?}: expected no restore bounds, got {earliest:?}..{latest:?}",
+                    row.case
+                );
+                continue;
+            }
+            let (Some(earliest), Some(latest)) = (earliest, latest) else {
+                panic!(
+                    "case {:?}: expected both restore bounds, got {earliest:?}..{latest:?}",
+                    row.case
+                );
+            };
+            let created = group.create_time.as_secs_f64();
+            let (earliest, latest) = (earliest.as_secs_f64(), latest.as_secs_f64());
+            assert!(
+                earliest <= latest,
+                "case {:?}: expected the window to run forwards, got {earliest}..{latest}",
+                row.case
+            );
+            // The backups hold nothing from before the group existed, so neither bound can
+            // name an instant before it was created.
+            assert!(
+                earliest >= created - SAME_INSTANT_SECONDS
+                    && latest >= created - SAME_INSTANT_SECONDS,
+                "case {:?}: expected both bounds at or after the create time {created}, got \
+                 {earliest}..{latest}",
+                row.case
+            );
+            match row.earliest {
+                EarliestBound::None => unreachable!("answered above"),
+                EarliestBound::CreateTime => assert!(
+                    (earliest - created).abs() <= SAME_INSTANT_SECONDS,
+                    "case {:?}: expected the window to begin at the create time {created}, got \
+                     {earliest}",
+                    row.case
+                ),
+                EarliestBound::RetentionBack => {
+                    let retained = f64::from(row.backup_retention_period) * A_DAY;
+                    let covered = latest - earliest;
+                    assert!(
+                        (covered - retained).abs() <= SAME_INSTANT_SECONDS,
+                        "case {:?}: expected a window of {retained} seconds, got {covered}",
+                        row.case
+                    );
+                    // ... and that window begins well after the group was created, which is
+                    // what distinguishes it from the row above.
+                    assert!(
+                        earliest - created > SAME_INSTANT_SECONDS,
+                        "case {:?}: expected the window to begin after the create time \
+                         {created}, got {earliest}",
+                        row.case
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: the settings the projection reports are the ones the STORED record carries — it
+    /// reads the record and composes nothing of its own, so a write that reached the record is
+    /// what every later read answers with.
+    #[test]
+    fn the_projection_reports_the_settings_the_record_stores() {
+        // The rows differ along every setting `ModifyDBClusterGroup` writes: both settings of
+        // each boolean, the retention bounds, and a window named on different days and in
+        // different cases.
+        for (case, window, retention, copy_tags, protected) in [
+            ("as created", "Sun:10:00-Sun:10:30", 2, false, false),
+            ("modified", "Sun:09:00-Sun:09:30", 5, true, true),
+            ("retention at the published floor", "MON:00:00-MON:00:30", 1, true, false),
+            ("retention at the published ceiling", "sat:21:15-sun:00:45", 35, false, true),
+        ] {
+            let mut group = group_for_tests(&RESTORABLE_CASES[0]);
+            group.preferred_maintenance_window = published_maintenance_window(window);
+            group.backup_retention_period = retention;
+            group.copy_tags_to_snapshot = copy_tags;
+            group.deletion_protection = protected;
+            let reported = group.to_wire();
+            // The window is reported in the form the record stores, unchanged — the published
+            // `Ddd` spelling of whatever case the request wrote.
+            assert_eq!(
+                reported.preferred_maintenance_window.as_deref(),
+                Some(published_maintenance_window(window).as_str()),
+                "case {case:?}: expected the stored window, got {:?}",
+                reported.preferred_maintenance_window
+            );
+            for (member, expected, got) in [
+                (
+                    "BackupRetentionPeriod",
+                    Some(retention).map(|value| value.to_string()),
+                    reported.backup_retention_period.map(|value| value.to_string()),
+                ),
+                (
+                    "CopyTagsToSnapshot",
+                    Some(copy_tags.to_string()),
+                    reported.copy_tags_to_snapshot.map(|value| value.to_string()),
+                ),
+                (
+                    "DeletionProtection",
+                    Some(protected.to_string()),
+                    reported.deletion_protection.map(|value| value.to_string()),
+                ),
+            ] {
+                assert_eq!(
+                    got, expected,
+                    "case {case:?}: expected {member} {expected:?}, got {got:?}"
+                );
+            }
+        }
+    }
+
+    /// The stored DB cluster group one row stands for: created `created_days_ago` days before
+    /// now, retaining the row's automated backups and reporting its status, with nothing
+    /// pending and no routing endpoint — the shape every row of the table above differs from in
+    /// those three fields alone.
+    fn group_for_tests(row: &RestorableCase) -> DbClusterGroupRecord {
+        DbClusterGroupRecord {
+            identifier: "emu-cg-restore-bounds".to_string(),
+            region: "us-west-2".to_string(),
+            resource_id: mint_db_cluster_group_resource_id(1),
+            status: row.status.to_string(),
+            engine: "aurora-mysql".to_string(),
+            preferred_maintenance_window: published_maintenance_window(
+                DEFAULT_PREFERRED_MAINTENANCE_WINDOW,
+            ),
+            preferred_backup_window: DEFAULT_PREFERRED_BACKUP_WINDOW.to_string(),
+            backup_retention_period: row.backup_retention_period,
+            copy_tags_to_snapshot: false,
+            deletion_protection: false,
+            admin_username: None,
+            routing_enabled: false,
+            routing_endpoint: None,
+            create_time: ::aws_smithy_types::DateTime::from_secs_f64(
+                now_as_wire_timestamp().as_secs_f64() - row.created_days_ago * A_DAY,
+            ),
+            member_cluster_arns: Vec::new(),
+            tags: Vec::new(),
+            associated_resource_tags: ::std::collections::BTreeMap::new(),
+            pending_status: None,
+            pending_engine_version: None,
+        }
+    }
+}

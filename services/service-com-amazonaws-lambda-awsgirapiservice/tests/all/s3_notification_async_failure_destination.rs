@@ -222,9 +222,10 @@ fn element(document: &str, name: &str) -> Option<String> {
     Some(document[from..to].to_string())
 }
 
-/// A role TRUSTED BY LAMBDA, carrying one inline policy that allows the object write a
-/// destination record is, and answers its ARN — the role the function runs as, so the record's
-/// write is made as a session of a role this emulator really holds.
+/// A role TRUSTED BY LAMBDA, carrying one inline policy that allows the calls delivering a
+/// record to a bucket takes — the object write itself and the bucket read beside it — and
+/// answers its ARN: the role the function runs as, so the record's write is made as a session
+/// of a role this emulator really holds.
 ///
 /// The documents are written compactly and free of the characters an
 /// `application/x-www-form-urlencoded` body treats specially, so they need no encoding.
@@ -248,7 +249,8 @@ async fn given_execution_role(router: &MultiServiceRouter, name: &str) -> String
     let arn = element(&created.body, "Arn")
         .unwrap_or_else(|| panic!("CreateRole reports no <Arn>: {}", created.body));
     let document = "{\"Version\":\"2012-10-17\",\"Statement\":\
-                    [{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"*\"}]}";
+                    [{\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\",\"s3:ListBucket\"],\
+                    \"Resource\":\"*\"}]}";
     let attached = iam(
         router,
         format!(

@@ -76,7 +76,8 @@
 //! One question this stage asks is not the schema validator's at all: a handler that refuses
 //! the declaration for stating a READ-ONLY property of its type
 //! ([`crate::state::template::REFUSED_READ_ONLY_PROPERTIES`]) checked the model itself, so the
-//! sentence is the handler's own ([`read_only_reason`]) rather than the validator's. It is
+//! text is that handler's own ([`read_only_reason`], in the form that handler states it in)
+//! rather than the validator's. It is
 //! asked FIRST, because a declaration stating a value the type computes is one the handler
 //! stops at before it validates anything else about the document.
 
@@ -901,7 +902,7 @@ pub(super) fn refusal(resource_type: &str, properties: &Value) -> Option<Refusal
     if let Some(property) = declared_read_only_property(resource_type, properties) {
         return Some(Refusal {
             code: MODEL_VALIDATION_CODE.to_string(),
-            message: read_only_reason(property),
+            message: read_only_reason(resource_type, property),
         });
     }
     if let Some(missing) = missing_required_property(resource_type, properties) {
@@ -1069,11 +1070,20 @@ fn declared_read_only_property(
 /// handler's own sentence, whose one variable part is the property the template carried.
 ///
 /// It is the HANDLER's wording rather than the schema validator's — the handler checked the
-/// model itself rather than running it through the validator — so the sentence carries no
-/// document location, and CloudFormation quotes it in the envelope every handler refusal is
-/// quoted in ([`super::handler_failure_reason`]), under the class a refused REQUEST falls in.
-pub(super) fn read_only_reason(property: &str) -> String {
-    format!("{property} is a read-only property.")
+/// model itself rather than running it through the validator — so the text carries no document
+/// location, and CloudFormation quotes it in the envelope every handler refusal is quoted in
+/// ([`super::handler_failure_reason`]), under the class a refused REQUEST falls in. WHICH of
+/// the forms a handler states it in is a fact of that handler, recorded beside the properties
+/// it refuses ([`crate::state::template::ReadOnlyWording`]).
+pub(super) fn read_only_reason(resource_type: &str, property: &str) -> String {
+    match crate::state::template::read_only_refusal_wording(resource_type) {
+        crate::state::template::ReadOnlyWording::Sentence => {
+            format!("{property} is a read-only property.")
+        }
+        crate::state::template::ReadOnlyWording::Clause => {
+            format!("{property} is a read only property")
+        }
+    }
 }
 
 /// The first property of `resource_type` whose declared value satisfies NONE of the subschemas
@@ -1304,6 +1314,7 @@ mod tests {
         let queue = crate::state::template::SQS_QUEUE;
         let api_key = crate::state::template::APPSYNC_API_KEY;
         let part = crate::state::template::APIGATEWAY_DOCUMENTATION_PART;
+        let gateway_response = crate::state::template::APIGATEWAY_GATEWAY_RESPONSE;
         // (case, resource type, the declaration, the property the handler must name).
         let cases: &[(&str, &str, Value, Option<&str>)] = &[
             (
@@ -1374,6 +1385,33 @@ mod tests {
                 None,
             ),
             (
+                "a gateway response stating the id of the customization itself",
+                gateway_response,
+                ::serde_json::json!({
+                    "RestApiId": "a1b2c3d4e5",
+                    "ResponseType": "DEFAULT_4XX",
+                    "StatusCode": "404",
+                    "Id": "a1b2c3d4e5:DEFAULT_4XX",
+                }),
+                Some("Id"),
+            ),
+            (
+                "a gateway response stating that id as something other than text",
+                gateway_response,
+                ::serde_json::json!({"ResponseType": "DEFAULT_5XX", "Id": 7}),
+                Some("Id"),
+            ),
+            (
+                "a gateway response stating only what its put takes",
+                gateway_response,
+                ::serde_json::json!({
+                    "RestApiId": "a1b2c3d4e5",
+                    "ResponseType": "DEFAULT_4XX",
+                    "ResponseTemplates": {"application/json": "{}"},
+                }),
+                None,
+            ),
+            (
                 "an api key stating only what its create takes",
                 api_key,
                 ::serde_json::json!({"ApiId": "anapiid", "Description": "first"}),
@@ -1390,7 +1428,7 @@ mod tests {
             let refused = refusal(resource_type, properties);
             assert_eq!(
                 refused.as_ref().map(|refusal| refusal.message.clone()),
-                refused_property.map(read_only_reason),
+                refused_property.map(|property| read_only_reason(resource_type, property)),
                 "case {case:?}: expected the refusal of {refused_property:?}, got {refused:?}"
             );
             if let Some(refusal) = refused {
@@ -1401,12 +1439,20 @@ mod tests {
             }
         }
         assert_eq!(
-            (read_only_reason("QueueUrl"), read_only_reason("ApiKeyId")),
+            (
+                read_only_reason(queue, "QueueUrl"),
+                read_only_reason(api_key, "ApiKeyId"),
+                read_only_reason(
+                    crate::state::template::APIGATEWAY_GATEWAY_RESPONSE,
+                    "Id"
+                ),
+            ),
             (
                 "QueueUrl is a read-only property.".to_string(),
-                "ApiKeyId is a read-only property.".to_string()
+                "ApiKeyId is a read-only property.".to_string(),
+                "Id is a read only property".to_string(),
             ),
-            "expected the handler's own wording for a read-only property"
+            "expected each handler's own wording for a read-only property"
         );
     }
 

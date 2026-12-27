@@ -6,15 +6,18 @@
 //! resolves the required `KmsKey` against KMS, and stores everything the request
 //! carried so `GetDataIntegration` reports the identical values this call returned.
 //!
-//! The two members of the request this service judges on their own are accepted before
+//! The members of the request this service judges on their own are accepted before
 //! anything is written: the DATA SOURCE — a `SourceURI` under the Amazon S3 scheme names
 //! the BUCKET and nothing beneath it ([`crate::state::data_integration_source_problem`]) —
-//! and the `KmsKey`, which KMS has to resolve. A source or a key this service declines
-//! leaves no integration behind. Both rules judge the REQUEST, so BOTH are applied before
-//! any answer grounded in the state this request would collide with (the resource a
-//! replayed `ClientToken` minted, the duplicate name, the stored-integration quota): a
-//! request that is invalid in itself is invalid whatever else is stored, so its refusal
-//! names what the caller has to fix.
+//! the `ScheduleConfig` this integration would be pulled on, whose start date has to name
+//! an instant in one of the forms it is documented to take
+//! ([`crate::state::schedule_configuration_problem`], the rule every request carrying that
+//! shape is judged by), and the `KmsKey`, which KMS has to resolve. A source, a schedule or
+//! a key this service declines leaves no integration behind. Those rules judge the REQUEST,
+//! so ALL of them are applied before any answer grounded in the state this request would
+//! collide with (the resource a replayed `ClientToken` minted, the duplicate name, the
+//! stored-integration quota): a request that is invalid in itself is invalid whatever else
+//! is stored, so its refusal names what the caller has to fix.
 //!
 //! It also persists the one value the SERVICE decides rather than the caller: the kind
 //! of integration this is ([`crate::state::INTEGRATION_TYPE_IMPORT`]), which the read
@@ -332,6 +335,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal name the member the caller has to fix, whatever else is stored.
         if let Some(problem) = input.source_uri.as_deref().and_then(|source_uri| {
             crate::state::data_integration_source_problem(&input.name, source_uri)
+        }) {
+            return Err(CreateDataIntegrationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(problem),
+                },
+            )
+            .into());
+        }
+
+        // The SCHEDULE this integration is to be pulled on is judged with it, under the
+        // one rule every request carrying this shape is judged by
+        // ([`crate::state::schedule_configuration_problem`]): the same `ScheduleConfiguration`
+        // reaches the association write paths, and a start date in neither of the forms it
+        // is documented to take names no instant there or here. It too depends on neither
+        // the store nor KMS, so it is answered with the other request-grounded members and
+        // nothing is written.
+        if let Some(problem) = input.schedule_config.as_ref().and_then(|schedule| {
+            crate::state::schedule_configuration_problem(
+                crate::state::SCHEDULE_CONFIG_MEMBER,
+                schedule,
+            )
         }) {
             return Err(CreateDataIntegrationErrorModeled::InvalidRequestException(
                 InvalidRequestException {

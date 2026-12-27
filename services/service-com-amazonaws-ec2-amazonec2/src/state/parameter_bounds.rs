@@ -615,6 +615,29 @@ pub enum PageSizeWording {
         /// for that surface.
         stated: (i32, i32),
     },
+    /// `MaxResults may not be more than <bound>.` — the sentence that names the member and the
+    /// largest page the surface serves, and nothing of the request at all. Recorded for the
+    /// CEILING alone ([`PageSizeWording::recorded_above_largest_only`]).
+    ParameterNotMoreThanBound,
+    /// `Value (<value>) for parameter <parameter> is invalid. Value must be between [<minimum>,
+    /// <maximum>].` — the sentence that states the value in UNSPACED parentheses and then the
+    /// whole legal interval, whichever end the value fell outside.
+    ValueWithinStatedInterval {
+        /// How this surface spells the member.
+        parameter: &'static str,
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
+    /// `The maximum number of results per page must be in the range [<minimum>:<maximum>].` —
+    /// the sentence that states the whole published range of PAGE SIZES and nothing of the
+    /// request, with each bound written in the digit grouping AWS prints it in
+    /// ([`grouped_thousands`]).
+    ResultsPerPageWithinRange {
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
 }
 
 impl PageSizeWording {
@@ -638,10 +661,27 @@ impl PageSizeWording {
         )
     }
 
+    /// Whether this sentence is one recorded for the CEILING of a published range alone — the
+    /// words a surface refuses a page size ABOVE the largest page it serves with, which say
+    /// nothing about a page size below its floor.
+    ///
+    /// The other end of [`PageSizeWording::recorded_below_smallest_only`], on its terms: a
+    /// surface recorded on one bound only keeps, on the other, the code and the sentence every
+    /// paged operation whose own wording is not recorded answers
+    /// ([`DEFAULT_PAGE_SIZE_WORDING`]) rather than a floor sentence this service has not
+    /// recorded.
+    fn recorded_above_largest_only(self) -> bool {
+        matches!(self, Self::ParameterNotMoreThanBound)
+    }
+
     /// This surface's sentence for `value`, refused against `bound` — the bound the constraint
     /// walk reports — on the `outside` end of the published range.
     pub fn message(self, value: &str, bound: &str, outside: PageSizeBound) -> String {
-        if outside == PageSizeBound::Largest && self.recorded_below_smallest_only() {
+        let recorded_on_other_bound_only = match outside {
+            PageSizeBound::Largest => self.recorded_below_smallest_only(),
+            PageSizeBound::Smallest => self.recorded_above_largest_only(),
+        };
+        if recorded_on_other_bound_only {
             return Self::ValueForParameter {
                 parameter: DEFAULT_PAGE_SIZE_WORDING.0,
                 clause: DEFAULT_PAGE_SIZE_WORDING.1,
@@ -719,8 +759,47 @@ impl PageSizeWording {
                 "The specified maximum results ({value}) must be greater than {floor} and less \
                  than or equal to {ceiling}."
             ),
+            Self::ParameterNotMoreThanBound => {
+                format!("MaxResults may not be more than {bound}.")
+            }
+            Self::ValueWithinStatedInterval {
+                parameter,
+                published: (minimum, maximum),
+            } => format!(
+                "Value ({value}) for parameter {parameter} is invalid. Value must be between \
+                 [{minimum}, {maximum}]."
+            ),
+            Self::ResultsPerPageWithinRange {
+                published: (minimum, maximum),
+            } => format!(
+                "The maximum number of results per page must be in the range [{minimum}:{maximum}].",
+                minimum = grouped_thousands(minimum),
+                maximum = grouped_thousands(maximum),
+            ),
         }
     }
+}
+
+/// `value` with the thousands separator AWS writes a page-size bound with in the sentence that
+/// states the whole range of page sizes a read serves
+/// ([`PageSizeWording::ResultsPerPageWithinRange`]): the digits grouped in threes from the
+/// right, each group after the first preceded by a comma.
+///
+/// Derived from the bound itself, so a surface publishing another range states its own numbers
+/// in the same grouping rather than a copied string.
+fn grouped_thousands(value: i32) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    if value.is_negative() {
+        grouped.push('-');
+    }
+    for (position, digit) in digits.char_indices() {
+        if position > 0 && (digits.len() - position).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// The largest page size a surface whose floor sentence EXCLUDES its bound names in that
@@ -1100,7 +1179,133 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             clause: "than",
         },
     },
+    // The route server ENDPOINT read states the ceiling its page size may not pass, naming the
+    // member as the model declares it and nothing of the request at all
+    // (`RouteServerMaxResults`, `@range` 5..1000, so the bound it states is its own), under the
+    // code EC2 answers for a parameter carrying a value it cannot use. Recorded for the ceiling
+    // alone — a page BELOW its published floor is one this read serves
+    // ([`crate::service::PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE`]) — so a value that is no
+    // page size at all keeps the code and the sentence every read whose own refusal is not
+    // recorded answers.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeRouteServerEndpointsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ParameterNotMoreThanBound,
+    },
+    // The two SECONDARY network reads are refused by the core parameter validator with the
+    // comparison worded `less` rather than `smaller`, naming the member in the lowerCamel the
+    // wire spells it, under the parameter-value code on EITHER side of the range their members
+    // publish (`DescribeSecondaryInterfacesMaxResults` and `DescribeSecondaryNetworksMaxResults`,
+    // `@range` 5..1000 each, so each states its own bound).
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeSecondaryInterfacesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameterLess {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeSecondaryNetworksRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameterLess {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The read of the security groups a VPC can be used with words that same sentence, with the
+    // member spelled the way the wire spells it (`GetSecurityGroupsForVpcRequestMaxResults`,
+    // `@range` 5..1000).
+    RecordedPageSizeRefusal {
+        input_shape: "GetSecurityGroupsForVpcRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameterLess {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The DHCP option set read is refused by that same validator naming the member as the MODEL
+    // declares it and admitting the bound (`DescribeDhcpOptionsMaxResults`, `@range` 5..1000, so
+    // the bound it states is its own), with the comparison read off the bound that was missed.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeDhcpOptionsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: "MaxResults",
+            clause: DEFAULT_PAGE_SIZE_WORDING.1,
+        },
+    },
+    // The service-link virtual interface read is refused by the request-PARAMETER layer, which
+    // names the member as the model declares it and the value in UNSPACED parentheses and states
+    // no reason after the separating space, under the parameter-value code. Recorded past its
+    // CEILING: a page below its published floor is one this read serves
+    // ([`crate::service::PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE`]), so the floor code here
+    // is only ever reached by a value that is no page size at all, and keeps this service's own.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeServiceLinkVirtualInterfacesRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ParameterLayer {
+            parameter: "MaxResults",
+        },
+    },
+    // The VPC block-public-access EXCLUSION read states the value in unspaced parentheses and
+    // then the WHOLE interval its page size has to fall inside
+    // ([`VPC_BLOCK_PUBLIC_ACCESS_EXCLUSIONS_PAGE_SIZE_RANGE`]), whichever end the value fell
+    // outside.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeVpcBlockPublicAccessExclusionsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueWithinStatedInterval {
+            parameter: "MaxResults",
+            published: VPC_BLOCK_PUBLIC_ACCESS_EXCLUSIONS_PAGE_SIZE_RANGE,
+        },
+    },
+    // The read of WHAT A REFERENCE TO AN IMAGE IS states the member in the lowerCamel the wire
+    // spells it and the smallest page it serves, and nothing of the request. Its
+    // `DescribeImageReferencesMaxResults` publishes a minimum and NO maximum
+    // (`smithy_query(query="operation",operation="DescribeImageReferences")`), so this surface
+    // can only ever be refused on the floor.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeImageReferencesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::SpecifiedValueAgainstBound {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The read of the AMI an instance was launched from states the whole range of page sizes it
+    // serves ([`INSTANCE_IMAGE_METADATA_PAGE_SIZE_RANGE`]) and nothing of the request, whichever
+    // end the value fell outside.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceImageMetadataRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ResultsPerPageWithinRange {
+            published: INSTANCE_IMAGE_METADATA_PAGE_SIZE_RANGE,
+        },
+    },
 ];
+
+/// The `(minimum, maximum)` page size the read of a VPC's block-public-access EXCLUSIONS
+/// publishes: the `@range` of `DescribeVpcBlockPublicAccessExclusionsMaxResults`, the shape its
+/// `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeVpcBlockPublicAccessExclusions")`).
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole interval
+/// while the constraint walk reports only the bound a value missed — so the bound enforced and
+/// the bounds stated cannot drift apart.
+pub const VPC_BLOCK_PUBLIC_ACCESS_EXCLUSIONS_PAGE_SIZE_RANGE: (i32, i32) = (5, 1000);
+
+/// The `(minimum, maximum)` page size the read of the AMI an instance was launched from
+/// publishes: the `@range` of `DescribeInstanceImageMetadataMaxResults`
+/// (`smithy_query(query="operation",operation="DescribeInstanceImageMetadata")`), which is a
+/// wider window than every other paged read of this service names — hence one constant per
+/// member. Named beside the wording that states it, for the same reason.
+pub const INSTANCE_IMAGE_METADATA_PAGE_SIZE_RANGE: (i32, i32) = (1, 1000);
 
 /// The `(exclusive floor, inclusive ceiling)` the read of an account's IPv6 address pools
 /// STATES in its page-size sentence, and whose ceiling is the largest page it serves

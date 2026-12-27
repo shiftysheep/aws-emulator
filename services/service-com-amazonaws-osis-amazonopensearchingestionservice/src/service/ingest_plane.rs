@@ -5,20 +5,20 @@
 //!
 //! A pipeline publishes the endpoint its records go to — `Pipeline$IngestEndpointUrls`, "the
 //! ingestion endpoints for the pipeline, which you can send data to" — and a client READS that
-//! endpoint and POSTs to it. What it publishes is the `host:port` of the SOCKET this emulator
-//! opened for that pipeline ([`crate::state::ingest_socket`]), and the path a client POSTs to at
-//! the root of it is the pipeline's own Data Prepper source path. Neither that path nor that
-//! address names any modelled operation of this service: the front door could resolve no
-//! operation for such a request and answered a routing failure, for the one endpoint this
-//! service told the caller to send data to. So this plane claims it ([`claims_parts`], read by
-//! `Service::can_handle`) and serves it ([`IngestPlane`], returned by
+//! endpoint and POSTs to it. What it publishes is the HOST this service's own form gives that
+//! pipeline, on the port this emulator answers on ([`crate::state::ingest_endpoint`]), and the
+//! path a client POSTs to at the root of it is the pipeline's own Data Prepper source path.
+//! Neither that path nor that address names any modelled operation of this service: the front
+//! door could resolve no operation for such a request and answered a routing failure, for the
+//! one endpoint this service told the caller to send data to. So this plane claims it
+//! ([`claims_parts`], read by `Service::can_handle`) and serves it ([`IngestPlane`], returned by
 //! `Service::override_operation`) — including the request a pipeline's own socket hands to the
 //! front door, which is how the credential it carries is verified before any record is accepted.
 //!
 //! All three addressings of the plane ([`crate::state::ingest_endpoint`]) resolve here through
-//! the one [`resolve`] — the published socket address with the source path at its root, the
-//! pipeline-named host this emulator also answers that endpoint at, and the path-style address
-//! on the emulator's own endpoint that is served for reachability
+//! the one [`resolve`] — the pipeline-named host the endpoint is PUBLISHED at, the address of
+//! the socket this emulator opened for the pipeline, and the path-style address on the
+//! emulator's own endpoint that is served for reachability
 //! ([`crate::state::published_endpoint`]) — so they cannot disagree about which pipeline a
 //! request reached or which path within its endpoint it asked for.
 //!
@@ -202,10 +202,9 @@ fn resolve<Eng: Send + Sync + 'static>(
     {
         return None;
     }
-    // The ADDRESS a pipeline PUBLISHES, which is the socket of its own this emulator opened
-    // for it, and the pipeline-named HOST it also answers at: the authority is one some
-    // pipeline of this store is served at, and the whole path is the source path within its
-    // endpoint.
+    // The ADDRESS a pipeline is served at: the pipeline-named HOST it PUBLISHES, and the
+    // socket of its own this emulator opened for it — the authority is one some pipeline of
+    // this store is served at, and the whole path is the source path within its endpoint.
     let authority = addressed.host?;
     let state = service_state(engine)?;
     let store = state.lock();
@@ -220,15 +219,15 @@ fn resolve<Eng: Send + Sync + 'static>(
 }
 
 /// Whether `pipeline`'s ingestion endpoint is served at the address `authority` names: the
-/// socket it published, which is addressed by that address exactly
-/// ([`addresses_published_socket`]), or the pipeline-named host this emulator also answers it
-/// at, whatever port a request carrying it reached this emulator on.
+/// pipeline-named HOST it publishes, whatever port a request carrying it reached this emulator
+/// on ([`addresses_endpoint`]), or the socket this emulator opened for it, which is addressed
+/// by that address exactly ([`addresses_published_socket`]).
 fn served_at(pipeline: &StoredPipeline, authority: &str) -> bool {
-    pipeline
-        .ingest_endpoint_urls
-        .iter()
-        .any(|published| addresses_published_socket(published, authority))
-        || (ingest_address_shaped(authority) && served_at_host(pipeline, authority))
+    (ingest_address_shaped(authority) && served_at_host(pipeline, authority))
+        || pipeline
+            .ingest_socket_authority
+            .as_deref()
+            .is_some_and(|socket| addresses_published_socket(socket, authority))
 }
 
 /// Whether `pipeline`'s ingestion endpoint is served at the host `authority` addresses.

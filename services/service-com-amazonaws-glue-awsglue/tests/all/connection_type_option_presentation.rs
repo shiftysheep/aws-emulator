@@ -201,7 +201,7 @@ const LABEL_ROWS: &[LabelRow] = &[
     },
     LabelRow {
         case: "a second credential key spelled the same way",
-        connection_type: "SENDGRID",
+        connection_type: "FRESHSALES",
         member: "CustomAuthenticationProperties",
         authentication: true,
         key: "apiKey",

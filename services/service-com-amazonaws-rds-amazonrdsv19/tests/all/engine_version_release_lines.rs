@@ -161,8 +161,11 @@ const ANCHORS: &[Anchor] = &[
         default_character_set: "",
         exportable_log_types: MYSQL_LOG_TYPES,
         feature_names: AURORA_MYSQL_FEATURES,
-        // The last build of the engine's last family: nothing to upgrade to.
-        upgrade_targets: &[],
+        // The last build of its own family, which the engine's NEXT major-version family is
+        // the major-version upgrade from: an entry's upgrade targets are its engine's later
+        // versions, so the newest build of a line that is not the engine's last line names the
+        // next line's build.
+        upgrade_targets: &["8.4.mysql_aurora.8.4.900"],
     },
     Anchor {
         engine: "aurora-postgresql",

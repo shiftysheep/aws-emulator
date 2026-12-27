@@ -79,9 +79,9 @@
 //!   than as the one the model spells ([`stated_pattern`]), the two numbers a `@range`
 //!   clause states — the value submitted and the bound declared — which are rendered in the
 //!   member's own numeric type, so a floating-point member's carry a decimal fraction
-//!   ([`with_fractional_bounds`]), and the VALUE token of a clause about a member that is
-//!   ABSENT, which is left out because an absent member supplied no value to state
-//!   ([`with_absent_member_stated`]).
+//!   ([`with_fractional_bounds`]), and the VALUE token of a clause about an ABSENT member
+//!   whose value this API never states, which is left out because a sensitive member's value
+//!   is withheld whether or not the request sent one ([`with_absent_member_stated`]).
 //!
 //! Two more are about the value a ROUTE of this API carries, where which refusal a surface
 //! makes is the surface's own and the boundary's constraint is not the rule:
@@ -364,9 +364,35 @@ const NULL_MEMBER_MARKERS: [(&str, &str); 2] = [
 ];
 
 /// The token those markers carry where a clause about a value the request DID supply carries
-/// that value — the word the framework writes for a member that carried none, which the
-/// service's own wording leaves out ([`with_absent_member_stated`] drops it).
+/// that value — the word the framework writes for a member that carried none, and the word
+/// this API states for it too, except in a clause about a member whose value it never echoes
+/// ([`SENSITIVE_MEMBER_PATHS`], which is where [`with_absent_member_stated`] drops it).
 const NULL_VALUE_TOKEN: &str = "null ";
+
+/// The member paths whose leaf targets a shape this model marks `@sensitive`, each as the tail
+/// of the path a refusal about it states.
+///
+/// A constraint clause states the VALUE it is about before the member it is about, and the
+/// value of a sensitive member is one no answer of this API carries — so a clause about one
+/// states no value at all, not even the `null` that stands for a value the request never sent.
+/// Every other clause states the value, which is what makes one about an absent member read
+/// `Value null at '<member>'`.
+///
+/// The list is the model's: `FunctionBlob` (a function's code, submitted by `CreateFunction`
+/// and `UpdateFunction`), `ConnectionFunctionBlob` (a connection function's own code),
+/// `FunctionEventObject` (the viewer event `TestFunction` runs a function over) and the
+/// connection-function event object are the `@sensitive` shapes any request of this service
+/// carries (`smithy_query(query="operation",operation="CreateFunction,UpdateFunction,\
+/// TestFunction")` — `functionCode` and `eventObject`, both `sensitive: true`, and the same two
+/// members of the connection-function surface), and
+/// [`tests::every_sensitive_request_member_of_the_model_states_no_value`] reads that back off
+/// the model so the catalogue cannot fall out of step with it.
+const SENSITIVE_MEMBER_PATHS: [&str; 4] = [
+    "functionCode",
+    "connectionFunctionCode",
+    "eventObject",
+    "connectionObject",
+];
 
 /// The markers a constraint refusal names the MEMBER it is about with (`... at '<member
 /// path>' failed to satisfy constraint: ...`), with the apostrophes as they stand raw and as
@@ -917,24 +943,56 @@ fn stated_pattern(pattern: &str) -> String {
         .replace(MODELLED_ARN_PARTITION, STATED_ARN_PARTITION)
 }
 
-/// `refusal` with the VALUE token dropped from every clause about a member that is ABSENT
-/// from a document the request DID carry.
+/// `refusal` with the VALUE token dropped from every clause about an absent member whose
+/// value this API never states ([`SENSITIVE_MEMBER_PATHS`]).
 ///
 /// A constraint clause states the value it is about before the member it is about (`Value
-/// '<value>' at '<member>' failed to satisfy constraint: …`), and a member missing from a
-/// document that WAS submitted carried no value to state: CloudFront words such a clause
-/// `Value at '<member>' failed to satisfy constraint: Member must not be null`, with no
-/// token between "Value" and "at". The layer that wrote the refusal writes the word `null`
-/// there ([`NULL_MEMBER_MARKERS`]), which reads as a value the request supplied — so the
-/// token is dropped here, for every clause of every refusal this service answers over a
-/// request document, whichever member is absent and whatever binding it would have travelled
-/// in. A clause about a value that WAS supplied carries that value and is handed back
-/// exactly as it stands, and so does the clause about the PAYLOAD of a request that carried
-/// no document at all, whose value really is the null document.
+/// '<value>' at '<member>' failed to satisfy constraint: …`), and the value of a member that
+/// is ABSENT is the null the layer that wrote the refusal states there
+/// ([`NULL_MEMBER_MARKERS`]) — so `Value null at '<member>' failed to satisfy constraint:
+/// Member must not be null` is the sentence this service answers for one, whichever member is
+/// absent, however deep in the document it sits and whatever binding it would have travelled
+/// in. The one clause that states no value is the one about a member whose value no answer of
+/// this API carries at all: a sensitive member's value is withheld, and the token standing for
+/// the value it never sent is withheld with it.
 fn with_absent_member_stated(refusal: &str) -> String {
+    let Some(message) = element_text(refusal, "Message") else {
+        return refusal.to_string();
+    };
+    let clauses: Vec<String> = stated_clauses(message)
+        .iter()
+        .map(|clause| as_withheld_value(clause))
+        .collect();
+    let restated = clauses.join(CLAUSE_SEPARATOR);
+    if restated == message {
+        return refusal.to_string();
+    }
+    refusal.replacen(
+        &format!("<Message>{message}</Message>"),
+        &format!("<Message>{restated}</Message>"),
+        1,
+    )
+}
+
+/// Whether `clause` is about a member whose shape this model marks sensitive
+/// ([`SENSITIVE_MEMBER_PATHS`]).
+fn names_a_sensitive_member(clause: &str) -> bool {
+    member_path(clause).is_some_and(|path| {
+        SENSITIVE_MEMBER_PATHS.iter().any(|member| {
+            path == *member || path.ends_with(&format!(".{member}"))
+        })
+    })
+}
+
+/// `clause` with the token standing for the value of an absent SENSITIVE member dropped — or
+/// exactly as it stands when it is about a member whose value this API does state.
+fn as_withheld_value(clause: &str) -> String {
+    if !names_a_sensitive_member(clause) {
+        return clause.to_string();
+    }
     NULL_MEMBER_MARKERS
         .iter()
-        .fold(refusal.to_string(), |restated, (open, _)| {
+        .fold(clause.to_string(), |restated, (open, _)| {
             let stated = open.replacen(NULL_VALUE_TOKEN, "", 1);
             restated.replace(open, &stated)
         })
@@ -1317,10 +1375,9 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
     // nothing is about a member bound somewhere other than the body (a header, a query
     // parameter), so it keeps the wording the boundary gave it.
     //
-    // The clause keeps the `null` the boundary wrote: the value the request gave for that
-    // payload member is the null document itself, which is what the caller sent, unlike a
-    // member missing from a document the request DID carry
-    // ([`with_absent_member_stated`]).
+    // The clause keeps the `null` the boundary wrote, as every clause about an absent member
+    // does ([`with_absent_member_stated`]): the value the request gave that payload member is
+    // the null document itself, which is what the caller sent.
     if matches!(req.method(), "POST" | "PUT") && body_is_blank(req) {
         if let Some((payload, _)) = null_member_path(refusal).and_then(|path| path.split_once('.'))
         {
@@ -1766,6 +1823,132 @@ mod tests {
                 "case {member:?}: the model declares a range-constrained floating-point member \
                  no entry of {FRACTIONAL_MEMBER_PATHS:?} covers, so its refusal would state an \
                  integral value and bound"
+            );
+        }
+    }
+
+    /// Which members [`SENSITIVE_MEMBER_PATHS`] has to cover is the MODEL's answer, not this
+    /// catalogue's: a member of a request whose shape the model marks `@sensitive`. Reading it
+    /// back off the model is what fails this suite when the model marks another one, so the
+    /// catalogue cannot fall silently out of step with the shapes it is derived from.
+    #[test]
+    fn every_sensitive_request_member_of_the_model_states_no_value() {
+        static MODEL: smithy_model_embed::CompressedModel =
+            smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/com-amazonaws-cloudfront-cloudfront2020-05-31.json.deflate"
+            )));
+        const SENSITIVE_TRAIT: &str = "smithy.api#sensitive";
+
+        let model: serde_json::Value =
+            serde_json::from_str(MODEL.as_str()).expect("this service's model is readable JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares its shapes");
+
+        // The shapes the model marks sensitive, by shape id.
+        let sensitive: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["traits"][SENSITIVE_TRAIT].is_object())
+            .map(|(id, _)| id.as_str())
+            .collect();
+
+        // Every member of an operation's INPUT that targets one of them, named as a refusal
+        // names a member: in lowerCamel. An output member is never stated in a refusal about
+        // the request, so only the request shapes are read.
+        let inputs: Vec<&str> = shapes
+            .values()
+            .filter_map(|shape| shape["input"]["target"].as_str())
+            .collect();
+        let mut withheld: Vec<String> = Vec::new();
+        for input in inputs {
+            let Some(members) = shapes[input]["members"].as_object() else {
+                continue;
+            };
+            for (member, declaration) in members {
+                let Some(target) = declaration["target"].as_str() else {
+                    continue;
+                };
+                if !sensitive.contains(&target)
+                    && !declaration["traits"][SENSITIVE_TRAIT].is_object()
+                {
+                    continue;
+                }
+                let mut characters = member.chars();
+                let stated = match characters.next() {
+                    Some(first) => first.to_lowercase().collect::<String>() + characters.as_str(),
+                    None => continue,
+                };
+                withheld.push(stated);
+            }
+        }
+        assert!(
+            !withheld.is_empty(),
+            "the model must mark at least one request member sensitive for this rule to be \
+             about anything"
+        );
+
+        for member in &withheld {
+            assert!(
+                SENSITIVE_MEMBER_PATHS.contains(&member.as_str()),
+                "case {member:?}: the model marks a request member sensitive that no entry of \
+                 {SENSITIVE_MEMBER_PATHS:?} covers, so a refusal about it would state the \
+                 `null` standing for its value"
+            );
+        }
+    }
+
+    /// The sentence a refusal about an absent member states: the `null` standing for the value
+    /// the request never sent, at every member but one whose value this API withholds.
+    #[test]
+    fn an_absent_member_states_null_unless_its_value_is_withheld() {
+        // (case, the member path the clause is about, whether the `null` token is stated)
+        let rows: [(&str, &str, bool); 7] = [
+            (
+                "a member nested inside a submitted document",
+                "distributionConfig.origins.items.1.member.s3OriginConfig.originAccessIdentity",
+                true,
+            ),
+            (
+                "a member of the payload itself",
+                "functionConfig.comment",
+                true,
+            ),
+            ("the payload root", "distributionConfig", true),
+            ("a member bound to a header", "ifMatch", true),
+            ("a function's code, which is sensitive", "functionCode", false),
+            (
+                "the viewer event a function is tested over, which is sensitive",
+                "eventObject",
+                false,
+            ),
+            (
+                "a member whose name merely ends in a sensitive one's",
+                "myFunctionCode",
+                true,
+            ),
+        ];
+
+        for (case, path, states_null) in rows {
+            let message = format!(
+                "{SINGULAR_COUNT} Value null at &apos;{path}&apos; failed to satisfy constraint: \
+                 Member must not be null"
+            );
+            let refusal = format!(
+                "<ErrorResponse xmlns=\"{XML_NAMESPACE}\"><Error><Type>Sender</Type>\
+                 <Code>{FRAMEWORK_REFUSAL_CODE}</Code><Message>{message}</Message>\
+                 </Error></ErrorResponse>"
+            );
+            let expected = if states_null {
+                message.clone()
+            } else {
+                message.replacen("Value null at", "Value at", 1)
+            };
+            let stated = with_absent_member_stated(&refusal);
+            let actual = element_text(&stated, "Message").unwrap_or_default();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the sentence {expected:?}, got {actual:?}"
             );
         }
     }

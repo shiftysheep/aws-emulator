@@ -235,6 +235,7 @@ use super::template::{
     SMSVOICE_CONFIGURATION_SET, SMSVOICE_OPT_OUT_LIST, SMSVOICE_PROTECT_CONFIGURATION,
     SMSVOICE_RCS_AGENT, SMSVOICE_REGISTRATION, SMSVOICE_REGISTRATION_ATTACHMENT,
     SMSVOICE_RESOURCE_POLICY,
+    SUPPORTAUTHZ_SUPPORT_PERMIT,
     VPCLATTICE_ACCESS_LOG_SUBSCRIPTION, VPCLATTICE_RESOURCE_CONFIGURATION,
     VPCLATTICE_RESOURCE_GATEWAY, VPCLATTICE_SERVICE_NETWORK,
     VPCLATTICE_SERVICE_NETWORK_RESOURCE_ASSOCIATION,
@@ -1795,6 +1796,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::StepFunctions::StateMachine",
     "AWS::StepFunctions::StateMachineAlias",
     "AWS::StepFunctions::StateMachineVersion",
+    // AWS Support Authorization. A SUPPORT PERMIT is the authorization that service's own
+    // `CreateSupportPermit` records for a support operator over a named set of actions and
+    // resources, which `super::provisioner` creates there and `DeleteSupportPermit` revokes on
+    // stack delete.
+    SUPPORTAUTHZ_SUPPORT_PERMIT,
     // Amazon CloudWatch Synthetics. The canary and the group are each created in that
     // service (`super::provisioner::synthetics_resources`), so both type names live beside
     // those arms.
@@ -1862,6 +1868,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::WAFRegional::XssMatchSet",
     // AWS WAF v2
     "AWS::WAFv2::IPSet",
+    "AWS::WAFv2::LoggingConfiguration",
     "AWS::WAFv2::RegexPatternSet",
     "AWS::WAFv2::RuleGroup",
     "AWS::WAFv2::WebACL",

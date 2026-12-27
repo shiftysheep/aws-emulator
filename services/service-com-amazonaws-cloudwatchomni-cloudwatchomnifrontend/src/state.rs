@@ -881,9 +881,7 @@ fn base36(mut value: u128) -> String {
 /// `emulator_telemetry`'s uuid-backed id newtype (`BatchId::random()` is
 /// `uuid::Uuid::new_v4()` rendered canonically), which this crate ALREADY depends on,
 /// rather than declaring a second path to the same crate. Nothing here is a
-/// hand-rolled generator, and this crate adds no dependency — so the whole service
-/// carries no `Cargo.lock` delta, which is what lets it land beside the other fixes
-/// that are being merged into the same lock file concurrently.
+/// hand-rolled generator.
 fn fresh_uuid() -> String {
     ::emulator_telemetry::BatchId::random().as_str().to_string()
 }
@@ -1763,8 +1761,8 @@ pub use omni_slo::{
     BURN_RATE_WINDOW_GRANULARITY_MINUTES, CONFLICT_TYPE_RESOURCE_IN_USE,
     DEFAULT_CALENDAR_TIME_ZONE, DEFAULT_SLI_PERIOD_MINUTES, DEFAULT_SLO_PAGE_SIZE,
     DEFAULT_WEEK_START_DAY, PERIOD_INTERVAL_PLACEHOLDER, SLI_PERIOD_MINUTES,
-    SLO_ARN_RESOURCE_TYPE, SLO_FIRST_REVISION, SLO_QUOTA, SLO_RESOURCE_TYPE,
-    SLO_ROLLING_WINDOW_DAYS, SLO_STATE_NODATA,
+    SLO_ARN_RESOURCE_TYPE, SLO_FIRST_REVISION, SLO_NO_DATA_REASON_INITIALIZING, SLO_QUOTA,
+    SLO_RESOURCE_TYPE, SLO_ROLLING_WINDOW_DAYS, SLO_STATE_NODATA,
 };
 
 pub use resource_conflict::{
@@ -1796,7 +1794,8 @@ pub use experiment::{
 mod experiment_run;
 
 pub use experiment_run::{
-    baseline_run_not_found_message, baseline_run_rejection, experiment_run_details, ReportedRun,
+    baseline_run_not_completed_message, baseline_run_not_found_message,
+    baseline_run_not_target_message, baseline_run_rejection, experiment_run_details, ReportedRun,
     ReportedCaseWrites, StoredCase, StoredExperimentRun, EXPERIMENT_HAS_ACTIVE_RUNS,
     EXPERIMENT_RUN_RESOURCE_TYPE, REPORTED_CALL_MEMORY, RUN_ACTIVE, RUN_REFERENCED,
     RUN_ROLE_CONTROL, RUN_ROLE_TARGET, RUN_STATUS_COMPLETED, RUN_STATUS_DID_NOT_FINISH,
@@ -1811,7 +1810,7 @@ mod experiment_run_report;
 pub use experiment_run_report::{
     control_run_not_found_message, derived_case_status, gate_needs_control, is_scored,
     meets_threshold, reported_run_rejection, resolve_control_run, result_item_rejection,
-    results_rejection, same_reported_run, CASES_PER_RUN_QUOTA,
+    results_rejection, same_reported_run, trace_id_required_message, CASES_PER_RUN_QUOTA,
     CASE_STATUS_COMPLETED, CASE_STATUS_FAILED, CASE_STATUS_NOT_RUN, CASE_STATUS_NOT_SCORED,
     CASE_STATUS_PASSED, CASE_STATUS_TARGET_ERROR, CASE_STATUS_TIMED_OUT,
     CONTROL_TARGET_UNSUPPORTED, RUN_CONTROL_REQUIRED, RUN_DEFINITION_MISMATCH,

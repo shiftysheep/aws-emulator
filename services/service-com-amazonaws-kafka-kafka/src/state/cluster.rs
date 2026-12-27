@@ -134,6 +134,9 @@ impl Cluster {
             brokers_started: false,
             held_broker_logs: VecDeque::new(),
             broker_log_deliveries: 0,
+            // Nobody has deleted a cluster the create is still provisioning, so
+            // the clock owes its removal nothing.
+            removal_due: None,
         }
     }
 
@@ -248,7 +251,39 @@ impl Cluster {
             brokers_started: false,
             held_broker_logs: VecDeque::new(),
             broker_log_deliveries: 0,
+            // Nothing has deleted it either, exactly as for a provisioned cluster.
+            removal_due: None,
         }
+    }
+
+    /// Whether this cluster is still one this endpoint HOLDS at `now`: one whose
+    /// removal the clock already owes is gone, whether or not anything has pruned
+    /// the record yet, and every other cluster — a `DELETING` one whose removal is
+    /// still ahead included — is held.
+    ///
+    /// The ONE reading of that question, so the readers, the listings and the
+    /// name index cannot disagree about which clusters this endpoint holds.
+    pub fn is_live(&self, now: SystemTime) -> bool {
+        self.removal_due.is_none_or(|due| now < due)
+    }
+
+    /// Accept this cluster's deletion at `now`: move it to
+    /// [`CLUSTER_STATE_DELETING`] and record the instant the clock owes its
+    /// removal from the registry ([`CLUSTER_DELETION_DELAY`]).
+    ///
+    /// The record STAYS, so every reader of the cluster keeps resolving it and
+    /// reports it in that state until the removal is due — which is what lets a
+    /// caller observe a deletion in flight at all, and what the `State` this
+    /// operation answers with is corroborated by.
+    ///
+    /// Idempotent — a cluster already on its way out keeps the removal instant it
+    /// was given, so nothing can postpone a removal by asking again.
+    pub fn begin_deletion(&mut self, now: SystemTime) {
+        if self.removal_due.is_some() {
+            return;
+        }
+        self.state = CLUSTER_STATE_DELETING.to_string();
+        self.removal_due = Some(now + CLUSTER_DELETION_DELAY);
     }
 
     /// Whether this record is a serverless cluster — what an operation whose

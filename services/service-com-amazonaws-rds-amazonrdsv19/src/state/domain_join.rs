@@ -6,9 +6,15 @@
 //!
 //! A join names two things, and each is resolved against the plane that OWNS it: the DOMAIN,
 //! which is AWS Directory Service's directory ([`check_domain_is_held`]), and the ROLE Amazon
-//! RDS makes its calls to that service under ([`check_domain_iam_role_trust`]). Neither is
+//! RDS makes its calls to that service under ([`check_domain_join_role`]). Neither is
 //! taken on trust, because a join that names something no plane holds is a domain membership
 //! this emulator could never serve.
+//!
+//! The ROLE half is taken FIRST, and it is taken for every request that names a directory to
+//! join: a join with no `DomainIAMRoleName` at all has nothing to make its Directory Service
+//! calls under, so it is refused as the role not being valid before the directory id is
+//! resolved at all. Only a request whose role half has passed reaches the directory lookup,
+//! which keeps "no role supplied" and "no such directory" two distinguishable answers.
 //!
 //! `DomainIAMRoleName` is "the name of the IAM role to use when making API calls to the
 //! Directory Service", so the role named there is one Amazon RDS has to be able to TAKE ON
@@ -74,22 +80,36 @@ pub fn domain_iam_role_arn(domain_iam_role_name: &str) -> String {
     )
 }
 
-/// Hold the `DomainIAMRoleName` a request carries to the trust the domain join needs: `Ok`
-/// for a request that names none, and for a role the Directory Service integration can
+/// Hold the ROLE half of the domain join a request asks for: `Ok` for a request that joins no
+/// domain and names no role, and for a join whose role the Directory Service integration can
 /// assume, and otherwise the sentence the request is refused with
 /// ([`DOMAIN_IAM_ROLE_NOT_VALID_MESSAGE`]).
 ///
-/// Asked BEFORE anything is written, so a join named with a role Amazon RDS could never act
-/// under leaves the database's domain membership exactly as it was — and BEFORE the domain
-/// itself is resolved ([`check_domain_is_held`]), the order Amazon RDS takes the two halves of
-/// a join in.
-pub async fn check_domain_iam_role_trust(
+/// A join is only PERFORMABLE under a role, because every call it takes is made under one
+/// ("the name of the IAM role to use when making API calls to the Directory Service"), so a
+/// request that names a directory to join ([`domain_names_a_directory`]) and no role at all is
+/// as unusable as one naming a role the integration cannot act under — Amazon RDS reports both
+/// as the role not being a valid one, the single sentence
+/// [`DOMAIN_IAM_ROLE_NOT_VALID_MESSAGE`] carries.
+///
+/// Asked BEFORE anything is written, so a join Amazon RDS could never perform leaves the
+/// database's domain membership exactly as it was — and BEFORE the domain itself is resolved
+/// ([`check_domain_is_held`]), the order Amazon RDS takes the two halves of a join in: a
+/// request missing the role half never reaches the directory lookup, so a caller can tell an
+/// incomplete join apart from a directory the account holds none of.
+pub async fn check_domain_join_role(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    domain: Option<&str>,
     domain_iam_role_name: Option<&str>,
 ) -> Result<(), &'static str> {
     // An empty value names no role to ask IAM about, exactly as an absent member does.
     let Some(named) = domain_iam_role_name.filter(|name| !name.is_empty()) else {
+        // Nothing names a role — which is a complete request only where nothing asks for a
+        // join either. A `Domain` that NAMES a directory does ask for one.
+        if domain_names_a_directory(domain) {
+            return Err(DOMAIN_IAM_ROLE_NOT_VALID_MESSAGE);
+        }
         return Ok(());
     };
     if ::service_common::iam_role::held_role_is_unassumable(
@@ -111,6 +131,19 @@ pub async fn check_domain_iam_role_trust(
 ///
 /// It names no directory, so it is not resolved against the account's directories.
 pub const DOMAIN_REMOVAL_VALUE: &str = "none";
+
+/// Whether the `Domain` a request carries NAMES a directory to join, which is what makes the
+/// request ask for a domain join at all.
+///
+/// An absent or empty member asks for nothing, and the removal value
+/// ([`DOMAIN_REMOVAL_VALUE`]) asks for the database to be taken OUT of its domain rather than
+/// put into one — neither names a directory, so neither is a join, and the one reading is
+/// shared by both halves a join is held to ([`check_domain_join_role`],
+/// [`check_domain_is_held`]).
+#[must_use]
+pub fn domain_names_a_directory(domain: Option<&str>) -> bool {
+    domain.is_some_and(|value| !value.is_empty() && value != DOMAIN_REMOVAL_VALUE)
+}
 
 /// What a request naming a `Domain` the account holds no directory for is refused with: the
 /// modelled `DomainNotFoundFault`, which is "Domain doesn't refer to an existing Active
@@ -176,11 +209,10 @@ pub fn check_domain_is_held<Eng: Send + Sync + 'static>(
     engine: &Eng,
     domain: Option<&str>,
 ) -> Result<(), String> {
-    let Some(named) = domain
-        .filter(|value| !value.is_empty() && *value != DOMAIN_REMOVAL_VALUE)
-    else {
+    if !domain_names_a_directory(domain) {
         return Ok(());
-    };
+    }
+    let named = domain.unwrap_or_default();
     if account_holds_directory(engine, named) {
         return Ok(());
     }

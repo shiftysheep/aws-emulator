@@ -364,14 +364,19 @@ async fn a_client_that_dials_the_published_address_is_served_the_portals_site() 
         // The ADDRESS the site is served at is the portal's own socket, which the portal
         // announces through the one URL-typed member that carries it: a preview is built
         // here so the portal reports one, and the preview's own page is asserted below. The
-        // published default domain is that same address as a bare host, which a consumer
-        // writes as the host when it dials it.
+        // published default domain is the NAME that address stands for — a name carries no
+        // port, so the port stays on the URL — and a consumer writes that name as the host
+        // when it dials the address.
         let preview_url = preview_url_once_ready(&emulator, row, case, &portal_id).await;
         let address = site_address(case, &preview_url);
-        assert_eq!(
+        assert_ne!(
             address, published,
-            "case {case:?}: expected the published default domain to be the address the site \
-             is served at, got {address:?} beside {published:?}"
+            "case {case:?}: expected the published default domain to be a NAME rather than the \
+             address the site is served at, got {address:?} beside {published:?}"
+        );
+        crate::portal_lifecycle::assert_dialable_domain(
+            &format!("{case}: the address the preview URL carries"),
+            &address,
         );
         assert_eq!(
             preview_url,

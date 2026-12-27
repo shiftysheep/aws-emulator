@@ -282,9 +282,9 @@ pub(super) async fn publish_service_actions(
     region: &str,
     actions: &[ServiceActionEvent],
 ) {
-    let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = actions
+    let entries: Vec<(Vec<&str>, SystemTime, &::serde_json::Value)> = actions
         .iter()
-        .map(|action| (action.resource_arn.as_str(), action.at, &action.detail))
+        .map(|action| (vec![action.resource_arn.as_str()], action.at, &action.detail))
         .collect();
     super::task_events::publish_events(callback, region, SERVICE_ACTION_DETAIL_TYPE, &entries)
         .await;

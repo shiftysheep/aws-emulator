@@ -167,6 +167,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let names = input.config_rule_names.unwrap_or_default();
         let compliance_types = input.compliance_types.unwrap_or_default();
 
+        // This read reports the `Compliance` data type, which carries neither
+        // `NOT_APPLICABLE` ("Config does not support the NOT_APPLICABLE value for the
+        // Compliance data type") nor a value a filter may name `INSUFFICIENT_DATA` by, so
+        // a filter naming either names a verdict this report cannot select on: a bad
+        // parameter rather than an empty page
+        // ([`crate::state::SUMMARY_FILTERABLE_COMPLIANCE_TYPES`]).
+        if compliance_types.iter().any(|compliance_type| {
+            !crate::state::SUMMARY_FILTERABLE_COMPLIANCE_TYPES.contains(&compliance_type.as_str())
+        }) {
+            return Err(
+                DescribeComplianceByConfigRuleErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::compliance_type_not_allowed_message(
+                            &crate::state::SUMMARY_FILTERABLE_COMPLIANCE_TYPES,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The verdict this read reports for a rule whose evaluator DELIVERS it is the verdict
         // an invocation Config OWES delivers, so that invocation is made before the answer is
         // built, the way a read that reports the resources of a recorded type observes that

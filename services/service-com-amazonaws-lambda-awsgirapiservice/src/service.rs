@@ -132,6 +132,11 @@ mod absent_association;
 /// is refused with; see the module's own header.
 pub(crate) mod accepted_runtimes;
 
+/// The CLASS this service's validator holds a member with an OPEN `@pattern` to — a value of a
+/// single line — which the engines that compile one leave unenforced; see the module's own
+/// header.
+mod applied_patterns;
+
 /// The DATA leg of this front door: which of this service's calls CloudTrail records as data
 /// events of the function they run, and how one such record reaches the account's trails; see
 /// the module's own header.
@@ -190,7 +195,7 @@ pub mod public_access;
 /// WHICH expression a `@pattern` requirement quotes, where the expression the service
 /// publishes for a shape is not the one the model snapshot writes; see the module's own
 /// header.
-mod published_patterns;
+pub(crate) mod published_patterns;
 
 /// WHICH SigV4 presentation this API endpoint authenticates a request by, and the refusal of
 /// one that presents its credential in the query alone; see the module's own header.
@@ -380,6 +385,13 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     // `lambda__logs.system-log-level-outside-debug-info-warn-rejected` carries for a logging
     // configuration's `SystemLogLevel` outside its value set.
     &["WARN", "INFO", "DEBUG"],
+    // com.amazonaws.lambda#ApplicationLogLevel (`TRACE | DEBUG | INFO | WARN | ERROR | FATAL`
+    // in the model), reported by AWS as below. Source: the answer the corpus unit
+    // `lambda.create-function-application-log-level-outside-enum-rejected` carries for a
+    // logging configuration's `ApplicationLogLevel` outside its value set. Every member
+    // targeting that enum — the create and the update of a function's configuration — is
+    // stated alike, which is what matching a row by its value SET is for.
+    &["FATAL", "TRACE", "WARN", "ERROR", "INFO", "DEBUG"],
     // com.amazonaws.lambda#CapacityProviderPredefinedMetricType
     // (`LambdaCapacityProviderAverageCPUUtilization |
     // LambdaCapacityProviderAverageGPUUtilization` in the model), reported by AWS as below.
@@ -807,9 +819,13 @@ fn stated_refusal<O: Operation>(
             LARGEST_QUOTED_VALUE_BYTES,
         );
     let unapplied =
-        service_common::unapplied_patterns::unapplied_violations_over_whole_values::<O>(
+        service_common::unapplied_patterns::unapplied_violations_over_whole_values_under::<O>(
             protocol,
             req,
+            // The structures this model's writes NEST, which no input schema names
+            // ([`validation::NESTED_BODY_SHAPES`]): a member of one carries its modelled
+            // expression exactly as a top-level member does.
+            validation::NESTED_BODY_SHAPES,
             // The one expression of this model a LAYER of this service judges end to end,
             // because that layer reaches a member of a nested structure and this walk reaches
             // only what an input schema names (see [`crate::state::arn_member_form`]).
@@ -820,6 +836,41 @@ fn stated_refusal<O: Operation>(
         walked,
         unapplied,
     );
+    // And the CLASS this service's validator holds a member with an OPEN expression to, which
+    // neither engine applies: such a member is one of a single line ([`applied_patterns`]). The
+    // violation it reports quotes the member's DECLARED expression, so a clause reads exactly
+    // like one the walk itself stated, and the echo collected beside it is not read again —
+    // every clause of this service quotes the value the violation already carries.
+    let unaccounted: Vec<Violation> =
+        service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+            protocol,
+            req,
+            applied_patterns::applied_class,
+            validation::NESTED_BODY_SHAPES,
+        )
+        .into_iter()
+        .map(|(violation, _echo)| violation)
+        .collect();
+    let stated_a_class = !unaccounted.is_empty();
+    let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
+        O::INPUT_SCHEMA,
+        violations,
+        unaccounted,
+    );
+    // A clause stated at a COLLECTION member quotes the collection the request carried, and the
+    // walk above rebuilds one only for a collection IT refused: a request whose only broken
+    // requirement is the applied class leaves that walk with nothing, so the request's own lists
+    // are read for it here, through the shared reader of a list of scalars
+    // (`service_common::validation::submitted_request_lists`, under its own bounds). Read only
+    // when such a clause is in the refusal at all, so a request refused by the walk alone pays
+    // for no second reading, and the walk's own renderings stand wherever it has one.
+    if stated_a_class {
+        for (member, rendered) in
+            service_common::validation::submitted_request_lists::<O>(protocol, req)
+        {
+            collections.entry(member).or_insert(rendered);
+        }
+    }
     // And a clause about a LIST member quotes the list the request carried, which the walk
     // above rebuilds only from a list of SCALARS: a list of STRUCTURES is rendered here, so
     // one clause does not state the member and the bound with no value at all
@@ -1267,6 +1318,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the mounting that declares the restricted scheme, whose signature the emulator
         // verifies and whose caller the plane holds to the function's own policy.
         if let Some(target) = self.function_urls_anonymous.target(req) {
+            // A CORS PREFLIGHT the addressed URL's own configuration answers is served by the
+            // mounting that declares NO scheme, whatever that URL's `AuthType` says about the
+            // requests that FOLLOW it: a browser attaches no credentials to a preflight, so
+            // there is no caller to authenticate, and the plane answers it out of the `Cors`
+            // settings alone with nothing invoked
+            // ([`function_url::answers_the_preflight_itself`]). Every other request is served
+            // by the mounting the stored `AuthType` and the request's own credential name.
+            if function_url::answers_the_preflight_itself(&target, req) {
+                return Some(&self.function_urls_anonymous as &dyn ErasedOperation);
+            }
             let credential = crate::state::invoke_authorization::presented_credential(
                 req.headers().get(http::header::AUTHORIZATION.as_str()),
             );

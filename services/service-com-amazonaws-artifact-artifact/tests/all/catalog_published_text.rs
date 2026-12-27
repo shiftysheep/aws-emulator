@@ -16,9 +16,10 @@
 //! identities a recording of a live `ListReports` discloses, each spelled out from the
 //! recorded entry that discloses it rather than from the seed in `src/state.rs` or from
 //! `harness::CATALOG`, so a row reseeded with re-authored prose fails here. They differ
-//! along what the rule generalises over: the publication class (an alignment document, a
-//! certification, an independent assessment and a per-product accessibility-conformance
-//! report), the series and category, how many versions the report publishes (one, two,
+//! along what the rule generalises
+//! over: the publication class (an alignment document, a certification, an independent
+//! assessment and a per-product accessibility-conformance report), the series and category,
+//! how many versions the report publishes (one, two,
 //! three, seven and ten), and the shape of the publisher's text — one sentence, two, a
 //! paragraph, and a paragraph carrying the punctuation (a typographic apostrophe,
 //! typographic quotation marks, an abbreviation's full stops and a date) that a paraphrase
@@ -73,11 +74,14 @@ struct Published {
 /// description below word for word and character for character, the entry keyed
 /// `…/report/report-6tWXUYrEgWzLlxAR:9` discloses that report's title, series, category,
 /// version count and description text while the later recording of the same listing keys it
-/// at a tenth version whose `acceptanceType` is the other of the enum's two values, and
-/// the other rows' titles and texts are the ones earlier recordings of the same listing
+/// at a tenth version whose `acceptanceType` is the other of the enum's two values, the
+/// entry keyed `…/report/report-AgbrChD2I7XfDGTs:7` discloses that certificate's whole
+/// published identity, and the other rows' titles and texts are the ones earlier recordings
+/// of the same listing
 /// disclose. A report a recording keys but discloses no published identity for is NOT a row
-/// here, and is not in the catalog either: the inventory may hold only reports whose
-/// identity is known (`catalog_published_identity.rs`), so this table grows as the identity
+/// here: this table is about the published TEXT, so it holds only the keys a record shows
+/// the publisher's own values for, while the inventory holds every key the record names
+/// (`catalog_published_identity.rs`). The table grows as the identity
 /// behind one of those keys becomes known.
 const PUBLISHED: &[Published] = &[
     Published {
@@ -150,6 +154,24 @@ const PUBLISHED: &[Published] = &[
              the Italian market according to Circular No. 285 issued by the Bank of Italy \
              on December 17th, 2013 (\u{201C}Circular 285\u{201D}), as amended from time \
              to time.",
+        ),
+    },
+    Published {
+        // The whole published identity the recorded entry keyed
+        // `…/report/report-AgbrChD2I7XfDGTs:7` discloses: the title, the series, the
+        // category, the acceptance class, seven published versions and the description below
+        // word for word — the repeated article included, because a published description is
+        // reproduced as published rather than corrected.
+        id: "report-AgbrChD2I7XfDGTs",
+        name: "ISO/IEC 42001:2023 Certificate",
+        series: "ISO",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        versions: &[1, 2, 3, 4, 5, 6, 7],
+        description: Some(
+            "This certification, issued by an independent third-party auditor, demonstrates \
+             that AWS meets the the ISO 42001 standard for the Artificial intelligence \
+             Management system.",
         ),
     },
     Published {

@@ -602,15 +602,18 @@ async fn a_manifest_push_under_a_create_on_push_template_creates_its_repository(
     );
 }
 
-/// A repository's tag mutability governs the tags the ACCOUNT pushed: the tag this registry
-/// wrote while populating a pull through cache takes the account's first push whatever that
-/// posture says, and the next push naming the tag it handed over is refused.
+/// A repository's tag mutability decides who holds the tag Amazon ECR wrote while populating a
+/// pull through cache: a push naming that tag is taken on this plane too, and while the posture
+/// leaves the tag mutable the cache keeps refreshing it, so the tag keeps addressing the cached
+/// manifest; where the posture holds the tag immutable the refresh is off, the first push takes
+/// the tag, and the next push naming it is refused.
 ///
 /// The rows differ along the posture the template authors over the cached name.
 #[tokio::test]
-async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
+async fn a_manifest_push_meets_the_tag_a_pull_through_cache_published() {
     // (case, the prefix the template and the rule cover, the posture it authors, the
-    // exclusion filters that go with it, the tag the pull asks for)
+    // exclusion filters that go with it, the tag the pull asks for, whether that posture
+    // leaves the cached tag refreshed)
     let rows = [
         (
             "an immutable template",
@@ -618,6 +621,7 @@ async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
             "IMMUTABLE",
             json!([]),
             "3.20",
+            false,
         ),
         (
             "an immutable-with-exclusion template whose filter covers another tag",
@@ -625,10 +629,19 @@ async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
             "IMMUTABLE_WITH_EXCLUSION",
             json!([{"filterType": "WILDCARD", "filter": "snap-*"}]),
             "1.27",
+            false,
+        ),
+        (
+            "a mutable template",
+            "mp-cached-mutable",
+            "MUTABLE",
+            json!([]),
+            "3.21",
+            true,
         ),
     ];
 
-    for (case, prefix, mutability, filters, tag) in rows {
+    for (case, prefix, mutability, filters, tag, refreshed) in rows {
         let router = emulator();
         let credential = given_credential(&router).await;
         let mut template = json!({
@@ -689,7 +702,14 @@ async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
 
         for (attempt, document, status) in [
             ("the account's first push naming the cached tag", &rival, 201u16),
-            ("its push over the tag it now holds", &second, 400),
+            (
+                "its push over the tag",
+                &second,
+                // Where the refresh still holds the tag the repository holds no tag of the
+                // account's under it, so a further push is taken; where the first push took
+                // the tag over, the posture refuses this one.
+                if refreshed { 201 } else { 400 },
+            ),
         ] {
             let pushed = registry_call(
                 &router,
@@ -709,6 +729,11 @@ async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
             );
         }
 
+        let expected = if refreshed {
+            cached.clone()
+        } else {
+            rival_digest.clone()
+        };
         let read = call(
             &router,
             "BatchGetImage",
@@ -717,9 +742,8 @@ async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
         .await;
         assert_eq!(
             at(&read.body, "/images/0/imageId/imageDigest"),
-            json!(rival_digest),
-            "case {case:?}: the tag must address the manifest the taken push aimed at it, got \
-             {}",
+            json!(expected),
+            "case {case:?}: the tag must address {expected} after the pushes above, got {}",
             read.body
         );
     }

@@ -44,7 +44,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    hold_until, pct, poll_until_read, v2_provisioned_body, Emulator, Owed, Reply, HELD_WINDOW,
+    hold_until, pct, poll_until_deleted, poll_until_read, v2_provisioned_body, Emulator, Owed,
+    Reply, HELD_WINDOW,
 };
 
 /// The generic parameter sentence the service answers a count under the floor with,
@@ -656,6 +657,9 @@ async fn a_polling_client_brings_the_cluster_up_and_drives_its_topics_to_teardow
         "case {case:?}: expected DeleteCluster to be accepted, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous: the cluster reports `DELETING` until the clock
+    // owes its removal, which is when the reader answers the absence.
+    poll_until_deleted(&emulator, &cluster, case).await;
     let gone = emulator.describe_v2(&cluster).await;
     assert_eq!(
         (gone.status, gone.error_code(), gone.error_message()),

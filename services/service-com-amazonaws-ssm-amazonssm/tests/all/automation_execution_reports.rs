@@ -423,6 +423,11 @@ async fn world(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>
     // `Pending` rows below select.
     let pending = started(router, "a start nothing picked up", &json!({"DocumentName": "Beta-Sleep"}))
         .await;
+    // This is the one execution the `Pending` rows select, and the service performs the pickup
+    // it owes on its own clock a span later, so the span every row below reads it in is pinned
+    // through the store rather than raced
+    // ([`crate::automation_step_actions::hold_pickup`]).
+    crate::automation_step_actions::hold_pickup(engine, REGION, &pending);
     let children = children_of(engine, &parent);
     assert_eq!(
         children.len(),

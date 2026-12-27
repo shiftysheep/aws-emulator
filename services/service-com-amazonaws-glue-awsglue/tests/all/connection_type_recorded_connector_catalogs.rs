@@ -605,9 +605,9 @@ const ENDPOINT_ACCOUNT_ROWS: &[EndpointAccountRow] = &[
     },
     EndpointAccountRow {
         case: "a collaboration platform whose entry names the product",
-        connection_type: "SLACK",
+        connection_type: "HUBSPOT",
         key: "AuthorizationCodeUrl",
-        description: "Slack auth code URL.",
+        description: "HubSpot auth code URL.",
         published_by_the_service: true,
     },
     EndpointAccountRow {
@@ -671,9 +671,9 @@ async fn the_shared_members_carry_the_one_published_wording() {
         let secret = &read["AuthenticationConfiguration"]["SecretArn"];
         assert_eq!(
             secret.get("DisplayName").and_then(Value::as_str),
-            Some("AWS Secret"),
-            "case {connection_type}: the stored secret is labelled by what the caller picks — a \
-             secret of this cloud — got {secret}"
+            Some("AWS Secret Manager ARN"),
+            "case {connection_type}: the stored secret of a catalogued connector is labelled by \
+             what the caller picks — a secret of this cloud, addressed by its ARN — got {secret}"
         );
         assert_eq!(
             secret.get("Order").and_then(Value::as_i64),

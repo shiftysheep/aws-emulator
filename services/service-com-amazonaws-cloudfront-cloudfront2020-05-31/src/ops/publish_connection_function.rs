@@ -10,12 +10,13 @@
 //! header is a property of the header alone — no version of any connection function could
 //! make an absent or unreadable token valid — so a header carrying no version token at all
 //! is "the If-Match version is missing or not valid" (400 `InvalidIfMatchVersion`) BEFORE
-//! the id is resolved ([`crate::state::if_match_version`]). The token is then compared
-//! against the version the connection function the `Id` names stands at: a function the
-//! store holds nothing for stands at NO version, so a well-formed token is not a version
-//! valid for that resource either — `InvalidIfMatchVersion` again, which is the sentence the
-//! model states ("The If-Match version is missing or not valid for the resource."). Only a
-//! token that is not the CURRENT version of a function the store does hold is the failed
+//! the id is resolved ([`crate::state::if_match_version`]). The RESOURCE is resolved next: a
+//! precondition can only be compared against the version a stored resource stands at, so an
+//! id the store holds nothing under is "the entity was not found" (404 `EntityNotFound`,
+//! [`crate::state::connection_function_not_found`]) whatever the header carries — the same
+//! answer this service's other connection-function mutations give for that id
+//! (`crate::ops::update_connection_function`, `crate::ops::delete_connection_function`). Only
+//! a token that is not the CURRENT version of a function the store does hold is the failed
 //! precondition (412 `PreconditionFailed`).
 //!
 //! ## Shape of an operation
@@ -183,21 +184,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The connection function ID": this operation addresses the resource by the id its
         // create minted, which is the key the record is held under. An id the store holds
-        // nothing under stands at NO version, so the `If-Match` the request presented is not a
-        // version valid FOR THAT RESOURCE — which is exactly what the modelled
-        // `InvalidIfMatchVersion` sentence states — rather than a precondition that could be
-        // compared at all. The stage a publish READS and copies from is the one a connection
-        // function is created in (`crate::state::DEFAULT_FUNCTION_STAGE`), so the version token
-        // the precondition is checked against is that stage's: `IfMatch` is "The current
-        // version (ETag value) of the connection function", which a describe of that stage
-        // hands back.
+        // nothing under names no entity at all, and a precondition can only be compared
+        // against the version a stored resource stands at, so it is answered as the missing
+        // entity it is — the same refusal every other connection-function mutation gives for
+        // such an id — rather than as a fault of the header the request carried. The stage a
+        // publish READS and copies from is the one a connection function is created in
+        // (`crate::state::DEFAULT_FUNCTION_STAGE`), so the version token the precondition is
+        // checked against is that stage's: `IfMatch` is "The current version (ETag value) of
+        // the connection function", which a describe of that stage hands back.
         let Some(current_etag) = store
             .connection_functions
             .get(&input.id)
             .map(|function| function.development.etag.clone())
         else {
-            return Err(PublishConnectionFunctionErrorModeled::InvalidIfMatchVersion(
-                crate::state::invalid_if_match_version(),
+            return Err(PublishConnectionFunctionErrorModeled::EntityNotFound(
+                crate::state::connection_function_not_found(),
             )
             .into());
         };

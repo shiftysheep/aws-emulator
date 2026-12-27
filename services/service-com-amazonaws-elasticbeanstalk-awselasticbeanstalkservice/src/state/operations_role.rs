@@ -123,7 +123,7 @@ pub async fn unusable_operations_role_refusal<Eng: Send + Sync + 'static>(
     let operations_role = super::service_state(engine).and_then(|state| {
         let store = state.lock();
         store
-            .resolve_environment_id(environment_id, environment_name)
+            .resolve_environment_id(region, environment_id, environment_name)
             .and_then(|id| store.environments.get(&id))
             .and_then(|environment| environment.operations_role.clone())
     })?;

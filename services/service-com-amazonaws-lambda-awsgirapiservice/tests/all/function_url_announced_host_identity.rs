@@ -141,16 +141,15 @@ fn assert_url_id_is_named_in_the_announced_path(case: &str, announced: &str) -> 
              {host:?}"
         );
     }
+    // The workspace's one reading of a PUBLISHED address
+    // (`service_common::data_plane_addressing::authority_names_a_bound_socket`): a port this
+    // process bound and a host the core itself admits as its own interface. A name MINTED under
+    // the zone the loopback interface reserves does not pass it, and must not: a resolver
+    // answers the single label that zone reserves and not labels prepended to it.
     assert!(
-        ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-        "case {case:?}: the announced host must lead back to this emulator, got {host:?}"
-    );
-    assert!(
-        authority
-            .rsplit_once(':')
-            .is_some_and(|(named, port)| !named.is_empty() && port.parse::<u16>().is_ok()),
-        "case {case:?}: the announced authority must name the port this emulator answers that \
-         URL on, got {authority:?} in {announced:?}"
+        ::service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
+        "case {case:?}: the announced authority must name a socket this emulator bound, got \
+         {authority:?} in {announced:?}"
     );
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     assert_eq!(

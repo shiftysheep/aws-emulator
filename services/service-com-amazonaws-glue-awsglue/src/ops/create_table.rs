@@ -18,10 +18,12 @@
 //! ([`crate::state::IcebergTableMarker`]) — AND the metadata file itself is written into
 //! Amazon S3 at exactly that location
 //! ([`crate::state::write_table_metadata`]), so a later read serves an Iceberg table a
-//! client, a table optimizer or an Iceberg-destination consumer can actually open. A create
-//! whose location the object store cannot take that metadata file at — a bucket it holds
-//! none of — registers NO table and is refused with `InvalidInputException`
-//! ([`crate::state::unwritable_metadata_location`]). A
+//! client, a table optimizer or an Iceberg-destination consumer can actually open. That write is
+//! made with the CALLER's own credentials, and after the catalog's own pre-conditions are settled
+//! but BEFORE the row is registered ([`crate::state::iceberg_metadata_write_authorization`]), so a
+//! create whose metadata file the object store would not write registers NO table and is refused
+//! with `InvalidInputException` carrying that store's own answer — the write it refused as
+//! unauthorized and the location naming a bucket it holds none of alike. A
 //! `TableInput` carrying a `ViewDefinition` still answers 501: a Glue view's dialect
 //! representations are a layer this slice does not keep.
 //!
@@ -470,11 +472,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let folded_table = crate::state::fold_name(&table_input.name);
         // An Iceberg table IS the object its `metadata_location` points at, so a create of
         // one has to write that object — "CreateTable for an Iceberg table must write its
-        // first metadata file". Whether the object store can take it at the location this
-        // table names is therefore decided BEFORE the row is registered: a location naming a
-        // bucket the store holds none of is refused with nothing registered, rather than
-        // answered with a catalog entry pointing at an object no reader could open
-        // ([`crate::state::unwritable_metadata_location`]).
+        // first metadata file". Whether the location NAMES an object of a bucket this store
+        // holds is decided here, before the row is registered and before the write is made:
+        // a location naming a bucket the store holds none of is refused with nothing
+        // registered, rather than answered with a catalog entry pointing at an object no
+        // reader could open ([`crate::state::unwritable_metadata_location`]). Whether the
+        // store will make the WRITE is decided by the write itself, below.
         if let Some((_, marker)) = iceberg_metadata.as_ref() {
             if let Some(message) = crate::state::unwritable_metadata_location(
                 ctx,
@@ -499,17 +502,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a principal any AWS rule renders into an IAM ARN.
         let created_by = crate::state::request_principal();
 
-        // The catalog's guard is held for THIS block alone and released at its end, so the
-        // metadata-object write that follows — a write to another service — is made with no
-        // lock of this one held.
-        let (database_name, stored_columns, registered_indexes) = {
+        // The catalog's OWN pre-conditions on this create, settled before the table's metadata
+        // object is written: the create lands in a database this catalog holds, under a name no
+        // table of it already holds, and inside both ceilings that bound how many tables may be
+        // held ([`catalog_landing_refusal`]). A create the catalog refuses writes nothing into
+        // the caller's bucket, so they are read here and not only under the guard that inserts
+        // the row. The guard is taken for this read alone and released again, because the write
+        // that follows reaches another service.
+        if let Some(refusal) = catalog_landing_refusal(
+            &state.lock(),
+            &region,
+            &catalog_id,
+            &input.database_name,
+            &folded_table,
+        ) {
+            return Err(refusal.into());
+        }
+
+        // The METADATA OBJECT of an Iceberg table, written at exactly the location the row
+        // about to be stored will point at — and written BEFORE that row exists, because the
+        // write is the caller's own: a caller the object store does not permit it to cannot
+        // have the file written, and a catalog row pointing at an object that was never
+        // written is a table nothing can open. So a write the store refuses registers NO
+        // table, and the refusal quotes what that store answered
+        // ([`crate::state::write_table_metadata`], which makes the write as the caller).
+        if let Some((location, marker)) = iceberg_metadata.as_ref() {
+            let document = crate::state::initial_table_metadata(
+                location,
+                &marker.format_version,
+                &crate::state::new_table_uuid(),
+                // The columns the definition about to be stored declares, which the metadata
+                // document's schema is built from.
+                &crate::state::definition_columns(table_input.storage_descriptor.as_ref()),
+                // "Key-value pairs of additional table properties and configuration settings
+                // for the Iceberg table" (`CreateIcebergTableInput$Properties`), which the
+                // document states over the properties a created table starts with.
+                iceberg_create.and_then(|create| create.properties.as_ref()),
+                created_at,
+            );
+            if let Err(answered) = crate::state::write_table_metadata(
+                &*self.engine,
+                ctx,
+                &region,
+                &marker.metadata_location,
+                &document,
+            )
+            .await
+            {
+                match answered {
+                    // The object store ANSWERED the write it did not make, so the metadata file
+                    // of this table is not there and no table is registered: the create is
+                    // refused with the sentence this service states for a metadata file it
+                    // could not write, quoting that answer.
+                    crate::state::MetadataWriteRefusal::NotWritten(refused) => {
+                        return Err(CreateTableErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    crate::state::messages::iceberg_metadata_not_written(&refused),
+                                ),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into())
+                    }
+                    // NOTHING answered the write, which establishes nothing about it — an
+                    // emulator assembled with no object store to ask is not this caller's fault
+                    // — so it refuses no create: the table is registered and the write that
+                    // could not be made is logged against it.
+                    crate::state::MetadataWriteRefusal::Unanswered(unanswered) => {
+                        ::tracing::warn!(
+                            operation = "CreateTable",
+                            table = %folded_table,
+                            metadata_location = %marker.metadata_location,
+                            %unanswered,
+                            "the Iceberg metadata object of this table could not be written"
+                        );
+                    }
+                }
+            }
+        }
+
+        // The catalog's guard is held for THIS block alone and released at its end, so nothing
+        // of another service is reached while a lock of this one is held.
+        let (database_name, registered_indexes) = {
             let mut store = state.lock();
-            // The store is resident memory and this create is reachable by any caller, so
-            // the number of records one process will hold is bounded, store-wide as well as
-            // per database. The store-wide answer is read BEFORE the parent database is
-            // borrowed, but used AFTER it is resolved, so a request naming a database that
-            // does not exist still gets the precise `EntityNotFoundException`.
-            let store_can_hold_another_table = store.can_store_table();
+            // The pre-conditions above, asked again under the guard that inserts the row: this
+            // guard was released for the metadata write, so a create that landed in between is
+            // caught here rather than overwriting what it stored.
+            if let Some(refusal) = catalog_landing_refusal(
+                &store,
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &folded_table,
+            ) {
+                return Err(refusal.into());
+            }
             // A database addressed by a RESOURCE LINK holds no tables of its own, so the
             // create lands in the database the link points at, followed exactly one hop
             // ([`crate::state::resource_links`]) — and a link whose target this catalog does
@@ -545,42 +633,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
 
-            if database.tables.contains_key(&folded_table) {
-                return Err(CreateTableErrorModeled::AlreadyExistsException(
-                    AlreadyExistsException {
-                        message: Some(crate::state::messages::TABLE_ALREADY_EXISTS.to_string()),
-                    },
-                )
-                .into());
-            }
-            if !store_can_hold_another_table {
-                return Err(
-                    CreateTableErrorModeled::ResourceNumberLimitExceededException(
-                        ResourceNumberLimitExceededException {
-                            message: Some(format!(
-                                "the Data Catalog already holds the maximum of {} tables",
-                                crate::state::MAX_STORED_TABLES
-                            )),
-                        },
-                    )
-                    .into(),
-                );
-            }
-            if !database.can_store_table() {
-                return Err(
-                    CreateTableErrorModeled::ResourceNumberLimitExceededException(
-                        ResourceNumberLimitExceededException {
-                            message: Some(format!(
-                                "Database {} already holds the maximum of {} tables",
-                                database.name,
-                                crate::state::MAX_TABLES_PER_DATABASE
-                            )),
-                        },
-                    )
-                    .into(),
-                );
-            }
-
             let database_name = database.name.clone();
             let mut entry = crate::state::TableEntry::from_input(
                 table_input,
@@ -598,55 +650,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // are there. The lock order is the catalog's store and then the records', which
             // is the order the read path takes them in too.
             let indexed_table = crate::service::partition_indexes::TableIndexKey::of(&entry);
-            // The columns the STORED definition declares, which the metadata document's
-            // schema is built from.
-            let stored_columns =
-                crate::state::definition_columns(entry.storage_descriptor.as_ref());
             database.tables.insert(folded_table.clone(), entry);
             let registered_indexes = partition_indexes.len();
             if let Some(records) = index_records {
                 records.lock().record(indexed_table, partition_indexes);
             }
-            (database_name, stored_columns, registered_indexes)
+            (database_name, registered_indexes)
         };
-        // The METADATA OBJECT of an Iceberg table, written at exactly the location the
-        // stored row's `metadata_location` points at: an Iceberg reader resolves that
-        // pointer, so a catalog row naming an object that does not exist is a table nothing
-        // can open. The write is made after the row is stored and outside the store's
-        // guard, because it is a write to ANOTHER service (the one object store this
-        // emulator holds) and the two locks are never held at once.
-        if let Some((location, marker)) = iceberg_metadata {
-            let document = crate::state::initial_table_metadata(
-                &location,
-                &marker.format_version,
-                &crate::state::new_table_uuid(),
-                &stored_columns,
-                // "Key-value pairs of additional table properties and configuration settings
-                // for the Iceberg table" (`CreateIcebergTableInput$Properties`), which the
-                // document states over the properties a created table starts with.
-                iceberg_create.and_then(|create| create.properties.as_ref()),
-                created_at,
-            );
-            if let Err(error) = crate::state::write_table_metadata(
-                ctx,
-                &region,
-                &marker.metadata_location,
-                &document,
-            )
-            .await
-            {
-                // The row is stored either way, which is what a client reading the catalog
-                // sees; what could not be written is the object, so that is what is
-                // reported.
-                ::tracing::warn!(
-                    operation = "CreateTable",
-                    table = %folded_table,
-                    metadata_location = %marker.metadata_location,
-                    %error,
-                    "the Iceberg metadata object of this table could not be written"
-                );
-            }
-        }
         ::tracing::info!(
             operation = "CreateTable",
             catalog_id = %catalog_id,
@@ -674,4 +684,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(CreateTableOutput {})
     }
+}
+
+/// What the CATALOG itself refuses this create for, read from the store the row would land in —
+/// or `None` where the catalog takes it.
+///
+/// The three pre-conditions a create has to satisfy whatever else it carries: the database it
+/// lands in is one this catalog holds, resolved through a resource link exactly one hop
+/// ([`crate::state::resource_links`]) so a link whose target this catalog does not hold creates
+/// nothing; the folded name it would take is one no table of that database already holds; and both
+/// ceilings that bound how many tables may be held — store-wide and per database — still have room
+/// for it. The store-wide answer is read BEFORE the parent database is borrowed and used after it
+/// is resolved, so a request naming a database that does not exist still earns the precise
+/// `EntityNotFoundException`.
+///
+/// Asked TWICE, which is why it is one function: once BEFORE an open-table-format create writes
+/// the table's Iceberg metadata object, so a create this catalog refuses writes no object into the
+/// caller's bucket, and once under the guard that inserts the row, because that guard is released
+/// for the cross-service write in between and a create that landed meanwhile must not be
+/// overwritten.
+///
+/// Call it with the store's guard held: it reads the store and writes nothing.
+fn catalog_landing_refusal(
+    store: &crate::state::ComAmazonawsGlueAwsglueState,
+    region: &str,
+    catalog_id: &str,
+    database_name: &str,
+    folded_table: &str,
+) -> Option<CreateTableErrorModeled> {
+    let store_can_hold_another_table = store.can_store_table();
+    let database = match store.database_through_link(region, catalog_id, database_name) {
+        Ok(database) => database,
+        Err(fault) => {
+            return Some(CreateTableErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(fault.message()),
+                    from_federation_source: None,
+                },
+            ))
+        }
+    };
+    if database.tables.contains_key(folded_table) {
+        return Some(CreateTableErrorModeled::AlreadyExistsException(
+            AlreadyExistsException {
+                message: Some(crate::state::messages::TABLE_ALREADY_EXISTS.to_string()),
+            },
+        ));
+    }
+    if !store_can_hold_another_table {
+        return Some(
+            CreateTableErrorModeled::ResourceNumberLimitExceededException(
+                ResourceNumberLimitExceededException {
+                    message: Some(format!(
+                        "the Data Catalog already holds the maximum of {} tables",
+                        crate::state::MAX_STORED_TABLES
+                    )),
+                },
+            ),
+        );
+    }
+    if !database.can_store_table() {
+        return Some(
+            CreateTableErrorModeled::ResourceNumberLimitExceededException(
+                ResourceNumberLimitExceededException {
+                    message: Some(format!(
+                        "Database {} already holds the maximum of {} tables",
+                        database.name,
+                        crate::state::MAX_TABLES_PER_DATABASE
+                    )),
+                },
+            ),
+        );
+    }
+    None
 }

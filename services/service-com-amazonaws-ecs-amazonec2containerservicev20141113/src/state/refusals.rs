@@ -2126,6 +2126,24 @@ pub fn lifecycle_hook_id(hook_type: &str, id: &str) -> String {
     )
 }
 
+/// How many hexadecimal digits the identifier segment of a `hookId` is written with.
+///
+/// The id of a lifecycle hook is one UNBROKEN token rather than the grouped UUID spelling
+/// this service writes its other generated ids in ([`uuid_from_sequence`]), and it is WIDER
+/// than that grouped form — which is what the recorded refusals of this operation show a
+/// well-formed `hookId` carrying ([`is_lifecycle_hook_identifier`], where the recorded ids
+/// wider than the grouped form are cited): a run of hexadecimal digits with no hyphen
+/// anywhere in it. What a client can rely on is that SHAPE
+/// ([`is_lifecycle_hook_id`]); the counter under it is what makes every hook of every rollout
+/// distinct.
+const LIFECYCLE_HOOK_IDENTIFIER_WIDTH: usize = 43;
+
+/// The identifier segment of ONE lifecycle hook's id: `sequence` spelled as a token of
+/// [`LIFECYCLE_HOOK_IDENTIFIER_WIDTH`] hexadecimal digits, with no hyphen in it.
+pub(super) fn lifecycle_hook_identifier(sequence: u64) -> String {
+    format!("{sequence:0width$x}", width = LIFECYCLE_HOOK_IDENTIFIER_WIDTH)
+}
+
 /// The `InvalidParameterException` message for a ROLLBACK asked for on a rollout that has
 /// no earlier service revision to roll back to.
 pub fn no_previous_service_revision_message(arn: &str) -> String {
@@ -2168,6 +2186,43 @@ pub(super) fn hook_rollback_reason() -> String {
     format!(
         "The {LIFECYCLE_HOOK_ACTION_ROLLBACK} action was taken on the paused lifecycle hook \
          of this service deployment."
+    )
+}
+
+/// The `reason` of the hook event published when the action `action` is taken on a paused
+/// lifecycle hook — the same sentence the rollback states, for whichever action was taken.
+pub(super) fn hook_action_reason(action: &str) -> String {
+    format!(
+        "The {action} action was taken on the paused lifecycle hook of this service \
+         deployment."
+    )
+}
+
+/// The `reason` of the hook event published when a rollout REACHES a `PAUSE` hook: the
+/// deployment is waiting for an action, which is the state `ContinueServiceDeployment`
+/// describes — "the deployment pauses and waits for an explicit action".
+pub(super) fn hook_awaiting_action_reason(deployment_id: &str, stage: &str) -> String {
+    format!(
+        "ECS deployment {deployment_id} is paused at the {stage} lifecycle stage and is \
+         waiting for an action to be taken on its lifecycle hook."
+    )
+}
+
+/// The `reason` of the hook event published when a rollout reaches an `AWS_LAMBDA` hook,
+/// whose function is invoked from that instant.
+pub(super) fn hook_running_reason(deployment_id: &str, stage: &str) -> String {
+    format!(
+        "ECS deployment {deployment_id} is running the lifecycle hook configured at the \
+         {stage} lifecycle stage."
+    )
+}
+
+/// The `reason` of the hook event published when a hook nobody resolved in time falls to its
+/// configured timeout action.
+pub(super) fn hook_timed_out_reason(action: &str) -> String {
+    format!(
+        "The lifecycle hook of this service deployment timed out, so the {action} timeout \
+         action was taken on it."
     )
 }
 

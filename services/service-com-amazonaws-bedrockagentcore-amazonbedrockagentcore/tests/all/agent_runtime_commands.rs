@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for `InvokeAgentRuntimeCommand`: `POST
-//! /runtimes/{agentRuntimeArn}/commands`, the call that performs a shell command line ON an
+//! /runtimes/{agentRuntimeArn}/commands`, the call that performs a command line ON an
 //! agent runtime and streams what it produced back.
 //!
 //! THE RULE under test: a command invocation is answered from what PERFORMING the command
-//! line produced in the runtime session it was sent to — the lines the shell wrote to each of
+//! line produced in the runtime session it was sent to — the lines it wrote to each of
 //! its two streams, the status it exited with, and `COMPLETED` or `TIMED_OUT` depending on
 //! whether the runtime had to end it for passing the time the invocation allowed — and the
 //! runtime it is sent to is resolved against the plane that OWNS agent runtimes first, so an
@@ -13,9 +13,15 @@
 //! deployment nothing here can run are each refused in their own modelled class instead of
 //! being answered with output nothing produced.
 //!
+//! The line itself is an ARGUMENT VECTOR and not shell text: its words name the program the
+//! runtime runs and that program's arguments, with no implicit shell, so a parameter or an
+//! operator inside a word is the characters it is written with and a caller that wants a
+//! shell's evaluation names one (`/bin/sh -c '<program>'`).
+//!
 //! The rows span what the rule generalises over: the FORM of the command (a write to
-//! standard output, a read of the deployment's environment, a pipeline, a command that
-//! fails, an explicit `/bin/sh -c` script, one the runtime ends for time), WHICH stream it
+//! standard output, a word spelling a parameter, a word carrying an operator, a command that
+//! fails, one naming no executable at all, an explicit `/bin/sh -c` script and a pipeline
+//! inside one, one the runtime ends for time), WHICH stream it
 //! wrote to, whether the invocation named a session of its own, and which pre-condition a
 //! refused call broke — a command naming a program the runtime has none of and an allowance
 //! outside the published range among them.
@@ -381,7 +387,7 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
         },
         Row {
             case: "a command reading the environment the deployment configures",
-            command: "echo \"$AGENT_STAGE\"",
+            command: "/bin/sh -c 'echo \"$AGENT_STAGE\"'",
             timeout: None,
             stdout: "probe\n",
             wrote_errors: false,
@@ -389,12 +395,47 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
             status: agentcore::state::COMMAND_COMPLETED,
         },
         Row {
+            // The SAME line with no shell in it: the words are an argument vector, so the
+            // parameter is the characters it is written with and nothing expands it.
+            case: "a command whose argument spells a parameter",
+            command: "echo \"$AGENT_STAGE\"",
+            timeout: None,
+            stdout: "$AGENT_STAGE\n",
+            wrote_errors: false,
+            exit_code: 0,
+            status: agentcore::state::COMMAND_COMPLETED,
+        },
+        Row {
             case: "a pipeline of two commands",
-            command: "printf 'b\\na\\n' | sort",
+            command: "/bin/sh -c 'printf \"b\\na\\n\" | sort'",
             timeout: Some(60),
             stdout: "a\nb\n",
             wrote_errors: false,
             exit_code: 0,
+            status: agentcore::state::COMMAND_COMPLETED,
+        },
+        Row {
+            // The operators of the same line with no shell in it: they are words of the
+            // vector, so `sort` is an ARGUMENT of the program and no second command runs.
+            case: "a command whose words carry a pipe operator",
+            command: "echo a '|' sort",
+            timeout: Some(60),
+            stdout: "a | sort\n",
+            wrote_errors: false,
+            exit_code: 0,
+            status: agentcore::state::COMMAND_COMPLETED,
+        },
+        Row {
+            // One character, and it names one of the shell's own special built-ins: nothing in
+            // the runtime is executable under that name, so the line did not run — a
+            // diagnostic on standard error, nothing on standard output, and the stream closes
+            // COMPLETED on a non-zero status.
+            case: "a one-character command naming a shell built-in",
+            command: ":",
+            timeout: Some(60),
+            stdout: "",
+            wrote_errors: true,
+            exit_code: 1,
             status: agentcore::state::COMMAND_COMPLETED,
         },
         Row {
@@ -449,7 +490,7 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
         },
         Row {
             case: "a command whose own waits pass the time the invocation allows it",
-            command: "echo before; sleep 600; echo after",
+            command: "/bin/sh -c 'echo before; sleep 600; echo after'",
             timeout: Some(1),
             stdout: "before\n",
             wrote_errors: false,
@@ -464,7 +505,7 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
             // no member for one), and how long this call spent answering is the caller's
             // concern rather than the command's result.
             case: "a command whose own waits stay inside the time it is allowed",
-            command: "echo before; sleep 600; echo after",
+            command: "/bin/sh -c 'echo before; sleep 600; echo after'",
             timeout: Some(3_600),
             stdout: "before\nafter\n",
             wrote_errors: false,
@@ -536,7 +577,7 @@ async fn the_working_tree_belongs_to_the_session_the_command_ran_in() {
         &runtime,
         None,
         Some(session),
-        json!({"command": "echo written-by-the-first-command > notes.txt"}),
+        json!({"command": "/bin/sh -c 'echo written-by-the-first-command > notes.txt'"}),
     )
     .await;
     let answered = served("the first command of the session", &wrote);
@@ -613,7 +654,7 @@ async fn a_stopped_session_is_not_revived_by_a_later_command() {
         &runtime,
         None,
         Some(session),
-        json!({"command": "echo held-by-the-stopped-session > notes.txt"}),
+        json!({"command": "/bin/sh -c 'echo held-by-the-stopped-session > notes.txt'"}),
     )
     .await;
     let answered = served("the command of the session that is stopped next", &wrote);
@@ -870,7 +911,7 @@ async fn a_command_naming_a_program_the_runtime_has_none_of_is_refused_with_424(
         &runtime,
         None,
         Some(session),
-        json!({"command": "echo held-by-the-session > notes.txt"}),
+        json!({"command": "/bin/sh -c 'echo held-by-the-session > notes.txt'"}),
     )
     .await;
     assert_eq!(
@@ -1100,7 +1141,7 @@ async fn a_command_runs_the_interpreter_its_runtimes_container_provides() {
         },
         Interpreted {
             case: "a program read on standard input",
-            command: "python3 - <<'PROGRAM'\nprint('read-on-stdin')\nPROGRAM\n",
+            command: "/bin/sh -c 'python3 - <<PROGRAM\nprint(\"read-on-stdin\")\nPROGRAM\n'",
             stdout: "read-on-stdin\n",
             exit_code: 0,
             events: &["contentStart", "contentDelta", "contentStop"],
@@ -1108,8 +1149,8 @@ async fn a_command_runs_the_interpreter_its_runtimes_container_provides() {
         },
         Interpreted {
             case: "a program held as a file of the session's filesystem",
-            command: "printf '%s\\n' \"print('from-a-file')\" > /tmp/program.py && python3 \
-                      /tmp/program.py",
+            command: "/bin/sh -c \"printf '%s\\n' \\\"print('from-a-file')\\\" > \
+                      /tmp/program.py && python3 /tmp/program.py\"",
             stdout: "from-a-file\n",
             exit_code: 0,
             events: &["contentStart", "contentDelta", "contentStop"],
@@ -1125,7 +1166,8 @@ async fn a_command_runs_the_interpreter_its_runtimes_container_provides() {
         },
         Interpreted {
             case: "a program reading the stage before it in a pipeline",
-            command: "echo piped | python3 -c 'import sys; print(sys.stdin.read().strip())'",
+            command: "/bin/sh -c \"echo piped | python3 -c 'import sys; \
+                      print(sys.stdin.read().strip())'\"",
             stdout: "piped\n",
             exit_code: 0,
             events: &["contentStart", "contentDelta", "contentStop"],
@@ -1225,5 +1267,208 @@ async fn a_command_runs_the_interpreter_its_runtimes_container_provides() {
          {} with {:?}",
         refused.status,
         refused.json()
+    );
+}
+
+/// RULE: every byte a command wrote travels on the stream — the `stdout` of the increments
+/// together is the whole of what the command produced, whatever it comes to and whatever lines
+/// it arrives in — and the stream still opens with `contentStart` and closes with the
+/// `contentStop` carrying the status the command exited with.
+///
+/// The rows span the sizes the rule generalises over: a block of a few bytes, one past the
+/// longest line a log of this emulator carries, and one past the block a read of a character
+/// device would otherwise have stopped at. A command that wrote NOTHING carries no increment at
+/// all, which is the row that keeps the rule from being "always send one".
+#[tokio::test]
+async fn a_commands_whole_output_travels_on_the_stream() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "outputSizeProbe", code_artifact()).await;
+
+    // (case, how many bytes the command writes, the chunk events the answer carries)
+    let rows: [(&str, usize, &[&str]); 4] = [
+        (
+            "nothing at all",
+            0,
+            &["contentStart", "contentStop"],
+        ),
+        (
+            "a few bytes",
+            64,
+            &["contentStart", "contentDelta", "contentStop"],
+        ),
+        (
+            "a block past the longest line a log carries",
+            512 * 1024,
+            &["contentStart", "contentDelta", "contentStop"],
+        ),
+        (
+            "a block past one device read",
+            1_000_000,
+            &["contentStart", "contentDelta", "contentStop"],
+        ),
+    ];
+    for (index, (case, bytes, events)) in rows.into_iter().enumerate() {
+        // One session per row, so what a row is answered is its own command's doing.
+        let session = format!("command-output-size-session-{index:0>10}");
+        let call = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(&session),
+            json!({
+                "command": format!("/bin/sh -c 'head -c {bytes} /dev/zero | tr \"\\0\" a'"),
+                "timeout": 600,
+            }),
+        )
+        .await;
+        let answered = served(case, &call);
+        assert_eq!(
+            (answered.stdout.len(), answered.exit_code, answered.status.as_str()),
+            (bytes, 0, agentcore::state::COMMAND_COMPLETED),
+            "case {case:?}: expected {bytes} bytes and a completed success, got {} bytes / exit \
+             {} / {:?} with {:?}",
+            answered.stdout.len(),
+            answered.exit_code,
+            answered.status,
+            answered.stderr
+        );
+        assert!(
+            answered.stdout.bytes().all(|byte| byte == b'a'),
+            "case {case:?}: expected the stream to carry the bytes the command wrote"
+        );
+        let carried = chunk_events(case, &call);
+        assert_eq!(
+            carried, events,
+            "case {case:?}: expected the chunk events {events:?}, got {carried:?}"
+        );
+    }
+}
+
+/// One frame of a served stream: its `:message-type`, the member it carries and its payload —
+/// read the way an SDK's decoder reads them, which is what tells an in-band EXCEPTION from an
+/// event of the command.
+type Frame = (String, String, Value);
+
+/// The frames of `body`, including the exception ones [`decode_frames`] refuses.
+fn frames_of(case: &str, body: &[u8]) -> Vec<Frame> {
+    let mut buffer = bytes::Bytes::copy_from_slice(body);
+    let mut decoded = Vec::new();
+    while !buffer.is_empty() {
+        let message = read_message_from(&mut buffer).unwrap_or_else(|error| {
+            panic!("case {case:?}: the body must decode as event-stream frames: {error}")
+        });
+        let header = |name: &str| {
+            message
+                .headers()
+                .iter()
+                .find(|header| header.name().as_str() == name)
+                .map(|header| match header.value() {
+                    HeaderValue::String(value) => value.as_str().to_string(),
+                    other => format!("{other:?}"),
+                })
+        };
+        decoded.push((
+            header(":message-type").unwrap_or_default(),
+            header(":event-type")
+                .or_else(|| header(":exception-type"))
+                .unwrap_or_default(),
+            serde_json::from_slice(message.payload()).unwrap_or(Value::Null),
+        ));
+    }
+    decoded
+}
+
+/// RULE: a command whose output comes to more than one answer may carry is not delivered: the
+/// invocation itself is served, so the runtime reports what it could not deliver IN BAND — the
+/// stream opens, carries the modelled `runtimeClientError` member framed as an exception, and
+/// closes with no `contentStop`, because the output is what could not be delivered. The
+/// sentence states the total the run came to beside the published maximum.
+///
+/// One byte decides it, which is the point: the row below the cap is served as a stream of its
+/// own output (the table above covers the sizes), and the row one byte past it is refused.
+#[tokio::test]
+async fn a_command_past_the_response_cap_is_refused_on_the_stream_it_opened() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "responseCapProbe", code_artifact()).await;
+    let case = "a run one byte past the published maximum";
+    // The published maximum this plane delivers, and one byte more than it.
+    let cap = agentcore::state::MAX_RESPONSE_BYTES;
+    let bytes = cap + 1;
+
+    let call = invoke_command(
+        &router,
+        &runtime,
+        None,
+        Some("command-response-cap-session-0123"),
+        json!({
+            "command": format!("/bin/sh -c 'head -c {bytes} /dev/zero | tr \"\\0\" a'"),
+            "timeout": 600,
+        }),
+    )
+    .await;
+    assert_eq!(
+        call.status,
+        200,
+        "case {case:?}: the invocation itself is served, got {} with {:?}",
+        call.status,
+        String::from_utf8_lossy(&call.body)
+    );
+    assert_eq!(
+        call.media_type(),
+        EVENT_STREAM,
+        "case {case:?}: expected an event-stream body, got {:?}",
+        call.header("content-type")
+    );
+    let frames = frames_of(case, &call.body);
+    let carried: Vec<(&str, &str)> = frames
+        .iter()
+        .map(|(message_type, member, _)| (message_type.as_str(), member.as_str()))
+        .collect();
+    assert_eq!(
+        carried,
+        vec![("event", CHUNK), ("exception", "runtimeClientError")],
+        "case {case:?}: expected the stream to open and then carry the refusal, got {frames:?}"
+    );
+    assert!(
+        frames[0].2.get("contentStart").is_some(),
+        "case {case:?}: the stream opens the way every served one does, got {:?}",
+        frames[0].2
+    );
+    assert_eq!(
+        frames[1].2.get("message").and_then(Value::as_str),
+        Some(
+            format!(
+                "Total response size of {bytes} bytes exceeds the maximum allowed size of {cap} \
+                 bytes"
+            )
+            .as_str()
+        ),
+        "case {case:?}: expected the refusal to state the run's own total, got {:?}",
+        frames[1].2
+    );
+    assert!(
+        frames
+            .iter()
+            .all(|(_, _, payload)| payload.get("contentStop").is_none()),
+        "case {case:?}: the output is what could not be delivered, so nothing closes it, got \
+         {frames:?}"
+    );
+
+    // The session the refused command ran in is still usable: the command RAN, and the next
+    // command of that session is served.
+    let after = invoke_command(
+        &router,
+        &runtime,
+        None,
+        Some("command-response-cap-session-0123"),
+        json!({"command": "echo after", "timeout": 30}),
+    )
+    .await;
+    let answered = served("a command after the refusal", &after);
+    assert_eq!(
+        (answered.stdout.as_str(), answered.exit_code),
+        ("after\n", 0),
+        "case \"a command after the refusal\": expected the session to stay usable, got {:?}",
+        answered.stdout
     );
 }

@@ -302,11 +302,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.user_profile_name,
                 single_sign_on_user_identifier: input.single_sign_on_user_identifier,
                 single_sign_on_user_value: input.single_sign_on_user_value,
-                // The settings the create carried, VERBATIM: `UserSettings` is an optional
-                // input the caller states and the model gives it and its members no default,
-                // so a create that named none stores none and a reader reports no member
-                // rather than a collection nobody asked for.
-                user_settings: input.user_settings,
+                // The settings the create carried, with the one member SageMaker resolves for
+                // a PROFILE filled in ([`crate::state::resolved_user_settings`]): a profile
+                // whose create named no `AutoMountHomeEFS` follows its domain, which is what
+                // `DefaultAsDomain` says, so every read of the profile reports the setting it
+                // carries. Every other member is the caller's and is stored verbatim.
+                user_settings: Some(crate::state::resolved_user_settings(
+                    input.user_settings.unwrap_or_default(),
+                )),
                 home_efs_file_system_uid,
                 tags: input.tags.unwrap_or_default(),
                 // Nothing has signed in as this profile yet, so it holds no presigned-URL

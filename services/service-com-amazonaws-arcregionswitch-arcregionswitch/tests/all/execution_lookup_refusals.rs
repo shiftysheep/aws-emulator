@@ -268,6 +268,71 @@ async fn a_stored_plan_without_that_execution_is_refused_about_the_execution() {
     }
 }
 
+/// A pair this emulator SERVED stops resolving the moment its plan goes: the id of an
+/// execution that really ran is answered about the PLAN once the plan it ran against is
+/// deleted, since the plan the request names is the resource that is gone.
+#[tokio::test]
+async fn an_execution_whose_plan_was_deleted_is_refused_about_the_plan() {
+    let emulator = Emulator::new();
+    let case = "an execution of a plan deleted after the execution ended";
+    let plan_arn = plan_with_steps(
+        &emulator,
+        case,
+        "lookup-dropped",
+        vec![approval_step("Approve")],
+    )
+    .await;
+    let execution_id = start_execution(&emulator, case, &plan_arn, REGION).await;
+
+    // While the plan is stored, the pair addresses something and both reads serve it.
+    for operation in ["GetPlanExecution", "ListPlanExecutionEvents"] {
+        let (status, served) = emulator
+            .call(
+                operation,
+                &json!({"planArn": plan_arn, "executionId": execution_id}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {operation} expected 200 while the plan is stored, got {status} \
+             with {served}"
+        );
+    }
+
+    // An execution still running holds its plan, so it is canceled first — a canceled
+    // execution has ended and releases it — and the plan is then deleted.
+    let (status, canceled) = emulator
+        .call(
+            "CancelPlanExecution",
+            &json!({"planArn": plan_arn, "executionId": execution_id}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CancelPlanExecution expected 200, got {status} with {canceled}"
+    );
+    let (status, deleted) = emulator
+        .call("DeletePlan", &json!({"arn": plan_arn}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DeletePlan expected 200, got {status} with {deleted}"
+    );
+
+    // The same pair, now unresolvable at its FIRST part: every operation that takes it
+    // answers the plan sentence, not the execution sentence its own id would render.
+    for operation in PAIR_OPERATIONS {
+        assert_plan_not_found(
+            &emulator,
+            "the id of a real execution of a deleted plan",
+            operation,
+            &plan_arn,
+            &execution_id,
+        )
+        .await;
+    }
+}
+
 /// The crate's own reading of the rule, straight from the store the handlers read: which
 /// miss a pair resolves to, and the sentence each miss renders.
 #[tokio::test]

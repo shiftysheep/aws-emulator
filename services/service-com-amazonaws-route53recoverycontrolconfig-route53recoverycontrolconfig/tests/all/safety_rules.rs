@@ -30,7 +30,10 @@
 //!   routing control the rule references is deletable while the rule is there;
 //! * a cluster is only deletable once the safety rules scoped to its control panels are
 //!   gone — the rules of the default control panel, which is removed with the cluster,
-//!   included.
+//!   included;
+//! * every delete a safety rule blocks states the SAME dependent sentence, whichever
+//!   resource it addresses: the control panel the rules are scoped to, the cluster whose
+//!   panels hold them, or the routing control they name.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -1081,11 +1084,23 @@ async fn a_deleted_safety_rule_is_gone_and_blocks_its_panel_until_it_is() {
     );
 }
 
+/// The members of a new rule that name a routing control, by kind
+/// (`smithy_query(query="shape",shape="NewAssertionRule,NewGatingRule")`): a rule
+/// EVALUATES controls through `AssertedControls`, and GATES them through `GatingControls`
+/// and `TargetControls`.
+const ASSERTED_CONTROLS: &str = "AssertedControls";
+const GATING_CONTROLS: &str = "GatingControls";
+const TARGET_CONTROLS: &str = "TargetControls";
+
 /// A `CreateSafetyRule` body of either kind, scoped to `panel_arn` and naming `controls` —
 /// which a rule of either kind may name none of, because neither
 /// `NewAssertionRule$AssertedControls` nor `NewGatingRule$GatingControls`/`TargetControls`
 /// carries a length constraint
 /// (`smithy_query(query="shape",shape="NewAssertionRule,NewGatingRule")`).
+///
+/// `names_control` picks WHICH of those members carries `controls`: `None` puts them under
+/// every control member the kind has, and naming one of them leaves the other member of a
+/// gating rule empty — which is how a case says the way its rule reaches a routing control.
 fn new_rule_body(
     kind: &str,
     panel_arn: &str,
@@ -1093,11 +1108,19 @@ fn new_rule_body(
     config: Value,
     controls: &[String],
     wait_period_ms: i32,
+    names_control: Option<&str>,
 ) -> Value {
+    let named = |member: &str| -> Vec<String> {
+        if names_control.is_none_or(|chosen| chosen == member) {
+            controls.to_vec()
+        } else {
+            Vec::new()
+        }
+    };
     if kind == "ASSERTION" {
         json!({
             "AssertionRule": {
-                "AssertedControls": controls,
+                "AssertedControls": named(ASSERTED_CONTROLS),
                 "ControlPanelArn": panel_arn,
                 "Name": name,
                 "RuleConfig": config,
@@ -1108,10 +1131,10 @@ fn new_rule_body(
         json!({
             "GatingRule": {
                 "ControlPanelArn": panel_arn,
-                "GatingControls": controls,
+                "GatingControls": named(GATING_CONTROLS),
                 "Name": name,
                 "RuleConfig": config,
-                "TargetControls": controls,
+                "TargetControls": named(TARGET_CONTROLS),
                 "WaitPeriodMs": wait_period_ms
             }
         })
@@ -1251,6 +1274,7 @@ async fn a_cluster_is_not_deletable_while_its_panels_still_hold_safety_rules() {
                 rule_config(case.rule_type, case.inverted, case.threshold),
                 &control_arns,
                 case.wait_period_ms,
+                None,
             );
             let (status, created) = create_rule(&router, body).await;
             assert_eq!(
@@ -1392,5 +1416,216 @@ async fn a_cluster_is_not_deletable_while_its_panels_still_hold_safety_rules() {
                 "case {label}: expected the not-found sentence for {arn}, got {actual:?}"
             );
         }
+    }
+}
+
+/// One row of the safety-rule dependent refusal: the fixture to build, which resource the
+/// delete addresses, and the kind of resource its refusal names.
+struct DependentCase {
+    label: &'static str,
+    /// `"ASSERTION"` or `"GATING"` — the member of `Rule` this kind fills.
+    kind: &'static str,
+    rule_type: &'static str,
+    /// How many rules of that kind the control panel holds.
+    rules: usize,
+    /// The member those rules name the panel's one routing control under, or `None` for
+    /// rules that name no control at all.
+    names_control: Option<&'static str>,
+    /// Which resource the delete addresses: `"cluster"`, `"controlpanel"` or
+    /// `"routingcontrol"`.
+    addressed: &'static str,
+    /// The resource its refusal states, in the title case the sentence writes it with.
+    resource: &'static str,
+}
+
+/// RULE: every delete this service refuses because safety rules still depend on the
+/// resource it addresses states ONE sentence — the shared cannot-delete sentence with the
+/// safety rules as the dependents — whichever resource that is: the control panel the
+/// rules are scoped to, the cluster whose control panels hold them, or the routing control
+/// they name. Once those rules are gone the same delete succeeds, so the refusal is about
+/// the rules and nothing else.
+#[tokio::test]
+async fn every_delete_a_safety_rule_blocks_states_the_one_dependent_sentence() {
+    let router = router();
+
+    // Rows differ along which resource the delete addresses, the kind and configuration of
+    // the depending rules, how many of them there are, and — for a routing control — which
+    // member of the rule reaches it.
+    let cases: &[DependentCase] = &[
+        DependentCase {
+            label: "a control panel holding one assertion rule",
+            kind: "ASSERTION",
+            rule_type: "ATLEAST",
+            rules: 1,
+            names_control: None,
+            addressed: "controlpanel",
+            resource: "Control Panel",
+        },
+        DependentCase {
+            label: "a control panel holding three gating rules",
+            kind: "GATING",
+            rule_type: "OR",
+            rules: 3,
+            names_control: None,
+            addressed: "controlpanel",
+            resource: "Control Panel",
+        },
+        DependentCase {
+            label: "a cluster whose default panel holds one gating rule",
+            kind: "GATING",
+            rule_type: "AND",
+            rules: 1,
+            names_control: None,
+            addressed: "cluster",
+            resource: "Cluster",
+        },
+        DependentCase {
+            label: "a cluster whose default panel holds two assertion rules",
+            kind: "ASSERTION",
+            rule_type: "ATLEAST",
+            rules: 2,
+            names_control: None,
+            addressed: "cluster",
+            resource: "Cluster",
+        },
+        DependentCase {
+            label: "a routing control an assertion rule evaluates",
+            kind: "ASSERTION",
+            rule_type: "ATLEAST",
+            rules: 1,
+            names_control: Some(ASSERTED_CONTROLS),
+            addressed: "routingcontrol",
+            resource: "Routing Control",
+        },
+        DependentCase {
+            label: "a routing control a gating rule gates",
+            kind: "GATING",
+            rule_type: "OR",
+            rules: 1,
+            names_control: Some(GATING_CONTROLS),
+            addressed: "routingcontrol",
+            resource: "Routing Control",
+        },
+        DependentCase {
+            label: "a routing control a gating rule targets",
+            kind: "GATING",
+            rule_type: "OR",
+            rules: 2,
+            names_control: Some(TARGET_CONTROLS),
+            addressed: "routingcontrol",
+            resource: "Routing Control",
+        },
+    ];
+
+    for (index, case) in cases.iter().enumerate() {
+        let label = case.label;
+        let fixture = format!("dependent-{index}");
+
+        // A cluster row has to be refused for its RULES rather than for a panel or a
+        // control it still owns, so its rules live in the default control panel the
+        // cluster is removed together with and name no routing control.
+        let (cluster_arn, panel_arn, controls) = if case.addressed == "cluster" {
+            let cluster =
+                create_cluster(&router, json!({ "ClusterName": format!("{fixture}-cluster") }))
+                    .await;
+            let cluster_arn = cluster["ClusterArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let panel_arn = default_control_panel_arn(&router, &cluster_arn).await;
+            (cluster_arn, panel_arn, Vec::new())
+        } else {
+            let (panel_arn, controls) = panel_with_controls(
+                &router,
+                &fixture,
+                usize::from(case.names_control.is_some()),
+            )
+            .await;
+            (String::new(), panel_arn, controls)
+        };
+
+        let member = if case.kind == "ASSERTION" {
+            "AssertionRule"
+        } else {
+            "GatingRule"
+        };
+        let mut rule_arns: Vec<String> = Vec::new();
+        for n in 0..case.rules {
+            let (status, created) = create_rule(
+                &router,
+                new_rule_body(
+                    case.kind,
+                    &panel_arn,
+                    &format!("{fixture}-rule-{n}"),
+                    rule_config(case.rule_type, false, 1),
+                    &controls,
+                    5000,
+                    case.names_control,
+                ),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {label}: expected CreateSafetyRule 200, got {status} {created:?}"
+            );
+            rule_arns.push(
+                created[member]["SafetyRuleArn"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+
+        let path = match case.addressed {
+            "cluster" => format!("/cluster/{}", enc(&cluster_arn)),
+            "controlpanel" => format!("/controlpanel/{}", enc(&panel_arn)),
+            _ => format!("/routingcontrol/{}", enc(&controls[0])),
+        };
+
+        let (status, refused) = call(&router, "DELETE", &path, None).await;
+        assert_eq!(
+            status, 400,
+            "case {label}: expected 400, got {status} {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {label}: expected ValidationException, got {refused:?}"
+        );
+        let actual = message(&refused);
+        assert_eq!(
+            actual,
+            cannot_delete(case.resource, "Safety Rules"),
+            "case {label}: expected the cannot-delete sentence naming the safety rules, got \
+             {actual:?}"
+        );
+
+        // The refusal left the tree alone: every rule that blocked it is still served.
+        for arn in &rule_arns {
+            let (status, read) =
+                call(&router, "GET", &format!("/safetyrule/{}", enc(arn)), None).await;
+            assert_eq!(
+                status, 200,
+                "case {label} after the refusal: expected {arn} to still be served, got \
+                 {status} {read:?}"
+            );
+        }
+
+        // With the rules gone, the very same delete succeeds — so what it was refused for
+        // is the rules.
+        for arn in &rule_arns {
+            let (status, deleted) =
+                call(&router, "DELETE", &format!("/safetyrule/{}", enc(arn)), None).await;
+            assert_eq!(
+                status, 200,
+                "case {label}: expected DeleteSafetyRule 200 for {arn}, got {status} \
+                 {deleted:?}"
+            );
+        }
+        let (status, deleted) = call(&router, "DELETE", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {label} once no rule depends on it: expected 200, got {status} {deleted:?}"
+        );
     }
 }

@@ -22,8 +22,11 @@
 //!   step that choice names ([`runbook::holds`]) — the whole of what that action does;
 //! * `aws:sleep` waits out the span its `Duration` names, or until the instant its
 //!   `Timestamp` names, read with the one ISO 8601 reading this emulator has
-//!   (`service_common::iso8601_span`), and the step is reported `InProgress` until that
-//!   instant has passed;
+//!   (`service_common::iso8601_span`). That wait is the EXECUTION's own clock: nothing
+//!   outside it can change what it comes to, so a wait inside [`OWN_CLOCK_HORIZON`] is carried
+//!   as soon as the walk is asked ([`AutomationExecutionRecord::materialize_due`]) rather than
+//!   holding the automation back in host time, and a longer one — a wait a client watches —
+//!   leaves the step `InProgress` until that instant has passed;
 //! * `aws:changeInstanceState` brings the Amazon EC2 instances its `InstanceIds` name to
 //!   the state its `DesiredState` asks for, by calling THAT service — the instance is its
 //!   resource and the transition is its own — and the step is reported `InProgress` until
@@ -58,7 +61,11 @@
 //! A step that declares a `timeoutSeconds` is held to it whatever it is waiting for: the
 //! window opens when the step does and a step still running when it closes ends `TimedOut`,
 //! which ends the execution `TimedOut` when that step is critical
-//! ([`AutomationExecutionRecord::time_out_step`]). A step that declares a `maxAttempts` is
+//! ([`AutomationExecutionRecord::time_out_step`]). The window is the step's OWN, so a step
+//! waiting on nothing but its own clock is held to it on the execution's own clock — a wait
+//! longer than the window the runbook gave it ends `TimedOut` as soon as the walk is asked,
+//! and one that fits inside it ends `Success` — while a step waiting for another party is held
+//! to it in host time. A step that declares a `maxAttempts` is
 //! given that many TRIES of its action: a try that fails does not fail the step while another
 //! is left, so the walk runs its action again
 //! ([`AutomationExecutionRecord::retry_failed_step`]) and the step is failed only once its
@@ -432,6 +439,29 @@ pub const ACTION_CLAIM_LEASE: Duration = Duration::from_secs(120);
 /// allows for every record an execution may hold ([`MAX_STEP_RECORDS`]) beside the entries
 /// a runbook's own steps make.
 pub const MAX_STEP_ENTRIES: usize = MAX_STEP_RECORDS + runbook::MAX_RUNBOOK_STEPS * 2;
+
+/// How many instants of its OWN one execution's walk is carried over in one pass
+/// ([`AutomationExecutionRecord::materialize_due`]).
+///
+/// A step the execution's own clock decides costs at most two of them: the instant the step
+/// opens at, and the instant its own wait is due or its own window closes at. So the bound on
+/// how many steps one walk enters ([`MAX_STEP_ENTRIES`]) bounds these too, and a runbook whose
+/// steps are all its own to decide is carried to its end inside one pass however many of them
+/// it declares.
+pub const MAX_OWN_CLOCK_INSTANTS: usize = MAX_STEP_ENTRIES * 2;
+
+/// How far ahead of the host's clock one execution's own clock may run
+/// ([`AutomationExecutionRecord::materialize_due`]).
+///
+/// CHOSEN, and the one bound on the walk's own clock: longer than the spans a runbook bounds a
+/// STEP by — the pickup this emulator owes a start ([`PICKUP_DELAY`]) and the windows a
+/// `timeoutSeconds` gives a step, which Systems Manager's own runbooks state in seconds and
+/// tens of seconds — so an outcome those decide is reported as soon as it is decided, and
+/// shorter than the waits a runbook holds an automation at for a client to act on (a pause of
+/// minutes, a wait for an operator), which are spans a client WATCHES and so are spent in host
+/// time, leaving the automation running at that step for a caller to stop, signal or read it
+/// standing there.
+pub const OWN_CLOCK_HORIZON: Duration = Duration::from_secs(120);
 
 /// How many step execution records ONE execution holds.
 ///
@@ -1150,6 +1180,20 @@ impl StepExecutionRecord {
     }
 }
 
+/// The map an automation execution's parameters, and ONE entry of a start's `TargetMaps`,
+/// are held in: one whose iteration follows the order its entries were inserted in.
+///
+/// The entries are inserted in the order the REQUEST wrote them — the framework's streaming
+/// request reader hands a map's entries over in the order the body carries them — so holding
+/// them this way is what carries that order through this store and out again: "the key-value
+/// map of execution parameters, which were supplied when calling StartAutomationExecution"
+/// (`AutomationExecution$Parameters`) is reported in the order it was supplied in, and a child
+/// of a rate-controlled start reports the parameters one `TargetMaps` entry bound in that
+/// entry's own key order. A map ordered by hash loses that order and serializes a different
+/// one per map, so two reads of one run, and two children of one start, would not agree.
+/// RECORDED BEHAVIOUR.
+pub type ParameterMap = ::indexmap::IndexMap<String, Vec<String>>;
+
 /// ONE unit a rate-controlled start fans the runbook out over: the child execution that
 /// start begins for it, and the parameters that child runs with.
 ///
@@ -1176,8 +1220,9 @@ pub struct FanOutUnit {
     /// the fan-out ([`target_map_unit_name`]) where a target map bound several parameters at
     /// once and so left no single value to name it by.
     pub name: String,
-    /// The runbook parameters this unit binds, and the values it binds them to.
-    pub bindings: BTreeMap<String, Vec<String>>,
+    /// The runbook parameters this unit binds, and the values it binds them to, in the order
+    /// the start named them ([`ParameterMap`]).
+    pub bindings: ParameterMap,
 }
 
 /// The units a start fans the runbook out over ([`FanOutUnit`]), in the order the start
@@ -1190,7 +1235,7 @@ pub struct FanOutUnit {
 pub fn fan_out_units(
     target_parameter_name: Option<&str>,
     resolved_target_values: &[String],
-    target_maps: &[::std::collections::HashMap<String, Vec<String>>],
+    target_maps: &[ParameterMap],
 ) -> Vec<FanOutUnit> {
     let mut units: Vec<FanOutUnit> = resolved_target_values
         .iter()
@@ -1198,13 +1243,15 @@ pub fn fan_out_units(
             name: value.clone(),
             bindings: target_parameter_name
                 .map(|name| {
-                    BTreeMap::from([(name.to_string(), vec![value.clone()])])
+                    ParameterMap::from_iter([(name.to_string(), vec![value.clone()])])
                 })
                 .unwrap_or_default(),
         })
         .collect();
     for (position, map) in target_maps.iter().enumerate() {
-        let bindings: BTreeMap<String, Vec<String>> = map
+        // The entry's own key order is the order the child that runs for it binds those
+        // parameters in, so the map is copied entry by entry rather than re-keyed.
+        let bindings: ParameterMap = map
             .iter()
             .map(|(parameter, values)| (parameter.clone(), values.clone()))
             .collect();
@@ -1249,8 +1296,9 @@ pub struct AutomationExecutionRecord {
     /// An `ExecutionMode` value.
     pub mode: String,
     /// "The key-value map of execution parameters, which were supplied when calling
-    /// StartAutomationExecution" — the start's own values, ordered so two reads agree.
-    pub supplied_parameters: BTreeMap<String, Vec<String>>,
+    /// StartAutomationExecution" — the start's own values, in the order the start supplied
+    /// them ([`ParameterMap`]), so two reads agree and so does every child of one parent.
+    pub supplied_parameters: ParameterMap,
     /// The parameters the walk resolves references against: the supplied values, plus the
     /// default of every declared parameter the start named no value for.
     pub resolved_parameters: BTreeMap<String, Vec<String>>,
@@ -1266,8 +1314,9 @@ pub struct AutomationExecutionRecord {
     /// and what the children were created for.
     pub resolved_target_values: Vec<String>,
     /// "A key-value mapping of document parameters to target resources"
-    /// (`StartAutomationExecutionRequest$TargetMaps`), as the start supplied it.
-    pub target_maps: Vec<::std::collections::HashMap<String, Vec<String>>>,
+    /// (`StartAutomationExecutionRequest$TargetMaps`), as the start supplied it — each entry in
+    /// the order its own keys arrived in ([`ParameterMap`]).
+    pub target_maps: Vec<ParameterMap>,
     /// The Regions and accounts the start named.
     pub target_locations: Vec<TargetLocation>,
     /// "A publicly accessible URL for a file that contains the TargetLocations body".
@@ -1566,12 +1615,89 @@ impl AutomationExecutionRecord {
         valid
     }
 
-    /// Materialise everything the clock already owes this execution at `now`: the pickup
-    /// its start was answered with, and every step the walk can run from where it stands.
+    /// Materialise everything this execution's own clock owes at `now` — the pickup its start
+    /// was answered with, and every step the walk can run from where it stands — and then
+    /// carry the walk over every LATER instant this execution alone decides.
     ///
     /// Owed whether or not anybody called, which is why a read may run it: nothing here
     /// depends on the request, only on the instant.
+    ///
+    /// The spans an automation waits out are the EXECUTION's own: an `aws:sleep` step waits
+    /// out the span its `Duration` names and a step that declares a `timeoutSeconds` is held
+    /// to the window that opens when it does, and nothing outside the execution can change
+    /// what either of them comes to — the wait ends at the instant the runbook asked for and
+    /// the window closes at the instant it declared, whoever calls in between. So the walk is
+    /// carried over them as soon as it is asked ([`Self::next_instant_of_its_own`]): the step
+    /// that outlives its window ends `TimedOut` and the one that finishes inside it ends
+    /// `Success`, each at the instant of the execution's own clock that decided it, and the
+    /// outcome is reported when it is DECIDED rather than after the host has spent the span.
+    /// The alternative is to hold every such automation back in host time, which reports no
+    /// outcome at all to a client that reads the execution the way a client reads one — right
+    /// after starting it.
+    ///
+    /// What the execution is waiting for ANOTHER party to do is not carried: a step parked for
+    /// a host run ([`actions`]), one waiting on an Amazon EC2 instance ([`instance_state`]), an
+    /// `aws:pause`, an `aws:approve` and an `Interactive` execution's next step all wait for
+    /// something that happens outside this record, so their instants belong to the host clock
+    /// and stay there — the step is `InProgress` or `Waiting` until that party has acted, and
+    /// its own window closes in host time. Neither is a span of its own longer than
+    /// [`OWN_CLOCK_HORIZON`]: a wait that long is one a client WATCHES, so the automation is
+    /// left standing at that step in host time.
     pub fn materialize_due(&mut self, now: SystemTime) {
+        let carry_until = now.checked_add(OWN_CLOCK_HORIZON);
+        let mut at = now;
+        for _ in 0..MAX_OWN_CLOCK_INSTANTS {
+            self.materialize_owed(at);
+            let Some(next) = self
+                .next_instant_of_its_own(at)
+                .filter(|next| carry_until.is_some_and(|until| *next <= until))
+            else {
+                return;
+            };
+            at = next;
+        }
+    }
+
+    /// The soonest instant after `at` that THIS execution alone decides: the pickup it is owed,
+    /// the instant the wait its current step is sleeping out is due, or the instant that step's
+    /// own `timeoutSeconds` window closes at — and `None` when it is waiting for anything else,
+    /// or for nothing at all.
+    fn next_instant_of_its_own(&self, at: SystemTime) -> Option<SystemTime> {
+        if self.ended() || self.status == STATUS_WAITING {
+            return None;
+        }
+        let mut soonest: Option<SystemTime> = None;
+        let mut consider = |instant: Option<SystemTime>| {
+            if let Some(instant) = instant.filter(|instant| *instant > at) {
+                soonest = Some(soonest.map_or(instant, |held: SystemTime| held.min(instant)));
+            }
+        };
+        // Nothing of the runbook has been entered yet: what the execution waits for is the
+        // service picking it up ([`PICKUP_DELAY`]), which is this record's own instant — for a
+        // rate-controlled parent too, whose children are released once it has been picked up.
+        if self.status == STATUS_PENDING {
+            consider(self.runnable_at);
+            return soonest;
+        }
+        // A rate-controlled parent waits for its CHILDREN, each of which is carried over its
+        // own instants by this same walk ([`ComAmazonawsSsmAmazonssmState::advance_rate_control`]).
+        if !self.children.is_empty() {
+            return None;
+        }
+        let step = self.current.and_then(|index| self.steps.get(index))?;
+        // A step another party has still to act on waits in host time, however long its own
+        // window is: what it comes to is not this record's to decide.
+        if step.host_action.is_some() || step.instance_state.is_some() {
+            return None;
+        }
+        consider(step.due_at);
+        consider(step.timeout_at);
+        soonest
+    }
+
+    /// Everything this execution's clock owes AT `now`, with nothing carried past it: the
+    /// pickup, and the walk from where it stands.
+    fn materialize_owed(&mut self, now: SystemTime) {
         if self.ended() {
             return;
         }
@@ -3108,11 +3234,11 @@ pub fn rate_count(value: &str, total: usize) -> usize {
 pub struct StartedWith<'a> {
     pub document_name: &'a str,
     pub document_version: &'a str,
-    pub parameters: &'a BTreeMap<String, Vec<String>>,
+    pub parameters: &'a ParameterMap,
     pub mode: &'a str,
     pub target_parameter_name: Option<&'a str>,
     pub targets: &'a [Target],
-    pub target_maps: &'a [::std::collections::HashMap<String, Vec<String>>],
+    pub target_maps: &'a [ParameterMap],
     pub target_locations: &'a [TargetLocation],
     pub max_concurrency: &'a str,
     pub max_errors: &'a str,
@@ -3145,7 +3271,10 @@ pub fn request_fingerprint(started_with: &StartedWith<'_>) -> String {
          {max_errors}\u{1f}{}",
         target_parameter_name.unwrap_or_default()
     );
-    for (name, values) in *parameters {
+    // The parameters are rendered in KEY order, so two starts that supplied the same values
+    // render alike whatever order each wrote them in: what the token identifies is what the
+    // start asked for, and a map's entry order is not part of that.
+    for (name, values) in parameters.iter().collect::<BTreeMap<&String, &Vec<String>>>() {
         let _ = write!(rendered, "\u{1f}{name}={}", values.join("\u{1e}"));
     }
     for target in *targets {
@@ -3868,12 +3997,16 @@ pub const PARAMETER_STORE_REFERENCE_PREFIX: &str = "ssm:";
 ///
 /// The one resolution of a document's declared defaults this crate has, so a runbook's
 /// execution and a State Manager association's runtime configuration
-/// ([`super::association_create`]) resolve a default alike.
-pub fn resolved_parameters(
+/// ([`super::association_create`]) resolve a default alike — the supplied values read entry by
+/// entry, so either map they are held in resolves the same way.
+pub fn resolved_parameters<'a>(
     declared: &[crate::ops::types::DocumentParameter],
-    supplied: &BTreeMap<String, Vec<String>>,
+    supplied: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
 ) -> BTreeMap<String, Vec<String>> {
-    let mut resolved = supplied.clone();
+    let mut resolved: BTreeMap<String, Vec<String>> = supplied
+        .into_iter()
+        .map(|(name, values)| (name.clone(), values.clone()))
+        .collect();
     for parameter in declared {
         let (Some(name), Some(default)) = (parameter.name.as_deref(), &parameter.default_value)
         else {
@@ -4474,13 +4607,23 @@ pub fn undeclared_target_parameter_rejection(
 ///
 /// One statement of it, because both operations that take automation execution inputs
 /// (`StartAutomationExecution`, `StartExecutionPreview`) read the same three members and so
-/// cannot judge one request two ways.
-pub fn named_parameters(
-    supplied: &BTreeMap<String, Vec<String>>,
+/// cannot judge one request two ways. The maps are read ENTRY BY ENTRY rather than by one map
+/// type, so the same reading holds whichever map the caller's inputs are held in — the
+/// order-preserving one an automation start's parameters and target maps travel in
+/// ([`ParameterMap`]) and the plain one an association's do.
+pub fn named_parameters<'a, S, M>(
+    supplied: S,
     target_parameter_name: Option<&str>,
-    target_maps: &[::std::collections::HashMap<String, Vec<String>>],
-) -> BTreeMap<String, Vec<String>> {
-    let mut named = supplied.clone();
+    target_maps: &'a [M],
+) -> BTreeMap<String, Vec<String>>
+where
+    S: IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+    &'a M: IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+{
+    let mut named: BTreeMap<String, Vec<String>> = supplied
+        .into_iter()
+        .map(|(name, values)| (name.clone(), values.clone()))
+        .collect();
     if let Some(name) = target_parameter_name {
         named.entry(name.to_string()).or_default();
     }

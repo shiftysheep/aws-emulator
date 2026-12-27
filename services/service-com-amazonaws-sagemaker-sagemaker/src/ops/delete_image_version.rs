@@ -185,10 +185,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(selected) = selected else {
             // Nothing the selection resolves to is stored — the image holds no such version
             // (including one a previous delete already released), or no image is stored
-            // under the name at all — so the resource being accessed is not found, named by
-            // the resource the REQUEST ADDRESSED, as the sibling reader names it.
+            // under the name at all. The resource being accessed is not found, and this
+            // operation resolves the PARENT IMAGE first: an `ImageName` nothing is stored
+            // under is refused about the image itself, and only a stored image's missing
+            // version is refused about the version.
             return Err(DeleteImageVersionErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(selection.not_found_message(
+                    crate::state::MissingVersionSubject::ParentImage,
                     &region,
                     &input.image_name,
                     store.images.contains_key(&input.image_name),

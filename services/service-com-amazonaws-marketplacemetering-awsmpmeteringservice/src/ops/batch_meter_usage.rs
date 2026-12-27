@@ -70,9 +70,11 @@
 //!   two records in the ledger because the agreement is part of its de-duplication key.
 //!   A `ProductCode` submitted EMPTY names no product, so it is not a second identifier: such a
 //!   request is on the license style like one that left the member out.
-//! * A request that names neither identifies no product at all: it is on the code style with
-//!   the `""` the member defaults to, which no seller published, so the catalog refuses it
-//!   with `InvalidProductCodeException` like any other code it does not hold.
+//! * A request that names neither identifies no product at all: its records carry no
+//!   agreement, so the member is what had to name the product and it named none, which is a
+//!   malformed request — refused with the `ValidationException` clause for the form the
+//!   member arrived in ([`crate::service::required_members::unnamed_product_clause`]), before
+//!   any code is looked up and with nothing metered.
 //!
 //! A license is the agreement the usage is billed under, so it is part of the ledger's
 //! de-duplication key: one buyer holding two licenses for one product meters under each
@@ -305,6 +307,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .any(|record| record_license_arn(record).is_some());
 
+        // A batch must NAME the product its records meter, and this operation takes two
+        // identifiers for it: this member, or the agreements the records carry. A batch whose
+        // records name no agreement is on the code style, so the member is what names the
+        // product there and a member carrying no characters names none — a malformed request,
+        // refused with the framework's own clause for the constraint the submitted FORM of the
+        // member broke ([`crate::service::required_members::unnamed_product_clause`]): absent
+        // for the batch that never sent the optional member, too short for the batch that sent
+        // it empty. A batch whose records DO name agreements names its product through them
+        // ("the `LicenseArn` in each `UsageRecord` identifies both the product and the specific
+        // agreement"), so this member names nothing there and is held to nothing — a request
+        // naming BOTH is the guard below.
+        if !license_named {
+            if let Some(clause) = crate::service::required_members::unnamed_product_clause(
+                crate::service::required_members::PRODUCT_CODE_MEMBER,
+                input.product_code.as_deref(),
+            ) {
+                return Err(BatchMeterUsageError::validation(clause));
+            }
+        }
+
         // A `ProductCode` is the REQUEST's own member, so it is resolved before the
         // records are read at all: a batch naming a product nobody published is refused
         // for that, not for what one of its records reports.
@@ -322,27 +344,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // And a request naming NEITHER names no product for a member that had to name one:
-        // the licences are what name it for a batch that carries them, so a batch carrying
-        // none is held to the member, and refused as the member it left out or submitted
-        // empty ([`crate::service::required_members`]) before the catalog is consulted.
-        if !license_named {
-            if let Some(message) = crate::service::required_members::product_code_refusal(
-                input.product_code.as_deref(),
-            ) {
-                return Err(BatchMeterUsageError::validation(message));
-            }
-        }
         // Past that guard exactly one style named the product: a batch whose records carry
-        // licenses is on the license style, and every other batch is on the code's.
+        // licenses is on the license style, and every other batch is on the code's — with a
+        // member that names a product, the reading above having refused one that does not.
         let named_product = if license_named {
             None
         } else {
             // Whether the catalog holds the code, and the sentence a code it does not hold
             // is refused with, are the service's one decision
             // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
-            // Every batch reaching here on the code style named a code of at least one
-            // character: a member that named nothing was refused above, as the member it is.
             state
                 .published_product(&named_product_code)
                 .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;

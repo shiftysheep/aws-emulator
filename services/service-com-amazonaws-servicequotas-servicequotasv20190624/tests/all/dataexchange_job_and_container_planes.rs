@@ -429,9 +429,17 @@ async fn the_job_concurrency_class_is_published_as_a_fixed_plane_per_job_kind() 
     for (quota_code, quota) in concurrency {
         let case = format!("{SERVICE_CODE}/{quota_code}");
         let name = quota["QuotaName"].as_str().unwrap_or_default();
-        let work = name
-            .strip_prefix("Concurrent in progress jobs to ")
-            .unwrap_or_default();
+        // The work a row's sentence names is the one its own NAME counts, except for the
+        // datashare-import plane: AWS words that row's sentence around what the job imports —
+        // the Amazon Redshift datashares themselves — where the quota's name counts the assets
+        // the import brings in, so the sentence published under that code is the expectation
+        // for it rather than its name's tail.
+        let work = match quota_code.as_str() {
+            "L-9D7AE86C" => "import Amazon Redshift datashares",
+            _ => name
+                .strip_prefix("Concurrent in progress jobs to ")
+                .unwrap_or_default(),
+        };
         assert_eq!(
             quota["Adjustable"],
             json!(false),

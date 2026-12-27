@@ -62,6 +62,11 @@
 //! (`semanticVersion`, `stepExecutionId`) is quoted as the model writes it, anchors
 //! included: there is nothing to restate in it.
 //!
+//! An ARN grammar of ANOTHER service's namespace is not quoted at all
+//! ([`foreign_arn_pattern`]): there is no form of such a grammar this service writes, so the
+//! refusal of a value for a member whose pattern is wholly one states that the value does not
+//! match the pattern the parameter requires and echoes none of it, whichever layer read it.
+//!
 //! One operation states no expression at all ([`unstated_pattern_refusal`]): its own check
 //! reports that the value does not match the pattern the parameter requires and echoes none
 //! of it.
@@ -128,10 +133,36 @@ pub enum StatedPattern {
     Unstated,
 }
 
+/// The opening of an ARN grammar as the model writes one: the fixed `arn` field and the
+/// partition field ([`MODELLED_PARTITION_FIELD`]) an anchored pattern starts with.
+const MODELLED_ARN_OPENING: &str = "^arn:aws[^:]*:";
+
+/// The opening of an ARN grammar of THIS service's own namespace, which is the one grammar a
+/// refusal of this service restates.
+const MODELLED_OWN_ARN_OPENING: &str = "^arn:aws[^:]*:imagebuilder:";
+
+/// Whether `pattern` is wholly the ARN grammar of a service OTHER than this one.
+///
+/// Such a member's value names a resource another service owns, and this service does not
+/// restate that service's ARN grammar: its refusal states that the value does not match the
+/// pattern the parameter requires and echoes none of it
+/// ([`pattern_requirement_unstated`]), the same clause as the one operation whose own check
+/// echoes no expression. A pattern that only MAY open on an ARN (a name-or-ARN member, whose
+/// grammar opens on an optional group) is not one of these: it is this service's own naming
+/// grammar, restated like every other.
+fn foreign_arn_pattern(pattern: &str) -> bool {
+    pattern.starts_with(MODELLED_ARN_OPENING) && !pattern.starts_with(MODELLED_OWN_ARN_OPENING)
+}
+
 impl StatedPattern {
     /// The requirement clause this form states for `member`, whose value had to match
     /// `pattern` as the model writes it.
     fn pattern_requirement(self, member: &str, pattern: &str) -> String {
+        // An ARN grammar of another service is never restated, whichever layer read the
+        // value: there is no form of it this service writes.
+        if foreign_arn_pattern(pattern) {
+            return pattern_requirement_unstated(member);
+        }
         match self {
             Self::Unstated => pattern_requirement_unstated(member),
             Self::RegionCode => must_match_pattern(
@@ -479,6 +510,63 @@ mod tests {
             "case \"an unstated expression\": got {:?}",
             stated.message
         );
+    }
+
+    /// RULE: the grammar of an ARN another service owns is never restated, whichever layer
+    /// read the value: the refusal states that the value does not match the pattern the
+    /// parameter requires and echoes none of it, while this service's own ARN grammar and a
+    /// grammar that merely MAY open on an ARN are quoted as the layer that read them writes.
+    #[test]
+    fn another_service_s_arn_grammar_is_not_restated() {
+        // The modelled patterns, each from the shape the member targets
+        // (`smithy_query(query="operation",operation="CreateInfrastructureConfiguration")`
+        // reports `snsTopicArn`'s, and `smithy_query(query="shape",shape="RoleNameOrArn")`
+        // the name-or-ARN one).
+        // (case, the member, its modelled pattern, the clause the refusal states)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "an ARN of another service entirely",
+                "snsTopicArn",
+                "^arn:aws[^:]*:sns:[^:]+:[0-9]{12}:[a-zA-Z0-9-_]{1,256}$",
+                "snsTopicArn does not match the required pattern",
+            ),
+            (
+                "an ARN of this service's own namespace",
+                "imagePipelineArn",
+                MODELLED_IMAGE_PIPELINE_ARN,
+                "imagePipelineArn must match pattern ^arn:aws(?:-[a-z]+)*:imagebuilder:\
+                 [a-z]{2,}(?:-[a-z]+)+-[0-9]+:(?:[0-9]{12}|aws):image-pipeline/[a-z0-9-_]+$",
+            ),
+            (
+                "a grammar that only may open on an ARN",
+                "executionRole",
+                r"^(?:arn:aws(?:-[a-z]+)*:iam::[0-9]{12}:role/)?[\w+=,.@\-_/]+$",
+                r"executionRole must match pattern ^(?:arn:aws(?:-[a-z]+)*:iam::[0-9]{12}:role/)?[\w+=,.@\-_/]+$",
+            ),
+        ];
+        for (case, member, pattern, clause) in rows {
+            // The clause does not depend on the layer that read the value for a foreign ARN,
+            // so both forms are asserted for every row.
+            for form in [StatedPattern::RegionCode, StatedPattern::CharacterClass] {
+                let refused = [violation(member, ViolationKind::Pattern((*pattern).to_owned()))];
+                let stated = refusal(&refused, form, StatedCollectionLength::ItemCount)
+                    .expect("a stated refusal");
+                let expected =
+                    format!("The value supplied for parameter '{member}' is not valid. {clause}");
+                if *case == "an ARN of this service's own namespace"
+                    && form == StatedPattern::CharacterClass
+                {
+                    // This service's own grammar is the one quoted per layer, so the
+                    // request-line form of it is asserted by the test above rather than here.
+                    continue;
+                }
+                assert_eq!(
+                    stated.message, expected,
+                    "case {case:?} in {form:?}: expected {expected:?}, got {:?}",
+                    stated.message
+                );
+            }
+        }
     }
 
     /// RULE: a pattern that is not an ARN's is quoted as the model writes it — there is no

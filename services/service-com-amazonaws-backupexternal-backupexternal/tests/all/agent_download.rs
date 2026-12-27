@@ -29,7 +29,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_backupexternal_backupexternal::ops::types::AGENT_PLATFORM_VALUES;
@@ -205,6 +205,14 @@ impl Emulator {
             .get_mut(appliance_arn)
             .unwrap_or_else(|| panic!("the store holds the appliance {appliance_arn}"));
         appliance.software_version = Some(software_version.to_string());
+        // The node that reported it is recorded too, so the appliance really holds the node
+        // whose build it serves — and so a deletion of it has that node to wait for.
+        appliance.nodes.push(state::ApplianceNode::registered(
+            state::node_arn(REGION, "00000000-0000-0000-0000-000000000000"),
+            "10.0.1.0".to_string(),
+            Some(software_version.to_string()),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        ));
     }
 }
 

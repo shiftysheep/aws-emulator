@@ -197,6 +197,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both halves are decided and taken under ONE guard, so a report a build mints while
         // this call is being served cannot be deleted by a call that was refused on it, nor
         // left behind by one that was not.
+        //
+        // WHICH reports the group holds includes the runs the clock already owes: a report is
+        // produced by the run of a build whose buildspec declared this group, and that run was
+        // due whether or not anybody had read the build, so it is materialised before the
+        // decision is taken — the same settle every reader of a report makes
+        // (`crate::ops::list_reports_for_report_group`). Without it, a group a build has
+        // reported into would be deleted by a call that did not ask for its reports, purely
+        // because nothing had read that build yet.
+        crate::state::settle_due_builds(
+            ctx.callback(),
+            &self.engine,
+            &state,
+            &crate::state::request_region(ctx.parts()),
+        )
+        .await;
         let deleted = {
             let mut store = state.lock();
             if store.report_group_by_arn(&input.arn).is_none() {

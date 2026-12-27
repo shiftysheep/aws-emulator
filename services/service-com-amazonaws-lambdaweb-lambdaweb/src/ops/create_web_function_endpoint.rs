@@ -543,10 +543,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The ADDRESS this endpoint is published on, opened before anything is stored:
-        // this emulator answers the endpoint's own HTTP requests there, under the DNS name
-        // the endpoint reports as its `domainName`
-        // (`crate::state::endpoint_domain_name`). An emulator that vends no listener answers
-        // a modelled server error rather than publishing a domain nothing serves.
+        // this emulator answers the endpoint's own HTTP requests there, and that address is
+        // what the endpoint reports as its `domainName` (`crate::state::endpoint_domain`).
+        // An emulator that vends no listener answers a modelled server error rather than
+        // publishing an address nothing serves.
         //
         // The listener is handed WHICH endpoint it publishes and no decision of this
         // create's: what a request there has to present is the stored endpoint's own
@@ -554,19 +554,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::endpoint_plane::serve_request`), so an `IamAuth` endpoint
         // refuses a request presenting no SigV4 credential and an update of the member
         // moves what the published address admits at once.
-        let domain_name = crate::state::endpoint_domain_name(
-            ctx.parts(),
-            ctx.endpoint().as_str(),
-            &key.region,
-            &key.name,
-            &input.endpoint_name,
-        );
         let plane = crate::state::open_endpoint_plane(
             &*self.engine,
             &state,
             &key,
             &input.endpoint_name,
-            &domain_name,
+            ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+                ctx.parts(),
+            )
+            .as_deref(),
             ctx.callback(),
         )
         .await

@@ -1125,7 +1125,9 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
 /// Whether `key` lies in the reserved [`RESERVED_TAG_KEY_PREFIX`] namespace — the keys AWS
-/// assigns itself and a client may not write ([`validate_tag_pair`]) or remove.
+/// assigns itself and a client may not write ([`validate_tag_pair`]) or remove
+/// ([`validate_tag_keys`]), both of which ask this one predicate through
+/// [`validate_tag_key`].
 ///
 /// Matched case-insensitively, as the reservation is, so the one rule covers every
 /// spelling of the prefix.
@@ -3444,7 +3446,9 @@ fn page_of_where<T: Clone>(
 /// `TagValue` shapes:
 ///
 /// * a tag key "can't start with `aws:`" (that prefix is reserved for AWS-generated
-///   tags), which `TagKey`'s `@pattern` allows;
+///   tags), which `TagKey`'s `@pattern` allows — the key half, asked through
+///   [`validate_tag_key`] so the member that carries a key on its own asks the identical
+///   question ([`validate_tag_keys`]);
 /// * "Spaces are not allowed in tag values" (the `Tag` shape's own doc), which
 ///   `TagValue`'s `@pattern` of `^[^\x00]*$` admits. A space is read as the whole Unicode
 ///   whitespace family — deliberately wider than `U+0020`, since a tab or a line break
@@ -3459,6 +3463,32 @@ pub fn validate_tag_pair(
     key_at: &str,
     value_at: &str,
 ) -> Result<(), String> {
+    validate_tag_key(key, key_at)?;
+    if value.chars().any(char::is_whitespace) {
+        return Err(crate::service::handler_constraint_violation(
+            Some(value),
+            value_at,
+            "a tag value must not contain spaces",
+        ));
+    }
+    Ok(())
+}
+
+/// Check ONE Amazon Web Services tag KEY, wherever in this model a request carries one —
+/// as half of a pair to persist ([`validate_tag_pair`]) or on its own to remove
+/// ([`validate_tag_keys`]). `key_at` is the validation path of the member the key arrived
+/// in, named the way the boundary validator names a member it refuses itself.
+///
+/// The rule: a key in the reserved namespace ([`is_reserved_tag_key`]) is AWS's own, not
+/// the client's, so a request that names one is refused — the `TagKey` `@pattern` admits
+/// the prefix, so no trait expresses this and the boundary validator cannot have refused
+/// it. The reservation is a property of the KEY alone, so it is answered identically
+/// whichever member carries it and whether the request would write the key or remove it:
+/// a namespace a client cannot write into holds nothing a client can take out of it.
+///
+/// `Err` carries the whole message the refusal states, in which case the caller writes
+/// NOTHING.
+pub fn validate_tag_key(key: &str, key_at: &str) -> Result<(), String> {
     if is_reserved_tag_key(key) {
         return Err(crate::service::handler_constraint_violation(
             Some(key),
@@ -3467,13 +3497,6 @@ pub fn validate_tag_pair(
                 "a tag key must not start with the reserved prefix \
                  '{RESERVED_TAG_KEY_PREFIX}'"
             ),
-        ));
-    }
-    if value.chars().any(char::is_whitespace) {
-        return Err(crate::service::handler_constraint_violation(
-            Some(value),
-            value_at,
-            "a tag value must not contain spaces",
         ));
     }
     Ok(())
@@ -3489,6 +3512,12 @@ const TAGS_MEMBER: &str = "Tags";
 /// The member a `PutHypervisorPropertyMappings` request carries its mappings in
 /// (`smithy_query(query="shape",shape="PutHypervisorPropertyMappingsInput")`).
 const TAG_MAPPINGS_MEMBER: &str = "VmwareToAwsTagMappings";
+
+/// The member an `UntagResource` request carries the keys to remove in
+/// (`smithy_query(query="shape",shape="UntagResourceInput")`): the one member of this
+/// model that carries a bare tag key, its elements targeting the very `TagKey` shape
+/// `Tag$Key` does.
+const TAG_KEYS_MEMBER: &str = "TagKeys";
 
 /// Check the AWS tag pairs a request's `VmwareToAwsTagMappings` carries, by the same
 /// rules as every other AWS tag pair this service persists ([`validate_tag_pair`]).
@@ -3511,6 +3540,32 @@ pub fn validate_tag_mappings(mappings: &[VmwareToAwsTagMapping]) -> Result<(), S
             &crate::service::element_member_path(TAG_MAPPINGS_MEMBER, position, "AwsTagKey"),
             &crate::service::element_member_path(TAG_MAPPINGS_MEMBER, position, "AwsTagValue"),
         )?;
+    }
+    Ok(())
+}
+
+/// Check every tag KEY a request's `TagKeys` names, by the rule [`validate_tag_key`]
+/// states — the removal half of the reserved-namespace rule, the one the write members
+/// answer through [`validate_tag_pair`].
+///
+/// `UntagResourceInput$TagKeys` is the one member of this model carrying a bare tag key,
+/// its elements targeting the same `TagKey` shape `Tag$Key` and
+/// `VmwareToAwsTagMapping$AwsTagKey` do, so a key this service would refuse to write is
+/// refused here too: a reserved key is not the client's to remove any more than it is the
+/// client's to write, and a removal the service neither can nor does perform must not be
+/// reported as a success.
+///
+/// The rule is a fact of the REQUEST alone, so a handler answers it BEFORE it consults
+/// the store, exactly as [`validate_tags`] is answered for the write members. `Err`
+/// carries the message the refusal states, in which case NOTHING is removed. The keys are
+/// checked in the order the request listed them, so one request is always refused for its
+/// first offending key.
+pub fn validate_tag_keys(keys: &[String]) -> Result<(), String> {
+    for (index, key) in keys.iter().enumerate() {
+        // As in `validate_tags`: the position names the element that was refused — here
+        // the element ITSELF carries the key, rather than a member inside it.
+        let position = index + 1;
+        validate_tag_key(key, &crate::service::element_path(TAG_KEYS_MEMBER, position))?;
     }
     Ok(())
 }
@@ -4001,8 +4056,11 @@ pub fn invalid_request_parameters<E>(
 /// The service-common `ValidationException` with NO `ErrorCode` member, carrying
 /// `message`, in the error channel of whichever operation refused the request.
 ///
-/// The shape half of every refusal this service states no code for — a `NextToken` no
-/// listing of this service issued
+/// The shape half of every refusal this service states no code for — the prose-only AWS
+/// tag-pair rules on a request's `Tags` ([`validate_tags`], [`tag_map`]) and on the AWS half
+/// of a property mapping ([`validate_tag_mappings`]), the per-resource tag ceiling a merge is
+/// judged against ([`merged_tags`], [`MAX_TAGS_PER_RESOURCE`]), a `NextToken` no listing of
+/// this service issued
 /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::resume_page_after`]) and a
 /// store that already holds every record it keeps ([`BoundedStore::admits_another`]) — so
 /// the shape, the ABSENCE of the member and the status the shape's own `@httpError`
@@ -4011,9 +4069,14 @@ pub fn invalid_request_parameters<E>(
 /// constructor of that condition ([`invalid_request_parameters`],
 /// [`resolve_resource_arn`], [`MissingResource::refusal`]).
 ///
+/// The conditions whose sentence is read off the REQUEST reach this from the handler that
+/// judged it — each of those rules answers `Err(message)` and nothing more, the handler
+/// turning that sentence into the answer — exactly as the two conditions whose sentence is a
+/// fact of the store reach it from the constructors that decide them.
+///
 /// `into_modeled` is the caller's own `ValidationException` variant — each operation has
 /// its own generated error enum, which is the only part of a refusal that is per operation.
-fn uncoded_validation_refusal<E>(
+pub fn uncoded_validation_refusal<E>(
     message: String,
     into_modeled: impl FnOnce(ValidationException) -> E,
 ) -> crate::scaffolded::Scaffolded<E> {

@@ -300,9 +300,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // from", and an ARN that resolves to no archive this account holds
             // is a PARAMETER this call cannot be made with rather than a
             // resource that went missing: the refusal names the member and the
-            // archive the ARN named, so the caller fixes the request. A value
-            // naming no archive RESOURCE at all is the same defect every member
-            // documented as an archive's ARN answers, in the same words
+            // archive the ARN named, so the caller fixes the request. WHICH
+            // archive that is, is the whole name the `archive/` segment carries,
+            // whatever text it holds — a name no create could have minted is an
+            // archive that is not there, which a client repairs by creating or
+            // waiting for it. Only a value naming no archive RESOURCE at all —
+            // an ARN of another resource kind — states the requirement every
+            // member documented as an archive's ARN states
             // ([`crate::state::must_be_an_archive_arn`], which the replay listing
             // states for its own filter).
             let named = crate::state::archive_name_in_arn(&input.event_source_arn);

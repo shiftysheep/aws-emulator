@@ -110,6 +110,41 @@ const LIST_MEMBER_SHAPES: &[&Schema] = {
     ]
 };
 
+/// The structures a request BODY of this service carries BELOW an input's own members, each
+/// named by the member path a violation inside it is reported at.
+///
+/// What they are for: a member schema carries its member's name and type rather than the
+/// members of the shape it TARGETS, so the walk that holds a value to its member's modelled
+/// `@pattern` end to end reaches an input's own members and the elements of a collection on one
+/// and nothing deeper (`service_common::unapplied_patterns`). A member of a nested structure is
+/// reached once the shape itself is named, which is what this list does — so an expression the
+/// model declares for `content.s3Bucket` is a rule about the request there exactly as the same
+/// expression on `UpdateFunctionCode`'s own `s3Bucket` member is.
+///
+/// Every structure the FUNCTION, LAYER and FUNCTION-URL writes of this model nest that declares
+/// a member with an expression (`smithy_query(query="shape", shape="FunctionCode,\
+/// LayerVersionContentInput,Cors,VpcConfig,LoggingConfig,ImageConfig")`): the two code
+/// locations, whose `S3Bucket` writes its "no trailing dot" requirement as a look-around and
+/// whose keys admit every character but a line terminator; the CORS settings, whose header,
+/// method and origin shapes do the same; the VPC configuration, whose two identifier lists
+/// write a shape per element; and the logging configuration's log-group name. `ImageConfig` is
+/// deliberately absent: no member of it declares an expression, so naming it would reach no
+/// requirement. The ARN members of `DeadLetterConfig`, `DurableConfig` and a code location's
+/// `SourceKMSKeyArn` carry the one expression a LAYER OF THIS CRATE already judges end to end
+/// ([`crate::state::arn_or_empty_refusal`], excluded by name where this walk is called), so
+/// naming those structures would state one broken expression twice.
+pub(crate) const NESTED_BODY_SHAPES: ::service_common::unapplied_patterns::NestedBodyShapes = {
+    use crate::ops::types;
+
+    &[
+        ("code", types::FUNCTION_CODE_SCHEMA),
+        ("content", types::LAYER_VERSION_CONTENT_INPUT_SCHEMA),
+        ("cors", types::CORS_SCHEMA),
+        ("vpcConfig", types::VPC_CONFIG_SCHEMA),
+        ("loggingConfig", types::LOGGING_CONFIG_SCHEMA),
+    ]
+};
+
 /// The requirement a clause states at the collection member `collection` for a constraint
 /// one of its ELEMENTS or VALUES broke — the element or value shape's whole declared set plus
 /// that element's own presence requirement, nested — or `None` when no shape of this model

@@ -198,6 +198,10 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The member ORDER a response's map arrives in is what `tests/all/automation_parameter_member_order.rs`
+# reads back, so the map it reads one into keeps the document's order: `serde` is what lets this
+# crate's order-preserving map be deserialized into.
+indexmap = { version = "2.14", features = ["serde"] }
 # One module per `tests/all/<name>.rs`, so a new suite is a new file: this crate's tests
 # are the single `all` target rooted at `tests/all/main.rs`.
 automod = { workspace = true }

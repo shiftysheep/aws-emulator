@@ -253,6 +253,217 @@ async fn an_arn_that_is_not_a_resource_arn_is_refused_as_malformed() {
     }
 }
 
+/// RULE: a reference whose ARN carries a FIELD no resource ARN of this service
+/// can carry is refused as the malformed reference it is, before the store is
+/// consulted: the Region field must be a Region label, the account field an
+/// account id or the namespace Amazon Web Services publishes its own rule groups
+/// in — and an ARN in that namespace must name a rule group the published catalog
+/// actually holds, which is the whole of what that namespace holds — and the
+/// resource's name segment must be of the form this service names a resource in
+/// (`ResourceName`: length 1..128, pattern `[a-zA-Z0-9-]+`).
+///
+/// Rows span each field and several ways each can break, over the read and the
+/// delete paths of all three resource kinds and both rule-group collections. The
+/// controls at the end are the same ARNs with that one field put right: they
+/// resolve, or miss, rather than being refused.
+#[tokio::test]
+async fn an_arn_outside_this_services_own_form_is_refused_as_malformed() {
+    let harness = Harness::new();
+    let published = "arn:aws:network-firewall:us-west-2:aws-managed:stateful-rulegroup";
+
+    // A name one character past `ResourceName`'s published maximum, which keeps
+    // the whole ARN inside `ResourceArn`'s own 256.
+    let too_long_a_name = "n".repeat(129);
+
+    // (case, target, the ARN member, the ARN, the rest of the request)
+    let rows: Vec<(&str, &str, &str, String, Value)> = vec![
+        // The Region field: no label at all, and labels outside the grammar
+        // every model's ARN pattern states for it.
+        (
+            "no-region",
+            "DescribeFirewall",
+            "FirewallArn",
+            format!("arn:aws:network-firewall::{ACCOUNT}:firewall/named-thing"),
+            json!({}),
+        ),
+        (
+            "upper-case-region",
+            "DescribeRuleGroup",
+            "RuleGroupArn",
+            format!("arn:aws:network-firewall:EU-WEST-1:{ACCOUNT}:stateful-rulegroup/named-thing"),
+            json!({}),
+        ),
+        (
+            "region-with-a-space",
+            "DeleteFirewallPolicy",
+            "FirewallPolicyArn",
+            format!("arn:aws:network-firewall:eu west 1:{ACCOUNT}:firewall-policy/named-thing"),
+            json!({}),
+        ),
+        (
+            "region-past-the-label-length",
+            "DescribeFirewall",
+            "FirewallArn",
+            format!(
+                "arn:aws:network-firewall:{}:{ACCOUNT}:firewall/named-thing",
+                "r".repeat(21)
+            ),
+            json!({}),
+        ),
+        // The account field: neither an account id nor the published namespace.
+        (
+            "no-account",
+            "DescribeRuleGroup",
+            "RuleGroupArn",
+            format!("arn:aws:network-firewall:{REGION}::stateless-rulegroup/named-thing"),
+            json!({}),
+        ),
+        (
+            "account-a-digit-short",
+            "DescribeFirewallPolicy",
+            "FirewallPolicyArn",
+            format!("arn:aws:network-firewall:{REGION}:00000000000:firewall-policy/named-thing"),
+            json!({}),
+        ),
+        (
+            "account-a-digit-long",
+            "DeleteRuleGroup",
+            "RuleGroupArn",
+            format!("arn:aws:network-firewall:{REGION}:0000000000000:stateful-rulegroup/named"),
+            json!({}),
+        ),
+        (
+            "account-not-digits",
+            "DescribeFirewall",
+            "FirewallArn",
+            format!("arn:aws:network-firewall:{REGION}:my-own-account:firewall/named-thing"),
+            json!({}),
+        ),
+        // The published namespace holds the catalog and nothing else: no
+        // firewall, and no rule group it does not publish.
+        (
+            "published-namespace-holds-no-firewall",
+            "DescribeFirewall",
+            "FirewallArn",
+            format!("arn:aws:network-firewall:{REGION}:aws-managed:firewall/named-thing"),
+            json!({}),
+        ),
+        (
+            "published-name-nothing-publishes",
+            "DescribeRuleGroup",
+            "RuleGroupArn",
+            format!("{published}/NothingPublishesThis"),
+            json!({}),
+        ),
+        (
+            "published-name-under-another-type",
+            "DescribeRuleGroup",
+            "RuleGroupArn",
+            "arn:aws:network-firewall:us-west-2:aws-managed:stateless-rulegroup/MalwareDomains"
+                .to_string(),
+            json!({}),
+        ),
+        // The name segment: outside the one form this service names a resource
+        // in, so no resource could carry it.
+        (
+            "name-with-an-underscore",
+            "DescribeRuleGroup",
+            "RuleGroupArn",
+            arn_for("stateful-rulegroup", "named_thing"),
+            json!({}),
+        ),
+        (
+            "name-with-a-space",
+            "DescribeFirewall",
+            "FirewallArn",
+            arn_for("firewall", "named thing"),
+            json!({}),
+        ),
+        (
+            "name-past-the-name-length",
+            "DescribeFirewallPolicy",
+            "FirewallPolicyArn",
+            arn_for("firewall-policy", &too_long_a_name),
+            json!({}),
+        ),
+        (
+            "name-carrying-a-further-segment",
+            "DeleteRuleGroup",
+            "RuleGroupArn",
+            arn_for("stateful-rulegroup", "named-thing/and-another"),
+            json!({}),
+        ),
+        (
+            "update-path-reads-the-same-form",
+            "UpdateFirewallDescription",
+            "FirewallArn",
+            format!("arn:aws:network-firewall:{REGION}:not-an-account:firewall/named-thing"),
+            json!({ "Description": "a malformed reference" }),
+        ),
+    ];
+
+    for (case, target, arn_member, arn, extra) in &rows {
+        let mut request = extra.clone();
+        request[arn_member] = json!(arn);
+        let (status, body) = harness.call(target, &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "InvalidRequestException"),
+            "case {case} ({target}): expected 400 InvalidRequestException, got {status} {body:?}"
+        );
+        let actual = error_message(&body);
+        assert_eq!(
+            actual, ARN_INVALID_FORMAT,
+            "case {case} ({target}): expected the message {ARN_INVALID_FORMAT:?}, got {actual:?}"
+        );
+    }
+
+    // The same ARNs with the one broken field put right are references this
+    // service can resolve: a rule group the catalog publishes is served, and one
+    // the account could hold simply misses.
+    let serves = harness
+        .ok(
+            "DescribeRuleGroupMetadata",
+            &json!({ "RuleGroupArn": format!("{published}/MalwareDomainsStrictOrder") }),
+        )
+        .await;
+    assert_eq!(
+        string_at(&serves, &["RuleGroupName"]),
+        "MalwareDomainsStrictOrder",
+        "case published-control: expected the published rule group, got {serves:?}"
+    );
+    let misses: Vec<(&str, &str, Value)> = vec![
+        (
+            "region-control",
+            "DescribeFirewall",
+            json!({ "FirewallArn": arn_for("firewall", "named-thing") }),
+        ),
+        (
+            "account-control",
+            "DescribeRuleGroup",
+            json!({ "RuleGroupArn": arn_for("stateful-rulegroup", "named-thing") }),
+        ),
+        (
+            "name-control",
+            "DescribeFirewallPolicy",
+            json!({ "FirewallPolicyArn": arn_for("firewall-policy", "named-thing") }),
+        ),
+    ];
+    for (case, target, request) in &misses {
+        let (status, body) = harness.call(target, request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {case} ({target}): expected 400 ResourceNotFoundException, got {status} {body:?}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, NOT_FOUND_MESSAGE,
+            "case {case} ({target}): expected the constant not-found message, got {message:?}"
+        );
+    }
+}
+
 /// RULE: a reference whose ARN is well formed but whose resource-TYPE segment is
 /// not a type the operation addresses is refused with `InvalidRequestException`
 /// carrying one constant message — not as a missing resource.

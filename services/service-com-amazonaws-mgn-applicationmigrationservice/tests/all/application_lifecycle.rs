@@ -288,12 +288,12 @@ pub(crate) fn error_code(body: &Value) -> &str {
 /// if something recorded it, so the account gate's refusal is reachable for the account this
 /// emulator serves.
 ///
-/// A store comes up holding the onboarding of NO account (see the service's
-/// `InitializedAccounts`), so this takes out the record an `InitializeService` wrote, and it is
+/// A store comes up holding the initialization of the account this emulator serves (see the
+/// service's `InitializedAccounts`), so this takes that record out, and it is
 /// the ONE place that seam lives, so the three harnesses of
 /// this test target (`Mgn` here, `account_initialization::Emulator`,
 /// `request_authorization::Emulator`) establish it alike, and a row that reaches it after an
-/// `InitializeService` is left in the same position as one that never onboarded at all.
+/// `InitializeService` is left in the same position as one that was never onboarded again.
 pub(crate) fn withdraw_initialization(store: &engine::ServiceState<MgnState>) {
     let mut store = store.lock();
     store.initialized_accounts.remove(EMULATOR_ACCOUNT);

@@ -20,7 +20,10 @@
 //!    each carrying one `KeyValueStoreARN`), and the handle it answers reads the pairs that
 //!    store's DATA PLANE holds — the ones `PutKey` wrote — so a value put after the function
 //!    was created is the value the run reads. A function that associates no store has none to
-//!    bind to, which is what the code's own call then reports.
+//!    bind to, which is what the code's own call then reports: the error it raises carries the
+//!    `name` the runtime gives a store it could not RESOLVE (`InternalError`) rather than the
+//!    platform's plain `Error`, which is what lets function code tell "no store is attached to
+//!    me" from an ordinary key miss — a miss resolves the store and answers `false`.
 //! 3. The only module that runtime provides is `cloudfront`: an `import` of anything else
 //!    resolves to nothing, which is the run failing rather than a host path being opened.
 //! 4. The key value store data plane is reached at a host derived from the `KvsARN` — the SDK's
@@ -362,6 +365,53 @@ fn run_table() -> Vec<Run> {
             ),
             uri: Some("/not-found"),
             headers: &[],
+            error: None,
+        },
+        Run {
+            case: "a handler that catches the NAME of the error cf.kvs() throws with no store \
+                   associated",
+            runtime: RUNTIME_MODULES,
+            associated: false,
+            code: concat!(
+                "import cf from 'cloudfront';\n",
+                "async function handler(event) {\n",
+                "    const request = event.request;\n",
+                "    try {\n",
+                "        const held = await cf.kvs().exists('probe');\n",
+                "        request.headers['x-kvs-bound'] = {\n",
+                "            value: 'has-key:' + String(held),\n",
+                "        };\n",
+                "    } catch (error) {\n",
+                "        request.headers['x-kvs-bound'] = { value: 'threw:' + error.name };\n",
+                "    }\n",
+                "    return request;\n",
+                "}\n"
+            ),
+            uri: Some("/old"),
+            headers: &[("x-kvs-bound", "threw:InternalError")],
+            error: None,
+        },
+        Run {
+            case: "the same handler with a store associated, which resolves and reads it",
+            runtime: RUNTIME_MODULES,
+            associated: true,
+            code: concat!(
+                "import cf from 'cloudfront';\n",
+                "async function handler(event) {\n",
+                "    const request = event.request;\n",
+                "    try {\n",
+                "        const held = await cf.kvs().exists('absent');\n",
+                "        request.headers['x-kvs-bound'] = {\n",
+                "            value: 'has-key:' + String(held),\n",
+                "        };\n",
+                "    } catch (error) {\n",
+                "        request.headers['x-kvs-bound'] = { value: 'threw:' + error.name };\n",
+                "    }\n",
+                "    return request;\n",
+                "}\n"
+            ),
+            uri: Some("/old"),
+            headers: &[("x-kvs-bound", "has-key:false")],
             error: None,
         },
         Run {

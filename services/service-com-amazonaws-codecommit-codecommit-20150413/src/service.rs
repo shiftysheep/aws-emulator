@@ -48,6 +48,7 @@ use std::sync::Arc;
 pub mod absent_commit_specifier;
 pub mod absent_required_member;
 pub mod blob_id_refusals;
+pub mod condition_context;
 pub mod conflict_resolution;
 pub mod git_authorization;
 pub mod git_http;

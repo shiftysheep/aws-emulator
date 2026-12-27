@@ -110,6 +110,32 @@ pub fn policy_generation_not_found(policy_generation_id: &str) -> ResourceNotFou
     }
 }
 
+/// The generation `policy_generation_id` names inside the engine
+/// `policy_engine_id` names, or the modelled 404 for whichever of the two the
+/// account does not hold.
+///
+/// A generation read is addressed THROUGH the engine that "provides the context
+/// for the generation operation and schema validation" (`smithy_query doc
+/// shape=GetPolicyGenerationRequest member=policyEngineId`), so the engine is
+/// the first resource the read resolves: a path naming no engine of this
+/// account is refused for the ENGINE, echoing the `policyEngineId` the path
+/// carried, and only a path whose engine resolves can be refused for the
+/// generation. Shared by every read of the generation plane, so the two reads
+/// of one record cannot report a missing resource differently.
+pub fn read_policy_generation<'store>(
+    store: &'store ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState,
+    policy_engine_id: &str,
+    policy_generation_id: &str,
+) -> Result<&'store PolicyGenerationRecord, ResourceNotFoundException> {
+    store
+        .policy_engines
+        .get(policy_engine_id)
+        .ok_or_else(|| policy_engine_not_found(policy_engine_id))?
+        .policy_generations
+        .get(policy_generation_id)
+        .ok_or_else(|| policy_generation_not_found(policy_generation_id))
+}
+
 /// The modelled not-found error for a generated policy asset the generation a
 /// request names does not hold, worded as [`policy_generation_not_found`] words
 /// a missing generation.

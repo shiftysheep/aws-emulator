@@ -8,15 +8,15 @@
 //! `CacheNodeTypeSpecificParameters` with no single `ParameterValue`, carrying
 //! the range the engine bounds that value to, the earliest engine version of
 //! that family it applies to, and one `CacheNodeType`/`Value` pair per cache
-//! node type the family's own engine LINE can run, each value that node type's
+//! node type a new cluster can be created on, each value that node type's
 //! published capacity or the share of it the parameter is. A node type family
-//! the service publishes only from a later engine release onward
-//! ([`crate::node_type_availability_per_line`]) is therefore absent from a
-//! legacy line's pairs while every ungated generation is present, and a legacy
-//! line's entry set is its own: the Memcached catalog publishes the cache size
-//! and the thread count, and the Redis OSS-compatible lines the memory bound
-//! and the two replica output-buffer bounds under the spelling their own
-//! release uses.
+//! the catalogue gates on a later engine release
+//! ([`crate::node_type_availability_per_line`]) is therefore in a legacy line's
+//! pairs as well — the gate is on which clusters may be CREATED on it, while the
+//! value is the node's own capacity — while a legacy line's entry SET is its own:
+//! the Memcached catalog publishes the cache size and the thread count, and the
+//! Redis OSS-compatible lines the memory bound and the two replica output-buffer
+//! bounds under the spelling their own release uses.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`], the parameter
@@ -44,10 +44,10 @@ use crate::node_type_availability_per_line::expected_node_types;
 type ScopedEntry = (&'static str, &'static str);
 
 /// One legacy line: the family, the `MinimumEngineVersion` its own line floor
-/// gives a setting the engine already carried, whether the line REACHES the
-/// release the Graviton2 node type generation needs, and the node-type-scoped
-/// entries its catalog reports, each with the `AllowedValues` the engine bounds
-/// it to.
+/// gives a setting the engine already carried, whether the line reaches the
+/// release `CacheNodeType`'s documentation names for the Graviton2 node type
+/// generation, and the node-type-scoped entries its catalog reports, each with
+/// the `AllowedValues` the engine bounds it to.
 ///
 /// Source: the family lines this service publishes (`state::FAMILY_LINES`,
 /// whose floors are the releases each line starts at) and the engine catalogs
@@ -64,7 +64,9 @@ type ScopedEntry = (&'static str, &'static str);
 /// The rows are the legacy lines of BOTH engine catalogs: the Memcached 1.4
 /// line and the Redis OSS lines from 2.6 through 5.0, which is one row per line
 /// that still spells a replica `slave`, the first line that does not, and both
-/// sides of the Graviton2 release.
+/// sides of the Graviton2 release — which the per-node-type list does not turn
+/// on, so the gate column records where each line sits and the assertion on it
+/// is that the list is the same either way.
 const LEGACY_LINES: [(&str, &str, bool, &[ScopedEntry]); 6] = [
     (
         "memcached1.4",
@@ -175,15 +177,17 @@ const LEGACY_VALUES: [(&str, &str, &str, &str); 10] = [
     ),
 ];
 
-/// A cache node type of a generation every published line runs, and one of a
-/// generation only the lines from a later release onward run.
+/// A cache node type of a generation the catalogue gates on no engine release,
+/// and one of a generation it gates on a release the legacy lines predate.
 ///
 /// Source: `CreateCacheClusterMessage$CacheNodeType`, which gives the fourth and
 /// fifth generations and the burstable ones no engine floor at all and states
 /// for the Graviton2 generation that it is "available only for Redis OSS version
 /// 5.0.6 onward and for Memcached engine version 1.5.16 onward" — a release the
 /// Redis OSS 5 line reaches and no line below it does (the gate column of
-/// [`LEGACY_LINES`]).
+/// [`LEGACY_LINES`]). Both are published by every line's catalog: that release
+/// gates which clusters may be created on the node type, not what the node type's
+/// own capacity is.
 const UNGATED_NODE_TYPES: [&str; 3] = ["cache.m4.large", "cache.r4.16xlarge", "cache.t3.medium"];
 /// See [`UNGATED_NODE_TYPES`].
 const GATED_NODE_TYPES: [&str; 3] = ["cache.m6g.large", "cache.r6g.16xlarge", "cache.t4g.micro"];
@@ -287,10 +291,10 @@ async fn a_legacy_line_reports_its_own_node_type_scoped_entries() {
 }
 
 #[tokio::test]
-async fn a_legacy_line_carries_the_generations_it_runs_and_no_later_one() {
+async fn a_legacy_line_carries_the_generations_a_new_cluster_runs() {
     let emulator = Emulator::new();
 
-    for (family, _, runs_gated, entries) in LEGACY_LINES {
+    for (family, _, reaches_gated_release, entries) in LEGACY_LINES {
         let own = format!("legacy-generation-{}", family.replace('.', ""));
         create_group(&emulator, &own, family).await;
         let expected = expected_node_types(family);
@@ -305,7 +309,7 @@ async fn a_legacy_line_carries_the_generations_it_runs_and_no_later_one() {
                     .collect();
                 assert_eq!(
                     reported_types, expected,
-                    "case {case}: expected a value for every node type this line runs, got \
+                    "case {case}: expected a value for every node type a new cluster runs, got \
                      {pairs:?}"
                 );
                 assert_eq!(
@@ -313,20 +317,12 @@ async fn a_legacy_line_carries_the_generations_it_runs_and_no_later_one() {
                     expected.len(),
                     "case {case}: every node type is reported once, got {pairs:?}"
                 );
-                for node_type in UNGATED_NODE_TYPES {
+                for node_type in UNGATED_NODE_TYPES.iter().chain(&GATED_NODE_TYPES) {
                     assert!(
-                        reported_types.contains(node_type),
-                        "case {case}/{node_type}: a generation no release gates is reported by \
-                         every line, got {reported_types:?}"
-                    );
-                }
-                for node_type in GATED_NODE_TYPES {
-                    assert_eq!(
-                        reported_types.contains(node_type),
-                        runs_gated,
-                        "case {case}/{node_type}: a generation is reported exactly by the lines \
-                         that reach the release it needs (this line reaches it: {runs_gated}), \
-                         got {reported_types:?}"
+                        reported_types.contains(*node_type),
+                        "case {case}/{node_type}: a generation a new cluster runs is reported by \
+                         every line, whether or not this line reaches the release the catalogue \
+                         gates it on ({reaches_gated_release}), got {reported_types:?}"
                     );
                 }
             }

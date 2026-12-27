@@ -26,17 +26,7 @@ pub struct DescribeEndpointSettingsOutput {
     pub endpoint_settings: Option<Vec<EndpointSetting>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.databasemigrationservice#EndpointSetting")]
-#[derive(Debug, Clone, Default)]
-pub struct EndpointSetting {
-    pub name: Option<String>,
-    pub r#type: Option<String>,
-    pub enum_values: Option<Vec<String>>,
-    pub sensitive: Option<bool>,
-    pub units: Option<String>,
-    pub applicability: Option<String>,
-    pub int_value_min: Option<i32>,
-    pub int_value_max: Option<i32>,
-    pub default_value: Option<String>,
-}
+// `EndpointSetting` is declared in `endpoint_setting_wire.rs`, from the overlay model
+// `smithy-model/local-additions.json`, because AWS answers it with a member the snapshot does
+// not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
 

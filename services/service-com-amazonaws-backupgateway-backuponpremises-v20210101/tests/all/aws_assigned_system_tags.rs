@@ -265,8 +265,8 @@ async fn a_tag_read_reports_the_system_tags_ahead_of_the_client_tags() {
 }
 
 /// The AWS-assigned entries are the service's, not the client's: `TagResource` refuses a
-/// key in the reserved namespace, `UntagResource` naming one removes nothing, and both
-/// entries read back unchanged after either attempt.
+/// key in the reserved namespace, `UntagResource` naming one is refused the same way, and
+/// both entries read back unchanged after either attempt.
 #[tokio::test]
 async fn a_client_can_neither_write_nor_remove_an_aws_assigned_tag() {
     let engine = build_engine();
@@ -299,8 +299,10 @@ async fn a_client_can_neither_write_nor_remove_an_aws_assigned_tag() {
             );
         }
 
-        // Removing one removes nothing: the call succeeds (a key the resource's own tag set
-        // does not hold is nothing to remove) and both entries are still reported.
+        // Removing one is refused by the same rule: the namespace is not the client's to
+        // take anything out of either, so the call is answered with the modelled
+        // `ValidationException` rather than a success for a removal this service neither
+        // can nor does perform (`reserved_tag_keys_are_not_removable`).
         let removed = call(
             &router,
             "UntagResource",
@@ -311,9 +313,11 @@ async fn a_client_can_neither_write_nor_remove_an_aws_assigned_tag() {
         )
         .await;
         assert_eq!(
-            removed.status, 200,
-            "case {kind}: UntagResource naming a reserved key must answer 200, got {} {:?}",
-            removed.status, removed.body
+            (removed.status, removed.code.as_deref()),
+            (400, Some("ValidationException")),
+            "case {kind}: UntagResource naming a reserved key must be refused, got {} {:?}",
+            removed.status,
+            removed.body
         );
 
         let after = reported_tags(&router, kind, &arn).await;

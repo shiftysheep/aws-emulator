@@ -1261,7 +1261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this one does register is settled below on what its run comes to.
         let started_durable = {
             let mut store = state.lock();
-            match store.functions.get_mut(&function_name) {
+            let started = match store.functions.get_mut(&function_name) {
                 // A function deleted while this invocation was being admitted holds nothing
                 // to register an execution on.
                 None => StartedDurableExecution::default(),
@@ -1282,7 +1282,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                     now,
                 )?,
+            };
+            // An execution a CHAINED INVOCATION of another execution started is NAMED on that
+            // invocation's own `ChainedInvokeStarted` event, here — where the execution is
+            // registered, and before its handler runs — so a client reading the invoking
+            // execution's history while this child still runs can address this child
+            // (`crate::state::durable_steps::name_chained_child`). A start no chained
+            // invocation reserved names nothing.
+            if let (Some(name), Some(arn)) = (
+                started.execution_name.as_deref(),
+                started.durable_execution_arn.as_deref(),
+            ) {
+                crate::state::durable_steps::name_chained_child(
+                    &mut store,
+                    &function_name,
+                    name,
+                    arn,
+                );
             }
+            started
         };
         if started_durable.deduplicated {
             // "If you invoke a durable function using a name that already exists with the

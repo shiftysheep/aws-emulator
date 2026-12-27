@@ -163,8 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ///
     /// A mutation, as the model's own doc says ("Changes the public visibility for a
     /// project"): the requested `projectVisibility` becomes the project's stored
-    /// visibility, a project whose builds are public carries the `publicProjectAlias`
-    /// "used with the public build APIs" and a private one carries none, and
+    /// visibility, the project is given the `publicProjectAlias` "used with the public
+    /// build APIs" and keeps it from then on, and
     /// `resourceAccessRole` is replaced when the request names a valid IAM role ARN.
     /// The project's `lastModified` moves forward, because the project changed, and the
     /// call is audited the way every other state-changing CodeBuild call here is.
@@ -310,13 +310,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The stored ARN is what identifies the project, and the request's ARN equals
         // it by the check above.
         let project_arn = input.project_arn.clone();
-        // The alias is what the public build APIs address a project by, so it exists
-        // exactly while that project's builds are public.
-        let public_project_alias = (input.project_visibility == "PUBLIC_READ")
-            .then(|| crate::state::public_project_alias(&project_arn));
+        // `publicProjectAlias` is "the project identifier used with the public build APIs":
+        // the identifier that project is ADDRESSED BY there, not the access itself — which
+        // is what `projectVisibility` grants and withdraws. So the project is given one when
+        // its visibility is set, whichever visibility that is (recorded behaviour: an update
+        // is answered with the alias even when it asks for the private visibility and the
+        // project's builds have never been public), and it then belongs to the project: this
+        // call and every later read of it report the same alias, and taking the project
+        // private again does not take the identifier away. The value is a function of the
+        // project's own ARN (`crate::state::public_project_alias`), so writing it on every
+        // update cannot change the one a project already reports.
+        let public_project_alias = crate::state::public_project_alias(&project_arn);
+        stored.project.public_project_alias = Some(public_project_alias.clone());
 
         stored.project.project_visibility = Some(input.project_visibility.clone());
-        stored.project.public_project_alias = public_project_alias.clone();
         // An absent `resourceAccessRole` leaves the stored role alone: the member is
         // optional, so omitting it asks for no change to it, and it is the role
         // CodeBuild uses to reach the logs and artifacts of builds that already ran.
@@ -342,7 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateProjectVisibilityOutput {
             project_arn: Some(project_arn),
             project_visibility: Some(input.project_visibility),
-            public_project_alias,
+            public_project_alias: Some(public_project_alias),
         })
     }
 }

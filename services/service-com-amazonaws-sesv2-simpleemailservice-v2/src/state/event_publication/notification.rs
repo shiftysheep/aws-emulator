@@ -30,6 +30,11 @@
 //! Every other kind an event destination may carry is reached through a grant of its own
 //! and is not published to from here.
 //!
+//! Beside what a DESTINATION is told, the same events are counted in the ACCOUNT's own
+//! CloudWatch series — the metric named after each event, carrying no dimensions — which
+//! Amazon SES publishes for every accepted send whatever configuration set it named
+//! ([`PublishedSend::count_account_events`]).
+//!
 //! The publish itself goes through the in-process callback
 //! ([`smithy_server_runtime::OperationContext::callback`]), the way any emulated service
 //! reaches another, so nothing here opens a socket or leaves the host. A publish the topic
@@ -194,9 +199,13 @@ impl ::std::fmt::Debug for PublishedSend {
 }
 
 impl PublishedSend {
-    /// Deliver every event this send produced to every destination that matches it.
-    async fn deliver(&self, callback: &::smithy_server_runtime::EmbeddedEmulator) {
-        let notifications = self.notifications();
+    /// Deliver every event this send produced — `notifications`, built once by the caller —
+    /// to every destination that matches it.
+    async fn deliver(
+        &self,
+        callback: &::smithy_server_runtime::EmbeddedEmulator,
+        notifications: &[Notification],
+    ) {
         // What a destination that COUNTS events resolves its declared dimensions from,
         // resolved ONCE for the whole delivery rather than per destination and per event:
         // the message's headers are read off the message as it was accepted, and one send
@@ -209,7 +218,7 @@ impl PublishedSend {
             if !destination.enabled {
                 continue;
             }
-            for notification in &notifications {
+            for notification in notifications {
                 if !destination
                     .matching_event_types
                     .iter()
@@ -269,6 +278,32 @@ impl PublishedSend {
                     headers,
                 }
             })
+    }
+
+    /// Count each event of this send in the ACCOUNT's own series of that event's metric,
+    /// which carries no dimensions at all ([`super::cloudwatch::count_account_event`]).
+    ///
+    /// The account's series is Amazon SES's own publication about the ACCOUNT rather than
+    /// anything a configuration set was told to publish, so it is counted for every accepted
+    /// send — one made with no configuration set, one through a set carrying no event
+    /// destination, and one whose destinations match none of these events — and it is
+    /// counted exactly once per event however many destinations also count it under
+    /// dimensions of their own.
+    ///
+    /// Nothing is counted where this emulator carries no CloudWatch store, which is the same
+    /// outcome as a destination that cannot be reached: the publication is best effort, and
+    /// what the caller was told about its send does not depend on it.
+    fn count_account_events(&self, notifications: &[Notification]) {
+        let Some(store) = self.metric_store.as_ref() else {
+            return;
+        };
+        for notification in notifications {
+            super::cloudwatch::count_account_event(
+                store,
+                notification.metric_name,
+                SystemTime::now(),
+            );
+        }
     }
 
     /// Every notification this send produced, in the order the events happened: the
@@ -820,21 +855,37 @@ impl Drop for PublicationPermit {
     }
 }
 
-/// Publish the events `send` produced, on the runtime's own time.
+/// Publish the events `send` produced: count them in the ACCOUNT's own series, and deliver
+/// them to the destinations of the set the message named on the runtime's own time.
 ///
-/// The entry point a send calls, with the store's guard released: an email event is
-/// published ASYNCHRONOUSLY — the message is accepted and answered before any event of it
-/// exists — so the publications are made on a task of their own rather than on the
-/// request's own path. With no async runtime to spawn onto there is nothing to publish on,
-/// and nothing a caller is told depends on it.
+/// The entry point a send calls, with the store's guard released. A DESTINATION's
+/// publication is made ASYNCHRONOUSLY — the message is accepted and answered before any
+/// event of it exists — so those publishes are made on a task of their own rather than on
+/// the request's own path; with no async runtime to spawn onto there is nothing to publish
+/// on, and nothing a caller is told depends on it. The account's own counts are written
+/// here instead, because they are published for every accepted send rather than to a
+/// destination, so a send with no destination at all still leaves them behind and they do
+/// not depend on a runtime being there to spawn onto.
 ///
 /// What bounds the task: one send produces one event per recipient reaction plus the
 /// acceptance, at most [`MAX_IN_FLIGHT_PUBLICATION_TASKS`] tasks run at once, each publish
 /// is one await with no retry loop behind it, and the whole publication is abandoned after
 /// [`PUBLICATION_DEADLINE`].
 pub fn publish(ctx: &::smithy_server_runtime::OperationContext<'_>, send: PublishedSend) {
+    // Nothing of this send is published at all: this emulator holds no CloudWatch store to
+    // count the account's own events in, and the set the message named carries no
+    // destination to deliver them to.
+    if send.metric_store.is_none() && send.destinations.is_empty() {
+        return;
+    }
+    let notifications = send.notifications();
+    // The ACCOUNT's own dimensionless series of each of those events, counted on this path
+    // rather than on the task below: Amazon SES publishes it for EVERY accepted send,
+    // including one that names no configuration set and therefore has no destination
+    // delivery to run at all ([`PublishedSend::count_account_events`]).
+    send.count_account_events(&notifications);
     // A message sent without a configuration set, or through one carrying no destination,
-    // produces events no destination receives: there is nothing to publish.
+    // produces events no destination receives: there is nothing more to publish.
     if send.destinations.is_empty() {
         return;
     }
@@ -862,7 +913,7 @@ pub fn publish(ctx: &::smithy_server_runtime::OperationContext<'_>, send: Publis
         // Moved into the task, so the permit is held for exactly as long as the task runs
         // and is released however it ends.
         let _permit = permit;
-        if ::tokio::time::timeout(PUBLICATION_DEADLINE, send.deliver(&callback))
+        if ::tokio::time::timeout(PUBLICATION_DEADLINE, send.deliver(&callback, &notifications))
             .await
             .is_err()
         {

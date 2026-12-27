@@ -343,10 +343,9 @@ async fn the_version_an_update_mints_settles_on_its_own_artifacts_branch() {
         );
 
         // Each version is settled by its OWN build: the version the create built stays
-        // SUCCESSFUL with nothing to explain, whatever the update's artifact resolved to.
-        // Its availability is the one thing the update's own settlement moves — exactly one
-        // version of an image is ACTIVE, so it keeps serving the image only while the
-        // update's build produced no image to replace it with.
+        // SUCCESSFUL with nothing to explain, and still ACTIVE, whatever the update's
+        // artifact resolved to — a further build settles its own version's availability and
+        // writes no other version's.
         let (status, first) = get_version(&router, &image_arn, FIRST_IMAGE_VERSION).await;
         assert_eq!(
             status, 200,
@@ -363,14 +362,11 @@ async fn the_version_an_update_mints_settles_on_its_own_artifacts_branch() {
              got {:?}",
             first["stateReason"]
         );
-        let expected_status = match reason {
-            None => VERSION_STATUS_INACTIVE,
-            Some(_) => VERSION_STATUS_ACTIVE,
-        };
         assert_eq!(
             text(&first, "status"),
-            expected_status,
-            "case {case:?}: expected the created version to be {expected_status}, got {first}"
+            VERSION_STATUS_ACTIVE,
+            "case {case:?}: expected the created version to be {VERSION_STATUS_ACTIVE}, got \
+             {first}"
         );
     }
 }

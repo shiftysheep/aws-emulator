@@ -156,8 +156,10 @@ async fn listed_keys(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
     keys
 }
 
-/// The LINES of the log file object `key` holds: the object fetched through `GetObject` and
-/// decompressed, which is what a reader of a bucket of flow logs does with one.
+/// The RECORD lines of the log file object `key` holds: the object fetched through `GetObject`
+/// and decompressed, which is what a reader of a bucket of flow logs does with one — without the
+/// HEADER line it opens with, which names the columns of the records under it rather than being
+/// one of them (`flow_log_s3_log_file_delivery` asserts that header).
 async fn object_lines(case: &str, router: &MultiServiceRouter, key: &str) -> Vec<String> {
     let (status, body) = s3(router, "GET", &format!("/{BUCKET}/{key}"), b"").await;
     assert_eq!(
@@ -172,7 +174,7 @@ async fn object_lines(case: &str, router: &MultiServiceRouter, key: &str) -> Vec
         .unwrap_or_else(|error| {
             panic!("case {case:?}: the object {key} must be a gzip stream: {error}")
         });
-    decoded.lines().map(str::to_string).collect()
+    decoded.lines().skip(1).map(str::to_string).collect()
 }
 
 /// Look at the instance through the API until its guest has BOOTED, so its own program has run

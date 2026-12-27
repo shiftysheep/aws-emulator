@@ -686,6 +686,68 @@ async fn an_unknown_identifier_is_refused_with_resource_not_found() {
     );
 }
 
+/// RULE: every operation that addresses a support permit by its identifier words a permit this
+/// service does not hold the same way — the fixed sentence of its `ResourceNotFoundException`
+/// around the identifier the REQUEST carried, whichever of the two forms (`arn` or `name`) that
+/// identifier is in.
+///
+/// Why it matters: a client reads the identifier back out of that sentence to say which permit
+/// it asked about. A message that paraphrases it, or that names something other than what the
+/// request carried, is not the diagnosis AWS gives.
+///
+/// The rows differ along what the rule generalises over: WHICH operation reports it (the read,
+/// the delete and the three tagging calls — every one that takes a permit's identifier), and
+/// which FORM the identifier is in (a bare name, an ARN of this account, an ARN of another).
+#[tokio::test]
+async fn a_missing_permit_is_reported_in_one_wording_by_every_operation_that_addresses_one() {
+    let router = new_router();
+    let missing_arn =
+        format!("arn:aws:supportauthz:{REGION}:{ACCOUNT}:support-permit/AbsentPermit");
+    let other_account = "arn:aws:supportauthz:eu-west-2:111111111111:support-permit/Absent";
+
+    // The read takes "its ARN or name", so it is the one operation a bare NAME reaches.
+    let by_name = get_permit(&router, "AbsentPermit").await;
+    assert_eq!(
+        by_name.body.get("message").and_then(Value::as_str),
+        Some("A support permit with identifier AbsentPermit could not be found"),
+        "case \"GetSupportPermit by name\": expected the identifier the request carried in the \
+         refusal, got {:?}",
+        by_name.body
+    );
+
+    for identifier in [missing_arn.as_str(), other_account] {
+        let expected = format!("A support permit with identifier {identifier} could not be found");
+        // (the operation, the refusal it answered)
+        let replies = [
+            ("GetSupportPermit", get_permit(&router, identifier).await),
+            ("DeleteSupportPermit", delete_permit(&router, identifier).await),
+            (
+                "TagResource",
+                tag_resource(&router, identifier, &json!({ "k": "v" })).await,
+            ),
+            (
+                "UntagResource",
+                untag_resource(&router, identifier, &["k"]).await,
+            ),
+            ("ListTagsForResource", list_tags(&router, identifier).await),
+        ];
+        for (operation, reply) in replies {
+            let case = format!("{operation} for {identifier}");
+            assert_eq!(
+                reply.error_type.as_deref(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: expected the modelled not-found error, got {reply:?}"
+            );
+            assert_eq!(
+                reply.body.get("message").and_then(Value::as_str),
+                Some(expected.as_str()),
+                "case {case:?}: expected the refusal {expected:?}, got {:?}",
+                reply.body
+            );
+        }
+    }
+}
+
 /// Seed `count` permits named `Permit01`.. and return their ARNs in the stable order
 /// `ListSupportPermits` walks.
 async fn seed_permits(router: &MultiServiceRouter, count: usize) -> Vec<String> {

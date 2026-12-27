@@ -71,7 +71,7 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// November to 31 October of the following year), and an examination document is published
 /// once the period it reports on has elapsed, so a version's `published_at` closes the window
 /// it covers.
-pub(super) const NDA_SEED: &[SeedReport] = &[
+pub(super) const NDA_SEED: &[SeedReport<'static>] = &[
     SeedReport {
         // Id, published version count, acceptance type and category TRANSCRIBED from the
         // recorded catalog entry keyed `report-6V7DLoWXc5DU5VeM:2`, which discloses

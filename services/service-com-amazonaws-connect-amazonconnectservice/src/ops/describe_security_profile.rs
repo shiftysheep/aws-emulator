@@ -170,22 +170,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance this
-        // account does not hold is refused rather than read as a security-profile lookup.
-        // Connect states ONE not-found sentence for every resource inside an instance
-        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
-        // refusal reads the same whether the instance or the profile inside it is the
-        // resource that resolved to nothing.
+        // account does not hold is refused rather than read as a security-profile lookup. The
+        // instance is the CONTAINER the profile is looked up in, so it keeps the service's
+        // fixed not-found sentence (`crate::state::resource_not_found`), which quotes nothing
+        // the request carried.
         let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
             DescribeSecurityProfileErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
             )
         })?;
+        // The PROFILE is the resource this operation addressed, and the security-profile plane
+        // names the resource it could not resolve and the instance it looked in
+        // (`crate::state::security_profile_not_found`) — so a profile a delete removed, and one
+        // this instance never held, read the same way.
         let security_profile = instance
             .security_profiles
             .get(&input.security_profile_id)
             .ok_or_else(|| {
                 DescribeSecurityProfileErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
+                    crate::state::security_profile_not_found(
+                        &input.security_profile_id,
+                        &input.instance_id,
+                    ),
                 )
             })?;
 

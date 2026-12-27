@@ -81,6 +81,18 @@ pub const STATUS_SKIPPED: &str = "SKIPPED";
 /// See [`STATUS_SUCCEEDED`].
 pub const STATUS_UNKNOWN: &str = "UNKNOWN";
 
+/// The five statuses above, as the keys of `TestReportSummary$statusCounts`: the map states
+/// "the number of each type of status returned by the test results", so a summary counts
+/// EVERY status a case is reported as — a status no case ended in counts zero rather than
+/// going unstated, and a reader summing the map never has to tell an absent key from a zero.
+pub const TEST_CASE_STATUSES: [&str; 5] = [
+    STATUS_SUCCEEDED,
+    STATUS_FAILED,
+    STATUS_ERROR,
+    STATUS_SKIPPED,
+    STATUS_UNKNOWN,
+];
+
 /// The `ReportExportConfigType` of a group whose raw data is not exported anywhere: "NO
 /// EXPORT: The report results are not exported."
 const NO_EXPORT: &str = "NO_EXPORT";
@@ -419,6 +431,11 @@ fn read_run(
                 break;
             }
         }
+        // A report OF TEST CASES states its summary whatever its files held: the summary
+        // counts the cases the run was read from, and a run read from none was read from
+        // zero of them — total zero, a zero for each status and a zero span — rather than
+        // being a test report that states no count at all.
+        run.test_summary = Some(test_summary(&cases));
         if cases.is_empty() {
             return run;
         }
@@ -432,7 +449,6 @@ fn read_run(
         } else {
             REPORT_STATUS_SUCCEEDED
         };
-        run.test_summary = Some(test_summary(&cases));
         run.test_cases = cases;
         return run;
     }
@@ -527,22 +543,33 @@ fn coverage_files(format: ReportFormat, contents: &str) -> Vec<code_coverage::Fi
 }
 
 /// `cases` as `TestReportSummary` states them: how many there were, how many ended in each
-/// status, and how long they took together.
+/// status, and the span measured for the run that produced them.
 ///
-/// `statusCounts` carries an entry for each status the cases ACTUALLY ended in — the member
-/// is "the number of each type of status returned by the test results in this
-/// `TestReportSummary`", so a status no case ended in is not one the results returned.
+/// `statusCounts` carries an entry for EVERY status a test case is reported as
+/// ([`TEST_CASE_STATUSES`]), the ones no case ended in counting zero: the member is "a map
+/// that contains the number of each type of status returned by the test results", so a
+/// reader summing it never has to tell an absent key from a zero, and a report read from no
+/// case at all states a total of zero with a zero for each status.
+///
+/// `durationInNanoSeconds` is "the number of nanoseconds it took to RUN all of the test cases
+/// in this report" — a span MEASURED while the cases ran, not a total of what the result file
+/// says about each of them. What the file says about one case is that case's own span, which
+/// is what `TestCase$durationInNanoSeconds` reports for it, and a report whose cases each
+/// carry a span of their own still carries no span of its own run. The runs of this service
+/// are READ from the raw data a build produced rather than timed while they ran, so nothing
+/// measured that span and the summary states zero rather than a figure nothing timed.
 fn test_summary(cases: &[TestResult]) -> TestReportSummary {
-    let mut status_counts: HashMap<String, i32> = HashMap::new();
-    let mut duration_in_nano_seconds: i64 = 0;
+    let mut status_counts: HashMap<String, i32> = TEST_CASE_STATUSES
+        .iter()
+        .map(|status| ((*status).to_string(), 0))
+        .collect();
     for case in cases {
         *status_counts.entry(case.status.to_string()).or_default() += 1;
-        duration_in_nano_seconds = duration_in_nano_seconds.saturating_add(case.duration_nanos);
     }
     TestReportSummary {
         total: i32::try_from(cases.len()).unwrap_or(i32::MAX),
         status_counts,
-        duration_in_nano_seconds,
+        duration_in_nano_seconds: 0,
     }
 }
 
@@ -1235,14 +1262,20 @@ mod tests {
             .expect("a run read from test cases carries a summary");
         assert_eq!(
             (summary.total, summary.duration_in_nano_seconds),
-            (2, 750_000_000),
-            "case \"passing\": the summary counts the cases read and their total span, \
-             got {summary:?}"
+            (2, 0),
+            "case \"passing\": the summary counts the cases read, and states no span for a \
+             run nothing timed, got {summary:?}"
         );
         assert_eq!(
             summary.status_counts,
-            HashMap::from([(STATUS_SUCCEEDED.to_string(), 2)]),
-            "case \"passing\": only the statuses the cases ended in are counted, \
+            HashMap::from([
+                (STATUS_SUCCEEDED.to_string(), 2),
+                (STATUS_FAILED.to_string(), 0),
+                (STATUS_ERROR.to_string(), 0),
+                (STATUS_SKIPPED.to_string(), 0),
+                (STATUS_UNKNOWN.to_string(), 0),
+            ]),
+            "case \"passing\": every status is counted, the ones no case ended in as zero, \
              got {summary:?}"
         );
 
@@ -1256,7 +1289,9 @@ mod tests {
             HashMap::from([
                 (STATUS_SUCCEEDED.to_string(), 2),
                 (STATUS_FAILED.to_string(), 1),
+                (STATUS_ERROR.to_string(), 0),
                 (STATUS_SKIPPED.to_string(), 1),
+                (STATUS_UNKNOWN.to_string(), 0),
             ]),
             "case \"mixed\": every declared file's cases are counted, got {summary:?}"
         );

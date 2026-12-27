@@ -36,9 +36,9 @@ const PIPELINE: &str = "arn-form-probe-pipeline";
 type Operation = (&'static str, fn(&str) -> Value);
 
 /// The sentence SageMaker refuses a pagination token it cannot resolve against the current
-/// result set with. Its placeholder is fixed text: the service renders the refusal from a
-/// message template whose one argument it never fills.
-const UNUSABLE_TOKEN: &str = "Invalid pagination token because \"{0}\".";
+/// result set with: fixed text in full, interpolating neither the token nor the member it
+/// arrived in.
+const UNUSABLE_TOKEN: &str = "Invalid or expired next token";
 
 /// RULE: a value naming a resource in ARN form with a field an ARN requires left empty names
 /// no ARN, so it is refused as the malformed input it is — before any lookup, in every

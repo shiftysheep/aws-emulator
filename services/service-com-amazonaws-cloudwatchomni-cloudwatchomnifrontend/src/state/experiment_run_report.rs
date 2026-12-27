@@ -159,6 +159,42 @@ pub fn result_item_rejection(index: usize, member: &str, requirement: &str) -> S
     format!("results[{index}].{member}: {requirement}")
 }
 
+/// The message a turn reported without the trace id its case requires carries: the item and the
+/// turn it sits at, then the requirement every turn of that member has to satisfy.
+///
+/// `CaseTurn$traceId`: "Required on every turn of a COMPLETED case. A case that didn't complete
+/// may end in turns without a trace ID, such as turns that weren't run; every turn before them
+/// must have one." FIXED text carrying the `TRACE_ID_REQUIRED` error code and that requirement;
+/// the variables are the position of the item and of the turn within it, both read off the
+/// request.
+pub fn trace_id_required_message(index: usize, turn: usize) -> String {
+    format!(
+        "TRACE_ID_REQUIRED: results[{index}].turns[{turn}].traceId is required on every turn of \
+         a COMPLETED case, and on every turn before the last untraced turns of another case"
+    )
+}
+
+/// Why the turns of the case reported at `index` may not be written, or `None` when they may.
+///
+/// `CaseTurn$traceId` states the rule for the whole class: a case that COMPLETED has a trace for
+/// every turn it ran, and a case that did not complete may END in untraced turns — "such as
+/// turns that weren't run" — so the untraced turns of such a case are its trailing ones and any
+/// turn before a traced turn carries a trace of its own. The refusal names the FIRST turn that
+/// breaks it, which is the turn the caller has to fix.
+fn turn_trace_rejection(index: usize, result: &ExperimentCaseResult) -> Option<String> {
+    let turns = result.turns.as_deref().unwrap_or_default();
+    let completed = result.execution_status == CASE_EXECUTION_COMPLETED;
+    // The last traced turn is where the trailing untraced turns of a case that did not complete
+    // begin: a turn without a trace before it is a turn the case ran and reported no trace for.
+    let last_traced = turns.iter().rposition(|turn| turn.trace_id.is_some());
+    turns
+        .iter()
+        .enumerate()
+        .filter(|(_, turn)| turn.trace_id.is_none())
+        .find(|(position, _)| completed || last_traced.is_some_and(|last| *position < last))
+        .map(|(position, _)| trace_id_required_message(index, position))
+}
+
 /// Why the results a request carries may not be written, or `None` when they may.
 ///
 /// "The batch is atomic: an invalid item fails the whole request with a ValidationException
@@ -169,6 +205,8 @@ pub fn result_item_rejection(index: usize, member: &str, requirement: &str) -> S
 /// * `statusReason` is "Required when executionStatus is TARGET_ERROR or TIMED_OUT … and absent
 ///   for COMPLETED" (`ExperimentCaseResult$statusReason`);
 /// * "The turns of a case. Empty only when executionStatus is NOT_RUN" (`CaseTurnList`);
+/// * "Required on every turn of a COMPLETED case … every turn before them must have one"
+///   (`CaseTurn$traceId`), judged by [`turn_trace_rejection`];
 /// * "Each entry refers to one of the run's evaluators" (`ExperimentCaseResult$evaluators`) —
 ///   "every reported case can name only these evaluators" (`ReportedRunInfo$evaluators`).
 pub fn results_rejection(
@@ -207,6 +245,9 @@ pub fn results_rejection(
                 "turns",
                 "a case has at least one turn unless its executionStatus is NOT_RUN",
             ));
+        }
+        if let Some(reason) = turn_trace_rejection(index, result) {
+            return Some(reason);
         }
         for (scored, scoring) in result.evaluators.iter().flatten().enumerate() {
             if !evaluators
@@ -564,6 +605,10 @@ mod tests {
     /// code it failed with.
     type Scored<'a> = (&'a str, Option<f64>, Option<&'a str>, Option<&'a str>);
 
+    /// A trace id of the form `ExperimentTraceId` admits (32 hexadecimal digits), as a producer
+    /// reports for a turn the target ran.
+    const TRACE_ID: &str = "4f0c1a2b3d4e5f60718293a4b5c6d7e8";
+
     /// One reported case, scored by each entry of `scores`.
     fn case(
         case_id: &str,
@@ -579,7 +624,7 @@ mod tests {
                 .then(|| "TARGET_INVOKE_ERROR".to_string()),
             turns: (execution_status != CASE_EXECUTION_NOT_RUN).then(|| {
                 vec![CaseTurn {
-                    trace_id: None,
+                    trace_id: Some(TRACE_ID.to_string()),
                     input: Some("ask".to_string()),
                     output: Some("answer".to_string()),
                     truncated: None,
@@ -786,6 +831,11 @@ mod tests {
                 }],
                 Some("results[0].statusReason"),
             ),
+            (
+                "a completed case whose turn carries no trace id",
+                vec![scored("a"), untraced_turns(scored("b"), &[false])],
+                Some("TRACE_ID_REQUIRED: results[1].turns[0].traceId"),
+            ),
         ] {
             let rejection = results_rejection(&results, &evaluators);
             match expected {
@@ -803,6 +853,98 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The case `result` with one turn per entry of `traced`, in that order, each carrying a
+    /// trace id only where the entry is `true`.
+    fn untraced_turns(result: ExperimentCaseResult, traced: &[bool]) -> ExperimentCaseResult {
+        ExperimentCaseResult {
+            turns: Some(
+                traced
+                    .iter()
+                    .map(|traced| CaseTurn {
+                        trace_id: traced.then(|| TRACE_ID.to_string()),
+                        input: Some("ask".to_string()),
+                        output: Some("answer".to_string()),
+                        truncated: None,
+                    })
+                    .collect(),
+            ),
+            ..result
+        }
+    }
+
+    /// Every turn of a COMPLETED case carries a trace id, and a case that did not complete may
+    /// only END in untraced turns — so the refusal names the first turn that breaks it, and a
+    /// case whose untraced turns are its trailing ones is accepted.
+    ///
+    /// The rows differ along the execution status of the case, how many turns it reports and
+    /// WHERE the untraced turns sit in them (first, middle, trailing, all of them), which is
+    /// what the rule generalises over.
+    #[test]
+    fn a_turn_carries_a_trace_id_unless_it_is_a_trailing_turn_of_an_unfinished_case() {
+        let evaluators = vec![ExperimentEvaluator {
+            evaluator_id: "helpfulness".to_string(),
+            rating_scale: None,
+            score_direction: None,
+        }];
+        let scored = |status: &str| {
+            case(
+                "a",
+                status,
+                if status == CASE_EXECUTION_COMPLETED {
+                    vec![("helpfulness", Some(4.0), None, None)]
+                } else {
+                    vec![]
+                },
+            )
+        };
+        for (label, status, traced, expected) in [
+            (
+                "a completed case whose every turn is traced",
+                CASE_EXECUTION_COMPLETED,
+                vec![true, true, true],
+                None,
+            ),
+            (
+                "a completed case whose first turn is untraced",
+                CASE_EXECUTION_COMPLETED,
+                vec![false, true],
+                Some(0_usize),
+            ),
+            (
+                "a completed case whose last turn is untraced",
+                CASE_EXECUTION_COMPLETED,
+                vec![true, true, false],
+                Some(2),
+            ),
+            (
+                "a case that timed out ending in untraced turns",
+                CASE_EXECUTION_TIMED_OUT,
+                vec![true, false, false],
+                None,
+            ),
+            (
+                "a case that timed out with every turn untraced",
+                CASE_EXECUTION_TIMED_OUT,
+                vec![false, false],
+                None,
+            ),
+            (
+                "a case the target errored on with an untraced turn in the middle",
+                CASE_EXECUTION_TARGET_ERROR,
+                vec![true, false, true, false],
+                Some(1),
+            ),
+        ] {
+            let results = vec![untraced_turns(scored(status), &traced)];
+            let rejection = results_rejection(&results, &evaluators);
+            let expected = expected.map(|turn| trace_id_required_message(0, turn));
+            assert_eq!(
+                rejection, expected,
+                "case {label:?}: expected {expected:?}, got {rejection:?}"
+            );
         }
     }
 }

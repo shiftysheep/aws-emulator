@@ -1199,6 +1199,160 @@ async fn untagging_that_removes_a_key_moves_the_rules_last_modified_instant() {
     }
 }
 
+/// RULE: a refused set of caller-supplied tag keys is CLASSIFIED and WORDED once, by the
+/// refusal value the one shared helper returns, so every path that takes tag keys from a
+/// caller states that refusal's own class and its own text, and none of them re-derives
+/// either.
+///
+/// The first half drives the shared wording API directly, with a text that is NOT the
+/// sentence the service declares for the bound: a path that forwarded the refusal's text
+/// and a path that re-derived it are indistinguishable while the two agree, and differ
+/// exactly here. The second half drives one set per condition through every path that took
+/// its own copy of that branch — the create path, the path that applies tags and the path
+/// that removes them, plus the merge the applying path bounds a stored rule by, which is
+/// the one tagging bound no other suite reaches — and asserts one class and one sentence
+/// per condition.
+#[tokio::test]
+async fn one_refusal_classifies_and_words_every_tag_key_path() {
+    // The shared API: whichever condition the refusal names, the TEXT the class's
+    // constructor is handed is the text the refusal carries.
+    for (case, refusal, expected) in [
+        (
+            "the count bound",
+            codestar::state::TagKeysRefusal::OverLimit("a carried bound text".to_string()),
+            "LimitExceededException: a carried bound text",
+        ),
+        (
+            "a reserved key",
+            codestar::state::TagKeysRefusal::ReservedKey("a carried key text".to_string()),
+            "ValidationException: a carried key text",
+        ),
+    ] {
+        let worded = refusal.into_error(
+            |message| format!("LimitExceededException: {message}"),
+            |message| format!("ValidationException: {message}"),
+        );
+        assert_eq!(
+            worded, expected,
+            "case {case:?}: expected {expected:?}, got {worded:?}"
+        );
+    }
+
+    let emulator = Emulator::new();
+    let max = codestar::state::MAX_TAGS_PER_RULE;
+
+    // One row per condition — how each condition's own set is varied is the business of the
+    // suites that own it (`the_tag_count_bound_is_refused_before_any_key_on_every_tag_
+    // supplying_path`, `a_tag_key_carrying_the_reserved_prefix_is_refused_in_the_services_
+    // words`); what these rows carry is the ONE class and the ONE sentence over all three
+    // paths.
+    // (case, keys supplied, how many of them are reserved, the class expected)
+    let rows: &[(&str, usize, usize, &str)] = &[
+        ("one key over the bound", max + 1, 0, "LimitExceededException"),
+        ("one reserved key", 1, 1, "ValidationException"),
+    ];
+
+    for (index, (case, count, reserved, code)) in rows.iter().enumerate() {
+        let keys = supplied_keys(*count, *reserved);
+        let listed = reserved_of(&keys);
+        let expected_message = if *code == "LimitExceededException" {
+            over_tag_limit_message()
+        } else {
+            reserved_message(&listed)
+        };
+        let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
+
+        // A rule the two tagging paths name, created without tags.
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &create_body(&format!("one-refusal-{index}"), &[]),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+
+        // The create path carries the keys with the rule; the applying path carries them
+        // as a map; the removing path carries them on the request line.
+        let mut create = create_body(&format!("one-refusal-create-{index}"), &[]);
+        create["Tags"] = tags_object(&keys);
+        let paths: Vec<(&str, String, Value)> = vec![
+            (
+                "createNotificationRule",
+                "/createNotificationRule".to_string(),
+                create,
+            ),
+            (
+                "tagResource",
+                "/tagResource".to_string(),
+                json!({ "Arn": arn, "Tags": tags_object(&keys) }),
+            ),
+            ("untagResource", untag_path(&arn, &borrowed), json!({})),
+        ];
+
+        for (path, request_line, body) in &paths {
+            let (status, answer) = emulator.post(request_line, body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} on {path}: expected 400, got {status} with {answer}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                *code,
+                "case {case:?} on {path}: expected {code}, got {answer}"
+            );
+            let stated = message(&answer);
+            assert_eq!(
+                stated, expected_message,
+                "case {case:?} on {path}: expected {expected_message:?}, got {stated:?}"
+            );
+        }
+    }
+
+    // The same bound over the MERGE the applying path performs: a rule already holding as
+    // many tags as it may hold refuses one more key with the same class and sentence.
+    let filled_keys = supplied_keys(max, 0);
+    let mut filled = create_body("one-refusal-merge", &[]);
+    filled["Tags"] = tags_object(&filled_keys);
+    let created = emulator
+        .ok("the merge bound", "/createNotificationRule", &filled)
+        .await;
+    let arn = string(&created, "Arn");
+    let (status, answer) = emulator
+        .post(
+            "/tagResource",
+            &json!({ "Arn": arn, "Tags": { "one-key-too-many": "v" } }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"the merge bound\": expected 400, got {status} with {answer}"
+    );
+    assert_eq!(
+        error_code(&answer),
+        "LimitExceededException",
+        "case \"the merge bound\": expected LimitExceededException, got {answer}"
+    );
+    let stated = message(&answer);
+    let expected_message = over_tag_limit_message();
+    assert_eq!(
+        stated, expected_message,
+        "case \"the merge bound\": expected {expected_message:?}, got {stated:?}"
+    );
+    let described = emulator
+        .ok(
+            "the merge bound",
+            "/describeNotificationRule",
+            &json!({ "Arn": arn }),
+        )
+        .await;
+    assert_eq!(
+        tags_of(&described).len(),
+        max,
+        "case \"the merge bound\": a refused merge must store nothing, got {described}"
+    );
+}
+
 /// RULE: the instant belongs to the RULE, not to one operation — so every modifying call
 /// moves it forward, whichever path writes, and a call that only REPORTS the rule leaves
 /// it (and everything else a later caller sees) alone.

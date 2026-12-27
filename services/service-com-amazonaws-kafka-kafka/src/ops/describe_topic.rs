@@ -206,8 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let mut state = state.lock();
+        let now = std::time::SystemTime::now();
 
-        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn) else {
+        let Some(cluster) = state.cluster_in(&region, &input.cluster_arn, now) else {
             return Err(
                 DescribeTopicErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
@@ -235,11 +236,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // borrows the registry again: it is what this topic's replica placement
         // is reported over.
         let broker_ids = state.broker_node_ids(&region, &input.cluster_arn);
-        let Some(topic) = state.observable_topic_in(
-            &input.cluster_arn,
-            &input.topic_name,
-            std::time::SystemTime::now(),
-        ) else {
+        let Some(topic) = state.observable_topic_in(&input.cluster_arn, &input.topic_name, now)
+        else {
             return Err(
                 DescribeTopicErrorModeled::NotFoundException(NotFoundException {
                     invalid_parameter: Some(crate::state::TOPIC_NAME_MEMBER.to_string()),

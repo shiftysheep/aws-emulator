@@ -223,22 +223,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let max_results = crate::state::page_size(input.max_results, PAGE_SIZE_BOUNDS)
             .map_err(ListDiscoverableRegistryRecordsErrorModeled::ValidationException)?;
 
+        // The filters the page was cut with are part of the WALK a token names, as the
+        // registry is: a `filters` list narrows the very record set the position indexes
+        // into, so a request resuming under other filters would resume at a key established
+        // in another record set — and every record of the new set sorting below that key
+        // would be served by no page of the walk. The records the filters admit are
+        // therefore named by the position, as the digest of what the request narrowed
+        // ([`filters_fingerprint`]); `maxResults` is no part of it, because it only SIZES
+        // the page.
+        let selected_by = filters_fingerprint(&narrowed);
+
         // Resume exactly after the record the previous page stopped on, so no record
         // is repeated or skipped. A token this read did not issue — and one it issued for
-        // another registry — is refused, each in the modelled shape its own class gets
-        // ([`refused_token`]).
+        // another registry, or for a walk cut with other filters — is refused, each in the
+        // modelled shape its own class gets ([`refused_token`]).
         //
-        // Whether the request carries a resumption token this service ISSUED for the
-        // registry it NAMES is settled before any record is read: the token carries an
+        // Whether the request carries a resumption token this service ISSUED for the WALK it
+        // asks to resume is settled before any record is read: the token carries an
         // authenticator this store holds the secret for, so a value the caller assembled
         // names no position however exactly it has a minted token's shape
-        // ([`crate::state::page_tokens`]), and the registry its payload names is compared
-        // with the one the request names — read out of the `RegistryIdentifier` the same
-        // way the resource the decision below is taken against is
-        // ([`crate::state::registry_id_from_identifier`]). Decided for the same reason, and
-        // in the same place, as the filters and the page size above: whether a request is
-        // well formed never depends on who asked or on what the store holds, so this
-        // refusal is not pre-empted by the authorization gate or by the registry lookup.
+        // ([`crate::state::page_tokens`]), and the walk its payload names — the registry,
+        // read out of the `RegistryIdentifier` the same way the resource the decision below
+        // is taken against is ([`crate::state::registry_id_from_identifier`]), and the
+        // filters its records were selected by — is compared with the walk this request
+        // asks for. Decided for the same reason, and in the same place, as the filters and
+        // the page size above: whether a request is well formed never depends on who asked
+        // or on what the store holds, so this refusal is not pre-empted by the authorization
+        // gate or by the registry lookup.
         let token_key = crate::state::page_tokens::token_key::<_, Self::Error>(&*self.engine)?;
         let start_after = input
             .next_token
@@ -248,6 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &token_key,
                     token,
                     crate::state::registry_id_from_identifier(&input.registry_id),
+                    &selected_by,
                 )
             })
             .transpose()
@@ -292,11 +304,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|record| record.discoverable_summary())
             .collect();
         // A token only while matching records are left unserved: `nextToken` "is absent
-        // when there are no more results". It names the record this page stopped on, so the
-        // next page resumes strictly after it and no record is repeated or skipped.
-        let next_token = page
-            .resume_after
-            .map(|last| encode_next_token(&token_key, &registry.registry_id, last));
+        // when there are no more results". It names the walk it was issued for and the
+        // record this page stopped on, so the next page resumes strictly after it, in the
+        // same record set, and no record is repeated or skipped.
+        let next_token = page.resume_after.map(|last| {
+            encode_next_token(&token_key, &registry.registry_id, &selected_by, last)
+        });
 
         Ok(ListDiscoverableRegistryRecordsOutput {
             registry_records,
@@ -324,11 +337,12 @@ const PAGE_SIZE_BOUNDS: crate::state::PageSizeBounds = crate::state::PageSizeBou
 };
 
 /// How many fields a position of this walk is framed over: the registry the walk belongs
-/// to, and the record its page stopped on. The framing itself — the version tag, the
-/// separator and the verdict for a payload carrying any other number of fields — belongs to
-/// both paginated reads of this service, so it is stated once
-/// ([`crate::state::page_tokens::framed`] / [`crate::state::page_tokens::framed_payload`]).
-const POSITION_FIELDS: usize = 2;
+/// to, the filters its records were selected by, and the record its page stopped on. The
+/// framing itself — the version tag, the read a position belongs to, the separator and the
+/// verdict for a payload framing anything else — belongs to both paginated reads of this
+/// service, so it is stated once ([`crate::state::page_tokens::framed`] /
+/// [`crate::state::page_tokens::framed_payload`]).
+const POSITION_FIELDS: usize = 3;
 
 /// The `recordType` member of `RegistryRecordFilterName`, as the entry of
 /// [`RECORD_FILTER_DIMENSIONS`] a filter spelling it resolves to.
@@ -337,38 +351,47 @@ const FILTER_RECORD_TYPE: &str = "recordType";
 /// The `descriptorType` member of `RegistryRecordFilterName`.
 const FILTER_DESCRIPTOR_TYPE: &str = "descriptorType";
 
-/// Mint the opaque `nextToken` that resumes after `last_record_id` in
-/// `registry_id`.
+/// Mint the opaque `nextToken` that resumes after `last_record_id` in the walk over
+/// `registry_id` whose records the filters fingerprinted by `selected_by` admit.
 ///
-/// The token encodes a position in one registry's record-id order, and the registry
-/// it was issued for, so it cannot be replayed against another registry. It is
-/// never an echo of anything the caller sent, and it travels behind an authenticator
-/// computed under the secret only this store holds ([`crate::state::page_tokens`]), so a
-/// position is one this read offered or it is none at all.
+/// The token encodes a position in one registry's record-id order, and the WALK it was
+/// issued for — that registry and the filters the page was cut with — so it cannot be
+/// replayed against another registry or under other filters. It is never an echo of anything
+/// the caller sent, and it travels behind an authenticator computed under the secret only
+/// this store holds ([`crate::state::page_tokens`]), so a position is one this read offered
+/// or it is none at all.
 fn encode_next_token(
     key: &crate::state::page_tokens::PageTokenKey,
     registry_id: &str,
+    selected_by: &str,
     last_record_id: &str,
 ) -> String {
-    crate::state::page_tokens::framed(key, &[registry_id, last_record_id])
+    crate::state::page_tokens::framed(
+        key,
+        crate::state::page_tokens::LIST_POSITION,
+        &[registry_id, selected_by, last_record_id],
+    )
 }
 
-/// The record id a `nextToken` resumes after, or WHY it names no page of this registry's
-/// records.
+/// The record id a `nextToken` resumes after, or WHY it names no page of the walk this read
+/// was asked for.
 ///
 /// The authenticator is checked first ([`crate::state::page_tokens::payload`]), so what is
 /// parsed below is a payload this store wrote: a string a caller assembled in the same shape
 /// carries no authenticator this store's key accepts and names no position, so it is no token
-/// this service issued ([`TokenRefusal::NotIssued`]). A payload THIS READ wrote names the
-/// registry it was issued for, and a request naming another registry may not resume with it
-/// ([`TokenRefusal::OtherRegistry`]): the token is a well-formed position, just not one of
-/// this walk.
+/// this service issued ([`TokenRefusal::NotIssued`]). A payload THIS READ wrote names the WALK
+/// it was issued for, and a request asking for another walk may not resume with it: another
+/// registry's records ([`TokenRefusal::OtherRegistry`]), or the same registry's records under
+/// other filters ([`TokenRefusal::OtherFilters`]). Either way the token is a well-formed
+/// position, just not one of the walk the request asks to resume — whose records sorting
+/// below that position no page of it would ever serve.
 ///
 /// A payload the store wrote for the sibling search read is neither: the framing both reads
-/// write is one rule of this service, and a position of this walk is the [`POSITION_FIELDS`]
-/// fields framed below — so a payload framed over any other number of fields, the search
-/// read's among them, names no position of this walk at all, decided by the framing itself
-/// rather than by what the other module spells.
+/// write is one rule of this service, and it names the READ a position belongs to
+/// ([`crate::state::page_tokens::LIST_POSITION`]) — so a payload framed for the search read,
+/// or over any other number of fields than the [`POSITION_FIELDS`] below, names no position
+/// of this walk at all, decided by the framing itself rather than by what the other module
+/// spells.
 ///
 /// The first field is read back as a registry id, which the model bounds
 /// (`^[a-zA-Z0-9]{12,16}$`, `RegistryIdentifier`), so it carries no field separator and a
@@ -377,17 +400,68 @@ fn decode_next_token(
     key: &crate::state::page_tokens::PageTokenKey,
     token: &str,
     registry_id: &str,
+    selected_by: &str,
 ) -> Result<String, TokenRefusal> {
-    let [named_registry, record_id] =
-        crate::state::page_tokens::framed_payload::<POSITION_FIELDS>(key, token)?;
+    let [named_registry, named_filters, record_id] =
+        crate::state::page_tokens::framed_payload::<POSITION_FIELDS>(
+            key,
+            crate::state::page_tokens::LIST_POSITION,
+            token,
+        )?;
     if !is_registry_id(&named_registry) {
         return Err(TokenRefusal::NotIssued);
     }
     if named_registry != registry_id {
         return Err(TokenRefusal::OtherRegistry);
     }
+    if named_filters != selected_by {
+        return Err(TokenRefusal::OtherFilters);
+    }
     Ok(record_id)
 }
+
+/// The filters a walk's records were selected by, as the position names them: the digest of
+/// the dimensions the request narrowed and the values it narrowed each to.
+///
+/// It is the SET of narrowings, not the order they arrived in: separate filters are
+/// conjunctive and one filter's values are alternatives ([`matches_filters`]), so two
+/// requests that narrow the same dimensions to the same values select the SAME records
+/// however each spelled its list — and such a request resumes the walk rather than being
+/// refused for a difference no record set has.
+///
+/// A digest rather than the filters themselves, so a token hands no part of the request back
+/// to whoever holds it, taken over the same length-prefixed canonical text the sibling search
+/// read fingerprints its own selecting members with
+/// ([`crate::state::page_tokens::canonical_field`]).
+fn filters_fingerprint(narrowed: &[(&FilterDimension, Vec<&str>)]) -> String {
+    let mut narrowings: Vec<(&str, Vec<&str>)> = narrowed
+        .iter()
+        .map(|(dimension, values)| {
+            let mut values = values.clone();
+            values.sort_unstable();
+            values.dedup();
+            (dimension.name, values)
+        })
+        .collect();
+    narrowings.sort_unstable();
+    narrowings.dedup();
+
+    let mut canonical = String::new();
+    crate::state::page_tokens::canonical_count(&mut canonical, narrowings.len());
+    for (name, values) in &narrowings {
+        crate::state::page_tokens::canonical_field(&mut canonical, FILTER_NAME_TAG, name);
+        crate::state::page_tokens::canonical_count(&mut canonical, values.len());
+        for value in values {
+            crate::state::page_tokens::canonical_field(&mut canonical, FILTER_VALUE_TAG, value);
+        }
+    }
+    crate::state::page_tokens::fingerprint_of(&canonical)
+}
+
+/// How the canonical text above tells a filter's NAME from one of its VALUES, so no
+/// narrowing can write the text of another.
+const FILTER_NAME_TAG: &str = "d";
+const FILTER_VALUE_TAG: &str = "v";
 
 /// The fewest and the most characters a registry id has: `RegistryIdentifier` is modelled
 /// `^(arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$`,
@@ -411,6 +485,10 @@ enum TokenRefusal {
     /// The token was issued, for a walk over another registry's records: the resuming request
     /// names a registry other than the one the token's position belongs to.
     OtherRegistry,
+    /// The token was issued, for a walk over the records ANOTHER filter set admits: the
+    /// resuming request does not repeat the filters the page it names was cut with, so the
+    /// position indexes into a record set this request does not ask for.
+    OtherFilters,
 }
 
 impl From<crate::state::page_tokens::NotIssued> for TokenRefusal {
@@ -427,6 +505,13 @@ impl From<crate::state::page_tokens::NotIssued> for TokenRefusal {
 const REGISTRY_MUST_MATCH: &str = "the request must name the registryId of the request this \
                                    pagination token was returned for.";
 
+/// The rule a request replaying a token this read issued for a walk cut with other filters
+/// broke: the filters a page was cut with select the record set its position indexes into, so
+/// a walk is resumed only by a request repeating them — worded as the sibling search read
+/// words the same rule over the members that select ITS result set.
+const FILTERS_MUST_MATCH: &str = "the request must repeat the filters of the request this \
+                                  pagination token was returned for.";
+
 /// The modelled 400 `ValidationException` for a `nextToken` that names no page of this
 /// registry's records, worded — and shaped — by WHY it names none.
 ///
@@ -439,6 +524,9 @@ fn refused_token(refusal: TokenRefusal) -> ListDiscoverableRegistryRecordsError 
         TokenRefusal::NotIssued => crate::state::page_tokens::not_issued(),
         TokenRefusal::OtherRegistry => {
             crate::state::page_tokens::not_resumable(REGISTRY_MUST_MATCH)
+        }
+        TokenRefusal::OtherFilters => {
+            crate::state::page_tokens::not_resumable(FILTERS_MUST_MATCH)
         }
     };
     ListDiscoverableRegistryRecordsErrorModeled::ValidationException(exception).into()

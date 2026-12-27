@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let Some(repository) = store.repositories.get(&input.repository_name) else {
+        let Some(repository) = store.repository_by_name(&input.repository_name) else {
             return Err(DeleteRepositoryErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
                     message: Some(store.repository_not_found_message(&input.repository_name)),

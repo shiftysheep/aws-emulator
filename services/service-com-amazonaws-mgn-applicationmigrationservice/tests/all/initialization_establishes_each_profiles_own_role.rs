@@ -62,42 +62,11 @@ enum AlreadyHeld {
 }
 
 /// Put `profile` into the account's IAM through IAM's own API, holding the role `role` names
-/// under the trust policy it carries when one is named at all.
+/// under the trust policy it carries when one is named at all — the ONE seeding path the
+/// shared harness owns ([`Emulator::hold_instance_profile`]), with no grant on that role,
+/// which is the sibling suite `initialization_establishes_each_server_roles_grant.rs`'s knob.
 async fn hold_instance_profile(emulator: &Emulator, profile: &str, role: Option<(&str, &str)>) {
-    if let Some((role, trust_policy)) = role {
-        let (status, body) = emulator
-            .iam(
-                "CreateRole",
-                &[
-                    ("RoleName", role),
-                    ("AssumeRolePolicyDocument", trust_policy),
-                ],
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "seeding role {role:?}: expected 200, got {status} with {body}"
-        );
-    }
-    let (status, body) = emulator
-        .iam("CreateInstanceProfile", &[("InstanceProfileName", profile)])
-        .await;
-    assert_eq!(
-        status, 200,
-        "seeding instance profile {profile:?}: expected 200, got {status} with {body}"
-    );
-    if let Some((role, _)) = role {
-        let (status, body) = emulator
-            .iam(
-                "AddRoleToInstanceProfile",
-                &[("InstanceProfileName", profile), ("RoleName", role)],
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "binding {role:?} into {profile:?}: expected 200, got {status} with {body}"
-        );
-    }
+    emulator.hold_instance_profile(profile, role, None).await;
 }
 
 /// RULE: only a profile holding the role of its own name that an instance can assume is a

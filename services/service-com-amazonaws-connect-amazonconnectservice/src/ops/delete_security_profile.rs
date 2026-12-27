@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSecurityProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSecurityProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSecurityProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes a security profile from the instance holding it: a label the service cannot accept
+//! is a 400 refused before anything is resolved, an `InstanceId` the account does not hold is
+//! the service's fixed 404, a `SecurityProfileId` the instance holds nothing for is the
+//! security-profile plane's own 404 ([`crate::state::security_profile_not_found`]), and a
+//! profile an entity of the instance is still associated with is a 409 naming the profile, the
+//! instance and the entities that hold it ([`crate::state::security_profile_in_use`]). A served
+//! delete drops the record, so every later read of that identifier is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +176,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSecurityProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSecurityProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSecurityProfile"))
+        let _ = ctx;
+        // Both path labels are checked BEFORE any state is resolved, the rule the read of a
+        // security profile applies (`crate::ops::describe_security_profile`): a label the
+        // service could never have minted names no profile that could exist, whatever the
+        // store holds, so it is answered as the bad parameter it is.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.security_profile_id) {
+            return Err(invalid_parameter("SecurityProfileId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let mut store = state.lock();
+
+        // The instance is the CONTAINER the profile lives in, so an identifier this account
+        // does not hold keeps the service's fixed not-found sentence, while the PROFILE this
+        // operation addressed is reported in the security-profile plane's own sentence.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            DeleteSecurityProfileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        if !instance
+            .security_profiles
+            .contains_key(&input.security_profile_id)
+        {
+            return Err(
+                DeleteSecurityProfileErrorModeled::ResourceNotFoundException(
+                    crate::state::security_profile_not_found(
+                        &input.security_profile_id,
+                        &input.instance_id,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // A profile an ENTITY is still associated with cannot be dropped: doing so would leave
+        // that user or AI agent holding a profile nothing holds. The refusal names the profile,
+        // the instance and the entities that hold it
+        // (`crate::state::security_profile_in_use`), so the caller knows what to disassociate
+        // before trying again.
+        let associated = instance.security_profile_entity_arns(&input.security_profile_id);
+        if !associated.is_empty() {
+            return Err(DeleteSecurityProfileErrorModeled::ResourceInUseException(
+                crate::state::security_profile_in_use(
+                    &input.security_profile_id,
+                    &input.instance_id,
+                    &associated,
+                ),
+            )
+            .into());
+        }
+
+        instance
+            .security_profiles
+            .remove(&input.security_profile_id);
+
+        Ok(DeleteSecurityProfileOutput)
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot accept is
+/// refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> DeleteSecurityProfileError {
+    DeleteSecurityProfileErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> DeleteSecurityProfileError {
+    DeleteSecurityProfileErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

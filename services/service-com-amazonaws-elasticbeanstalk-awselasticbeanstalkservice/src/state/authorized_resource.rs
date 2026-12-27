@@ -44,7 +44,7 @@ pub fn environment_resource<Eng: Send + Sync + 'static>(
     let held = service_state(engine).and_then(|state| {
         let store = state.lock();
         store
-            .resolve_environment_id(environment_id, environment_name)
+            .resolve_environment_id(region, environment_id, environment_name)
             .and_then(|id| store.environments.get(&id).map(|held| held.arn.clone()))
     });
     held.unwrap_or_else(|| environment_arn(region, EVERY, EVERY))

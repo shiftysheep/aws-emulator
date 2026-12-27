@@ -67,6 +67,8 @@ mod flow_encryption_key;
 mod refusals;
 /// The ENTITY a connector exposes, and the data model of the fields it carries.
 mod connector_entities;
+/// The connectors AMAZON WEB SERVICES manages, as a listing of connectors reports them.
+mod connector_catalog;
 
 pub use caller_identity::*;
 pub use connector_profiles::*;
@@ -83,6 +85,7 @@ pub use managed_kms_key::*;
 pub use flow_encryption_key::*;
 pub use refusals::*;
 pub use connector_entities::*;
+pub use connector_catalog::*;
 
 /// The region an ARN carries when the request is not SigV4-signed (an anonymous
 /// request names no region). Generated emulators default to `us-east-1`; see
@@ -1427,8 +1430,9 @@ pub fn decode_cursor(kind: &str, token: &str) -> Option<String> {
 /// The listing a `DescribeConnectors` cursor belongs to.
 pub const CONNECTOR_CURSOR: &str = "connectors";
 
-/// The listing a `ListConnectors` cursor belongs to: its own, since that operation pages
-/// over the REGISTRATIONS of an account — keyed by `connectorLabel` — where
+/// The listing a `ListConnectors` cursor belongs to: its own, since that operation pages over
+/// the connectors AppFlow MANAGES followed by the REGISTRATIONS of an account — a position
+/// stated by [`managed_connector_position`] or [`registered_connector_position`] — where
 /// `DescribeConnectors` pages over connector TYPES, so a token of one resumes at no position
 /// in the other.
 pub const REGISTERED_CONNECTOR_CURSOR: &str = "registered-connectors";

@@ -221,18 +221,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_ASSET_REVISIONS, PROJECT_STATUS_ACTIVE,
         };
 
-        // The forms the new revision carries, read by the rule
-        // `crate::state::stored_forms` states — including the refusal of one `formName`
-        // named twice. A rule about the request's own shape, so it is answered before
-        // anything is looked up in the store.
-        let forms = stored_forms("formsInput", input.forms_input.unwrap_or_default()).map_err(
-            |message| {
-                CreateAssetRevisionErrorModeled::ValidationException(ValidationException {
-                    message,
-                })
-            },
-        )?;
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAssetRevisionErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -242,9 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = now_ms();
         store.settle_clock(now);
 
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss.
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a malformed request or
+        // as a miss.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(CreateAssetRevisionErrorModeled::AccessDeniedException(
                 AccessDeniedException {
@@ -253,6 +243,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // The forms the new revision carries, read by the rule
+        // `crate::state::stored_forms` states — including the refusal of one `formName`
+        // named twice. A rule about the request's own shape, so nothing of the store is
+        // read for it.
+        let forms = stored_forms("formsInput", input.forms_input.unwrap_or_default()).map_err(
+            |message| {
+                CreateAssetRevisionErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+            },
+        )?;
 
         // The check above read this same store under this same lock, so the domain is
         // there; the status it carries is what decides whether it can take a revision.

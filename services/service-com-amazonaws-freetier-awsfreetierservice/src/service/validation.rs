@@ -47,9 +47,11 @@
 //!    ([`outside_enum`], [`outside_element_enum`], [`outside_declared_constraints`]) — so
 //!    no second rendering of a value
 //!    set, of a member path or of a requirement exists in this crate to drift from the
-//!    one above; where the member's value set is not already in the handler's hands it is
-//!    read off the same schemas the walk checks against ([`declared_enum_values`]), so one
-//!    enum is never listed from two readings of the model. A constraint whose CHECK is the
+//!    one above; the member's value set is read off the same schemas the walk checks
+//!    against ([`declared_enum_values`]) and never off a second listing of the model —
+//!    every handler names the member and resolves the set through the one reader of it
+//!    (`crate::state::declared_enum_value_refusal`) — so one enum is never listed from two
+//!    readings of the model. A constraint whose CHECK is the
 //!    walk's own too — a `@length`, a `@pattern`, any bound the framework enforces over a
 //!    built input — is re-checked by running that walk again over the input the handler
 //!    holds ([`outside_declared_constraints`]), so neither the condition nor the sentence

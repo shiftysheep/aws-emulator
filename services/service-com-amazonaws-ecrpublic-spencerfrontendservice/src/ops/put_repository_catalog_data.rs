@@ -252,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Catalog data is part of a repository, so there is nothing to put until that
         // repository exists: this operation never creates one.
-        let Some(repository) = store.repositories.get_mut(&input.repository_name) else {
+        let Some(repository) = store.repository_by_name_mut(&input.repository_name) else {
             return Err(
                 PutRepositoryCatalogDataErrorModeled::RepositoryNotFoundException(
                     RepositoryNotFoundException {

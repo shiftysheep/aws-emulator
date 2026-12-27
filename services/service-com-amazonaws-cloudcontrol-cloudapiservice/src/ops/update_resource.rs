@@ -227,6 +227,22 @@ enum StoreVerdict {
     Update(::serde_json::Value, String, String),
 }
 
+/// Whether a judgement consults the per-identifier in-flight bookkeeping.
+///
+/// A resource being acted on by another operation is a verdict about the RESOURCE, not
+/// about the request, so it is reached only once the request itself has been judged: the
+/// judgement that reads the model the patch applies to defers it, and the one that records
+/// the request — reached only by a request this service has nothing left to refuse —
+/// enforces it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ConflictCheck {
+    /// Refuse an identifier another operation is already running against.
+    Enforced,
+    /// Leave that refusal to a later judgement, so a fault in the request itself is stated
+    /// first.
+    Deferred,
+}
+
 /// Judge an update against everything this service's OWN store answers: the idempotent
 /// replay, whether another operation is running against the resource, and whether the
 /// resource exists at all.
@@ -242,6 +258,7 @@ fn judge_against_store(
     region: &str,
     input: &UpdateResourceInput,
     fingerprint: &str,
+    conflict: ConflictCheck,
 ) -> Result<StoreVerdict, UpdateResourceError> {
     // @idempotencyToken: the same rule the other two mutating operations apply — a token
     // that already carried THIS request replays it, and a token reused for a different
@@ -272,12 +289,10 @@ fn judge_against_store(
     // A resource is acted on by one operation at a time: a patch applied to a model
     // another running operation is about to replace would be lost, so the second
     // operation is refused rather than racing it.
-    //
-    // Asked BEFORE the resource is resolved, so a request already running against an
-    // identifier nothing has provisioned yet — a create still in flight — is reported as
-    // the contention it is rather than as a resource that cannot be found.
-    if let Some(holding) = store.in_flight_request(&input.type_name, &input.identifier) {
-        return Err(concurrent_operation(&input.identifier, Some(holding)));
+    if conflict == ConflictCheck::Enforced {
+        if let Some(holding) = store.in_flight_request(&input.type_name, &input.identifier) {
+            return Err(concurrent_operation(&input.identifier, Some(holding)));
+        }
     }
     let Some(resolved) = store.resolve_as(
         resolution,
@@ -286,6 +301,13 @@ fn judge_against_store(
         &input.type_name,
         &input.identifier,
     ) else {
+        // An operation already running against an identifier nothing has provisioned yet —
+        // a create still in flight — is reported as the contention it is rather than as a
+        // resource that cannot be found, whichever judgement asks: there is no model for
+        // the patch to be judged against either way, so nothing is left to state first.
+        if let Some(holding) = store.in_flight_request(&input.type_name, &input.identifier) {
+            return Err(concurrent_operation(&input.identifier, Some(holding)));
+        }
         // A not-found is the OWNING handler's verdict, so the refusal carries that
         // handler's whole answer: its diagnostic — the owning service's own, where the call
         // that read resolved something else first
@@ -306,12 +328,14 @@ fn judge_against_store(
     // And again under the identifier the RESOURCE answers to: a type whose owning service
     // assigns that identifier resolves more than one reference to one resource, and the
     // operation already running on it was recorded under that one identifier.
-    if let Some((contended, holding)) = store.in_flight_request_on_either(
-        &input.type_name,
-        &input.identifier,
-        &resolved.identifier,
-    ) {
-        return Err(concurrent_operation(contended, Some(holding)));
+    if conflict == ConflictCheck::Enforced {
+        if let Some((contended, holding)) = store.in_flight_request_on_either(
+            &input.type_name,
+            &input.identifier,
+            &resolved.identifier,
+        ) {
+            return Err(concurrent_operation(contended, Some(holding)));
+        }
     }
     Ok(StoreVerdict::Update(
         resolved.properties,
@@ -320,15 +344,15 @@ fn judge_against_store(
     ))
 }
 
-/// The refusal for an update that OVERLAPPED another operation on the same resource:
-/// either one is still running, or one has already moved the resource out from under the
-/// model this request was computed against.
+/// The refusal for an update whose model was MOVED OUT FROM UNDER IT by another operation
+/// on the same resource, naming the request that holds the resource where one still does.
 ///
 /// Answers `None` when the store still holds exactly the model this request read, so
-/// nothing overlapped it and whatever else went wrong is the request's own fault. This
-/// is the one place that decides it, so a patch that could not be applied is never
-/// blamed on the document when the document was applied to a model another operation has
-/// since replaced or removed.
+/// nothing overlapped it and whatever else went wrong is the request's own fault — an
+/// operation merely RUNNING has not replaced that model yet, so it does not take the blame
+/// for a document that would not have applied to it either. This is the one place that
+/// decides it, so a patch that could not be applied is never blamed on the document when
+/// the document was applied to a model another operation has since replaced or removed.
 fn overlapping_operation(
     store: &crate::state::ComAmazonawsCloudcontrolCloudapiserviceState,
     resolution: &crate::state::owning_api::Resolution,
@@ -358,10 +382,14 @@ fn overlapping_operation(
             .in_flight_request(&input.type_name, &input.identifier)
             .map(|holding| (input.identifier.clone(), holding.to_string())),
     };
-    let moved = resolved.is_none_or(|resolved| &resolved.properties != base);
+    // Whether the model this request was computed against is still the one the store holds:
+    // a resource that has gone is one that moved too.
+    if !resolved.is_none_or(|resolved| &resolved.properties != base) {
+        return None;
+    }
     match &holding {
         Some((contended, holding)) => Some(concurrent_operation(contended, Some(holding))),
-        None => moved.then(|| concurrent_operation(&input.identifier, None)),
+        None => Some(concurrent_operation(&input.identifier, None)),
     }
 }
 
@@ -564,8 +592,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (base, identifier_property, identifier) = {
             let mut store = state.lock();
             store.materialise_due(now, &native);
-            match judge_against_store(&store, &resolution, &native, &region, &input, &fingerprint)?
-            {
+            // The contention guard is DEFERRED here: this judgement reads the model the
+            // patch is applied to, and what the patch leaves behind is judged against the
+            // resource type's schema below, so a request this service will not pass on at
+            // all is refused for its own fault rather than for a resource another operation
+            // happens to be acting on.
+            match judge_against_store(
+                &store,
+                &resolution,
+                &native,
+                &region,
+                &input,
+                &fingerprint,
+                ConflictCheck::Deferred,
+            )? {
                 StoreVerdict::Replay(progress_event, request_token) => {
                     drop(store);
                     crate::state::audit(
@@ -699,6 +739,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(failure));
         }
 
+        // Only NOW, with nothing left to refuse the request itself for, is the per-identifier
+        // contention guard consulted: a resource another operation is already acting on is a
+        // verdict about the RESOURCE, so it is stated for a request that is otherwise ready to
+        // be carried out — and it is stated before the Hooks of the account are invoked, which
+        // nothing this service refuses runs.
+        {
+            let mut store = state.lock();
+            store.materialise_due(::std::time::SystemTime::now(), &native);
+            judge_against_store(
+                &store,
+                &resolution,
+                &native,
+                &region,
+                &input,
+                &fingerprint,
+                ConflictCheck::Enforced,
+            )?;
+        }
+
         // That same model is what this request SUBMITS to the resource type's handler, which
         // is what the `ProgressEvent` reports as the resource model of the request: it is
         // known at the call, because the patch was applied here, so it is reported from the
@@ -743,8 +802,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (request_token, progress_event) = {
             let mut store = state.lock();
             store.materialise_due(now, &native);
-            match judge_against_store(&store, &resolution, &native, &region, &input, &fingerprint)?
-            {
+            match judge_against_store(
+                &store,
+                &resolution,
+                &native,
+                &region,
+                &input,
+                &fingerprint,
+                ConflictCheck::Enforced,
+            )? {
                 StoreVerdict::Replay(progress_event, request_token) => {
                     drop(store);
                     crate::state::audit(

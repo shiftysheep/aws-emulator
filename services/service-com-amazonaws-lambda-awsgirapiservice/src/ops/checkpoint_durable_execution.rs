@@ -392,6 +392,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // SDK driving the execution learns the id it was minted
         // (`crate::state::durable_callbacks::open_callback`).
         let mut opened: Vec<String> = Vec::new();
+        // …and WHICH operations of the execution these updates left in a new state, so the
+        // answer reports each of them back ([`answered_state`]).
+        let mut touched: Vec<String> = Vec::new();
         for update in &planned {
             match update {
                 PlannedUpdate::Recorded(checkpoint) => {
@@ -407,6 +410,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &checkpoint,
                         now,
                     );
+                    if appended {
+                        if let Some(id) = checkpoint.id.clone() {
+                            touched.push(id);
+                        }
+                    }
                     if appended
                         && checkpoint.event_type()
                             == Some(crate::state::durable_steps::EVENT_TYPE_STEP_FAILED)
@@ -416,7 +424,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                     }
                 }
-                PlannedUpdate::Settles(outcome) => execution.settle(outcome, now),
+                PlannedUpdate::Settles(outcome) => {
+                    execution.settle(outcome, now);
+                    // The EXECUTION's own operation IS the execution, identified by the
+                    // execution's own id ([`crate::ops::get_durable_execution_state`] reports it
+                    // under exactly that id).
+                    touched.push(execution.execution_id.clone());
+                }
                 PlannedUpdate::Nothing => (),
                 PlannedUpdate::OpensCallback(opening) => {
                     // Both reasons a mint is refused are already settled above: an execution
@@ -444,12 +458,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Operations that have been updated since the last checkpoint, such as completed
         // asynchronous work like timers or callbacks": the callbacks of this execution that a
         // client signalled — or whose window the clock closed — since the last checkpoint,
-        // each reported once (`crate::state::durable_callbacks`), and the ones this very
-        // checkpoint OPENED, which is where the id each was minted is reported back.
+        // each reported once (`crate::state::durable_callbacks`), the ones this very
+        // checkpoint OPENED, which is where the id each was minted is reported back, and the
+        // operations this checkpoint's own updates left in a new state.
         let mut updated = crate::state::callbacks_updated_since_last_checkpoint(execution);
         updated.extend(opened.iter().filter_map(|callback_id| {
             crate::state::durable_callbacks::reported_callback(execution, callback_id)
         }));
+        // …and every operation THIS checkpoint's own updates left in a new state, read back off
+        // the execution's history the way every other report of an operation reads it
+        // (`crate::ops::get_durable_execution_state::operations_of`) — never echoed from the
+        // request — so the SDK that sent the checkpoint reads the state the service now holds
+        // for each operation it updated. An operation already reported above (a callback) is
+        // reported once, and an update the history did not take leaves nothing to report.
+        let already: Vec<String> = updated.iter().map(|operation| operation.id.clone()).collect();
+        updated.extend(
+            crate::ops::get_durable_execution_state::operations_of(execution)
+                .into_iter()
+                .filter(|operation| {
+                    touched.contains(&operation.id) && !already.contains(&operation.id)
+                }),
+        );
         if let Some(client_token) = input.client_token.as_deref() {
             execution.remember_checkpoint(client_token, checkpoint_token.clone(), now);
         }
@@ -810,10 +839,14 @@ fn planned_update(
 /// state this one updated.
 ///
 /// `NewExecutionState` is "operations that have been updated since the last checkpoint, such
-/// as completed asynchronous work like timers or callbacks". This emulator runs a durable
-/// handler's waits and steps INSIDE the invocation, so neither completes between two
-/// checkpoints without a checkpoint of its own; its CALLBACKS do — a client signals one, or the
-/// clock closes its window — and those are what `updated` carries. Every one of them is
+/// as completed asynchronous work like timers or callbacks", and it is what "allows the SDK to
+/// update its internal state during replay" — so it reports every operation of the execution
+/// that is in a new state by the time this answer is given: the asynchronous work that
+/// completed since the previous checkpoint, and the operations THIS checkpoint's updates moved.
+/// This emulator runs a durable handler's waits and steps INSIDE the invocation, so neither
+/// completes between two checkpoints without a checkpoint of its own; its CALLBACKS do — a
+/// client signals one, or the clock closes its window. Each operation is read off the
+/// execution's own history rather than echoed from the request, and every one of them is
 /// reported in this answer, so no further page of them is announced.
 fn answered_state(
     checkpoint_token: Option<String>,

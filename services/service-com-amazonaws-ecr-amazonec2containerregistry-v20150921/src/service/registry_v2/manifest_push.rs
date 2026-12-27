@@ -244,8 +244,8 @@ fn store_pushed_manifest(
     // that tag to be moved; the same manifest under the same tag is the content that tag
     // already addresses, so re-pushing it stores the content it already holds. The
     // repository's mutability governs the tags the ACCOUNT pushed, so a tag this registry
-    // wrote itself takes this push and becomes the account's with it
-    // (`crate::state::tag_origin`).
+    // wrote itself is not refused — such a push is taken and what it does to the tag is the
+    // cache's refresh to decide (`crate::state::tag_origin`).
     if let Some(tag) = pushed.tag {
         let moves_the_tag = repo
             .digest_of_tag(tag)
@@ -294,7 +294,9 @@ fn store_pushed_manifest(
         stored
     });
     // Attaching the tag detaches it from whatever held it, and makes it a tag this account
-    // pushed: the image it was taken from stays addressable by its digest, now untagged.
+    // pushed: the image it was taken from stays addressable by its digest, now untagged. A tag
+    // the pull through cache that published it still refreshes keeps resolving to the cached
+    // manifest instead (`crate::state::tag_origin`).
     if let Some(tag) = pushed.tag {
         repo.publish_pushed_tag(tag, &digest);
     }

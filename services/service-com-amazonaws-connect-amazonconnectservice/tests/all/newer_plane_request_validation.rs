@@ -72,8 +72,9 @@ const CONTACT_RESOURCE_TYPE: &str = "CONTACT";
 /// of, so no contact could carry it: the input member.
 const CONTACT_ID_MEMBER_TYPE: &str = "ContactId";
 
-/// The type that same 404 names for an `InstanceId` this service could never have minted: that
-/// input member, because no instance could carry such a value whatever the account holds.
+/// The type that same 404 names for an `InstanceId` that is no instance identifier at all — one
+/// carrying a resource NAME rather than an identifier, which this operation's member publishes
+/// no form for: that input member.
 const INSTANCE_ID_MEMBER_TYPE: &str = "InstanceId";
 
 /// The error type the layer in front of this service's handlers names in `x-amzn-errortype`
@@ -288,6 +289,18 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             "a contact of a value naming no instance this service could have minted",
             "not-an-instance".to_string(),
             contact_id.clone(),
+            CONTACT_RESOURCE_TYPE,
+        ),
+        (
+            "a contact of an instance addressed by the ARN of one the account does not hold",
+            format!("arn:aws:connect:us-east-1:000000000000:instance/{ABSENT_ID}"),
+            contact_id.clone(),
+            INSTANCE_ID_MEMBER_TYPE,
+        ),
+        (
+            "a contact of the instance addressed by its own ARN",
+            format!("arn:aws:connect:us-east-1:000000000000:instance/{instance_id}"),
+            ABSENT_ID.to_string(),
             INSTANCE_ID_MEMBER_TYPE,
         ),
         (

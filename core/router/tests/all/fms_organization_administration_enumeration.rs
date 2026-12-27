@@ -32,6 +32,11 @@
 //!   that one plus delegated administrators `PutAdminAccount` onboarded;
 //! * WHICH organization the caller belongs to: one another account manages (refused) and
 //!   one the caller created and therefore manages (served).
+//!
+//! Both ways such a call is refused are read here: the CALLER's standing (a member of an
+//! organization it does not manage), and an organization that is not onboarded to Firewall
+//! Manager at all, which holds no administration for its own management account to
+//! enumerate or write either.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -205,6 +210,48 @@ async fn a_member_account_is_refused_every_management_account_only_call() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// Until an organization is onboarded to Firewall Manager by `AssociateAdminAccount` it
+/// holds no administration to enumerate or write, so neither call is possible for its own
+/// MANAGEMENT ACCOUNT either: each answers the modelled `InvalidOperationException` naming
+/// the account `organizations:DescribeOrganization` reports as the organization's
+/// management account, whichever payload it carries and whichever Region it is signed for,
+/// and discloses no administrator.
+///
+/// The caller-standing refusal above and this one are the two ways these operations are
+/// refused, so both are read here; the one above is about WHO calls, this one about what
+/// the organization holds.
+#[tokio::test]
+async fn an_organization_that_is_not_onboarded_holds_no_administration_to_enumerate() {
+    let (router, _engine) = build_router_with_engine();
+    let management = become_the_management_account(&router).await;
+
+    for region in REGIONS {
+        for (case, operation, request) in management_account_only_calls() {
+            let (status, body) = fms(&router, operation, region, &request).await;
+            let code = error_code(&body);
+            assert_eq!(
+                (status, code.as_str()),
+                (400, "InvalidOperationException"),
+                "case {case:?} in {region} on an organization that is not onboarded: expected the \
+                 modelled InvalidOperationException, got {status} / {code:?} with {body}"
+            );
+            let message = error_message(&body);
+            assert!(
+                message.ends_with(&format!(
+                    "The Organization management account is {management}"
+                )),
+                "case {case:?} in {region}: the refusal must name the management account \
+                 Organizations reports ({management}), got {message:?}"
+            );
+            assert!(
+                body.get("AdminAccounts").is_none(),
+                "case {case:?} in {region}: a refused call must disclose no administrator, got \
+                 {body}"
+            );
         }
     }
 }

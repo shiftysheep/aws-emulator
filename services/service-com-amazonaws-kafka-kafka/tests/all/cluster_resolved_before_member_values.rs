@@ -43,7 +43,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 // The router harness, the signing region, the account id, the URI encoder and the
 // shared wait for a cluster to settle, so this one adds only its own rule.
 use super::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, poll_until_deleted, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// One row: an operation that names its cluster in the URI, called with ONE
@@ -190,6 +190,9 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_member_valu
         "expected DeleteCluster to return 200, got {} {}",
         deleted.status, deleted.body
     );
+    // The delete is asynchronous, so the cluster is waited out of the registry
+    // before the rows ask what an unresolvable cluster reference answers.
+    poll_until_deleted(&emulator, &deleted_arn, "deleted-cluster").await;
     let other_region_arn = emulator
         .create_ok_in("eu-central-1", &ClusterRequest::named("elsewhere"))
         .await;

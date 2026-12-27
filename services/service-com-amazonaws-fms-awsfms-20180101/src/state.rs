@@ -52,6 +52,12 @@ pub use namespaced_lists::*;
 mod shield_attack_log;
 pub use shield_attack_log::*;
 
+/// The store's own tests for the gate an administrative scope puts on CREATING
+/// a resource whose status that scope derives, held beside the derivation they
+/// are asserted against.
+#[cfg(test)]
+mod admin_scope_creation_gate_tests;
+
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
     ComplianceViolator,

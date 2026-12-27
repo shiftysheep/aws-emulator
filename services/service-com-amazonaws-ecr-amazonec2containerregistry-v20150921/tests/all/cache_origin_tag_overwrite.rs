@@ -10,12 +10,13 @@
 //! a pull through cache is created FROM the repository creation template covering its name
 //! whose `appliedFor` names `PULL_THROUGH_CACHE`, and carries that template's settings from
 //! the moment it exists — its `imageTagMutability` and the exclusion filters that go with it,
-//! and the `resourceTags` it states. That tag-mutability posture governs the tags the ACCOUNT
-//! pushed, and the tag Amazon ECR wrote itself while populating the cache is not yet one of
-//! them: the account's first push naming that tag is taken whatever the posture says and the
-//! tag moves onto the pushed manifest, and the next push naming that now account-owned tag is
-//! refused `ImageTagAlreadyExistsException` exactly where the template made the tag immutable,
-//! and accepted exactly where it did not.**
+//! and the `resourceTags` it states. That posture then decides who owns the tag Amazon ECR
+//! wrote while populating the cache: while it leaves that tag MUTABLE the cache keeps
+//! refreshing the tag, so a push naming it is accepted and reported under its own digest while
+//! the tag keeps resolving to the cached manifest however often it is read; where the posture
+//! holds the tag immutable the refresh is off, so the first push takes the tag over and the
+//! next push naming it is refused `ImageTagAlreadyExistsException`. Turning immutability on
+//! afterwards ends the refresh and hands the tag to the next push.**
 //!
 //! The rows differ along what the rule generalises over: which mutability the template
 //! authors, which exclusion filters go with it and whether they cover the cached tag, how the
@@ -158,8 +159,64 @@ struct Row {
     mutability: &'static str,
     /// The exclusion filters that go with it, where the setting takes any.
     filters: fn() -> Value,
-    /// Whether the posture lets a push move the tag once the account owns it.
-    movable: bool,
+    /// Whether the posture leaves the cached tag mutable, so Amazon ECR keeps refreshing that
+    /// tag from the manifest its cache published.
+    refreshed: bool,
+}
+
+/// How often a reader looks at the cached tag again before the suite believes it has not
+/// moved: the recorded check re-reads it repeatedly, and a read is not allowed to change what
+/// the next reader sees.
+const FREEZE_DETECTOR_READS: usize = 3;
+
+/// The digest `tag` resolves to in `repository` right now, read the way a client pulling the
+/// image reads it.
+async fn resolved_digest(
+    router: &MultiServiceRouter,
+    case: &str,
+    repository: &str,
+    tag: &str,
+) -> String {
+    let read = call(
+        router,
+        "BatchGetImage",
+        &json!({"repositoryName": repository, "imageIds": [{"imageTag": tag}]}),
+    )
+    .await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: the cached tag must still resolve, got {} with {:?}",
+        read.status, read.body
+    );
+    at(&read.body, "/images/0/imageId/imageDigest")
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the resolved image must have a digest"))
+        .to_string()
+}
+
+/// The digest `repository` answers for the identifier naming `digest` itself — what a reader
+/// addressing the pushed manifest by its own content gets back.
+async fn resolved_by_digest(
+    router: &MultiServiceRouter,
+    case: &str,
+    repository: &str,
+    digest: &str,
+) -> String {
+    let read = call(
+        router,
+        "BatchGetImage",
+        &json!({"repositoryName": repository, "imageIds": [{"imageDigest": digest}]}),
+    )
+    .await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: the stored manifest must resolve by its digest, got {} with {:?}",
+        read.status, read.body
+    );
+    at(&read.body, "/images/0/imageId/imageDigest")
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the resolved image must have a digest"))
+        .to_string()
 }
 
 /// A repository a pull through cache creates is created FROM the template covering it, and
@@ -174,7 +231,7 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
             tag: "3.20",
             mutability: "IMMUTABLE",
             filters: || json!([]),
-            movable: false,
+            refreshed: false,
         },
         Row {
             case: "a mutable template over a nested prefix",
@@ -183,7 +240,7 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
             tag: "1.36.1",
             mutability: "MUTABLE",
             filters: || json!([]),
-            movable: true,
+            refreshed: true,
         },
         Row {
             case: "an immutable-with-exclusion template whose filter covers the cached tag",
@@ -192,7 +249,7 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
             tag: "1.27",
             mutability: "IMMUTABLE_WITH_EXCLUSION",
             filters: || json!([{"filterType": "WILDCARD", "filter": "1.*"}]),
-            movable: true,
+            refreshed: true,
         },
         Row {
             case: "a mutable-with-exclusion template whose filter covers the cached tag",
@@ -201,7 +258,7 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
             tag: "2.4",
             mutability: "MUTABLE_WITH_EXCLUSION",
             filters: || json!([{"filterType": "WILDCARD", "filter": "2.*"}]),
-            movable: false,
+            refreshed: false,
         },
     ];
 
@@ -255,9 +312,9 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
              tags, got {tags}"
         );
 
-        // What the template's posture DOES: the tag the cache published is Amazon ECR's own
-        // writing, so the account's FIRST push naming it is taken whatever that posture says
-        // and moves the tag onto the pushed manifest, which takes the tag over.
+        // What the template's posture DOES: a push naming the tag the cache published is
+        // ACCEPTED whatever that posture says, and reported under the digest of the manifest
+        // it pushed.
         let rival = given_manifest(&router, case, &repository, "rival").await;
         let rival_digest = layer_digest(rival.as_bytes());
         let claimed = ok(
@@ -282,37 +339,51 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
             "case {case:?}: the pushed manifest must differ from the cached one for this row \
              to say anything"
         );
-        let resolved = call(
-            &router,
-            "BatchGetImage",
-            &json!({"repositoryName": repository, "imageIds": [{"imageTag": row.tag}]}),
-        )
-        .await;
+        // And what the tag RESOLVES to afterwards: the cached manifest while the posture
+        // leaves the tag mutable, because the cache keeps refreshing it, and the pushed one
+        // where the posture holds the tag immutable and the refresh is therefore off. Read
+        // again and again: a read of the tag changes nothing about what the next read of it
+        // sees.
+        let after_first = if row.refreshed {
+            cached.clone()
+        } else {
+            rival_digest.clone()
+        };
+        for read in 0..FREEZE_DETECTOR_READS {
+            let resolved = resolved_digest(&router, case, &repository, row.tag).await;
+            assert_eq!(
+                resolved, after_first,
+                "case {case:?}: on read {read} the tag must resolve to {after_first}, got \
+                 {resolved}"
+            );
+        }
+        // The pushed manifest is stored whatever the tag resolves to, so it is addressable by
+        // its own digest.
+        let by_digest = resolved_by_digest(&router, case, &repository, &rival_digest).await;
         assert_eq!(
-            at(&resolved.body, "/images/0/imageId/imageDigest"),
-            json!(rival_digest),
-            "case {case:?}: the taken push must leave the tag on the manifest it aimed at, got \
-             {}",
-            resolved.body
+            by_digest, rival_digest,
+            "case {case:?}: the pushed manifest must be addressable by its own digest, got \
+             {by_digest}"
         );
 
-        // And THEN the posture governs it: the tag is the account's, so a second push naming
-        // it is taken exactly where that posture allows a tag of the account's to move.
+        // A SECOND push naming the tag: taken while the refresh holds it, because the
+        // repository holds no tag of the account's there; refused where the first push took
+        // the tag over and the posture holds it immutable.
         let second = given_manifest(&router, case, &repository, "second").await;
+        let second_digest = layer_digest(second.as_bytes());
         let request = json!({
             "repositoryName": repository,
             "imageManifest": second,
             "imageTag": row.tag,
         });
-        let expected_digest = if row.movable {
-            let moved = ok(&router, case, "PutImage", &request).await;
+        if row.refreshed {
+            let taken = ok(&router, case, "PutImage", &request).await;
             assert_eq!(
-                at(&moved, "/image/imageId/imageDigest"),
-                json!(layer_digest(second.as_bytes())),
-                "case {case:?}: a repository whose template allows this tag to move must take \
-                 the push, got {moved}"
+                at(&taken, "/image/imageId/imageDigest"),
+                json!(second_digest),
+                "case {case:?}: a push naming a tag the cache still refreshes must be taken, \
+                 got {taken}"
             );
-            layer_digest(second.as_bytes())
         } else {
             let body = refused(&router, case, "PutImage", &request, TAG_ALREADY_EXISTS).await;
             assert_eq!(
@@ -324,20 +395,71 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
                 )),
                 "case {case:?}: the refusal must name the tag and the repository, got {body}"
             );
-            rival_digest.clone()
-        };
-        let resolved = call(
-            &router,
-            "BatchGetImage",
-            &json!({"repositoryName": repository, "imageIds": [{"imageTag": row.tag}]}),
-        )
-        .await;
+        }
+        let resolved = resolved_digest(&router, case, &repository, row.tag).await;
         assert_eq!(
-            at(&resolved.body, "/images/0/imageId/imageDigest"),
-            json!(expected_digest),
-            "case {case:?}: the tag must resolve to the image the registry's own posture \
-             leaves it on, got {}",
-            resolved.body
+            resolved, after_first,
+            "case {case:?}: the tag must still resolve to {after_first} after the second push, \
+             got {resolved}"
         );
+
+        // Turning image tag immutability ON is what ends the refresh: from then on the tag is
+        // the account's to write, so the next push takes it.
+        if row.refreshed {
+            ok(
+                &router,
+                case,
+                "PutImageTagMutability",
+                &json!({"repositoryName": repository, "imageTagMutability": "IMMUTABLE"}),
+            )
+            .await;
+            let third = given_manifest(&router, case, &repository, "third").await;
+            let third_digest = layer_digest(third.as_bytes());
+            let taken = ok(
+                &router,
+                case,
+                "PutImage",
+                &json!({
+                    "repositoryName": repository,
+                    "imageManifest": third,
+                    "imageTag": row.tag,
+                }),
+            )
+            .await;
+            assert_eq!(
+                at(&taken, "/image/imageId/imageDigest"),
+                json!(third_digest),
+                "case {case:?}: the push made after immutability was turned on must be taken, \
+                 got {taken}"
+            );
+            let resolved = resolved_digest(&router, case, &repository, row.tag).await;
+            assert_eq!(
+                resolved, third_digest,
+                "case {case:?}: with the refresh ended the tag must resolve to the pushed \
+                 manifest, got {resolved}"
+            );
+            let body = refused(
+                &router,
+                case,
+                "PutImage",
+                &json!({
+                    "repositoryName": repository,
+                    "imageManifest": given_manifest(&router, case, &repository, "fourth").await,
+                    "imageTag": row.tag,
+                }),
+                TAG_ALREADY_EXISTS,
+            )
+            .await;
+            assert_eq!(
+                body["message"],
+                json!(format!(
+                    "The image tag '{}' already exists in the '{repository}' repository and \
+                     cannot be overwritten because the tag is immutable.",
+                    row.tag
+                )),
+                "case {case:?}: the tag the account now owns must refuse a further push, got \
+                 {body}"
+            );
+        }
     }
 }

@@ -5,7 +5,8 @@
 //! instant rendered by a format.
 //!
 //! Athena's SQL is Trino's, whose date and time functions chapter carries
-//! `from_iso8601_timestamp`, `from_iso8601_date` and `date_format`. The engine under
+//! `from_iso8601_timestamp`, `from_iso8601_date`, `date_format` and `format_datetime`. The
+//! engine under
 //! [`super`] (SQLite) carries none of those names and resolves a call of one as no function
 //! at all, so a statement AWS answers — the daily rollup of an event log whose timestamp
 //! column holds ISO 8601 text is the standard one — was refused as naming a function that
@@ -39,6 +40,15 @@ pub(super) const DATE_FORMAT: &str = "date_format";
 /// `date_parse(string, format)`: "Parses string into a timestamp using format."
 pub(super) const DATE_PARSE: &str = "date_parse";
 
+/// `format_datetime(timestamp, format)`: "Formats timestamp as a string using format", where
+/// the format is written in the DATETIME PATTERN notation of the JVM's datetime formatter
+/// rather than in the directives [`DATE_FORMAT`] takes.
+pub(super) const FORMAT_DATETIME: &str = "format_datetime";
+
+/// `parse_datetime(string, format)`: "Parses string into a timestamp using format", read the
+/// other way round under the same notation as [`FORMAT_DATETIME`].
+pub(super) const PARSE_DATETIME: &str = "parse_datetime";
+
 /// `from_unixtime(unixtime)`: "Returns the UNIX timestamp unixtime as a timestamp."
 pub(super) const FROM_UNIXTIME: &str = "from_unixtime";
 
@@ -69,27 +79,19 @@ pub(super) fn register_trino_datetime(
     })?;
     connection.create_scalar_function(DATE_FORMAT, 2, flags, formatted_value)?;
     connection.create_scalar_function(DATE_PARSE, 2, flags, parsed_value)?;
+    connection.create_scalar_function(FORMAT_DATETIME, 2, flags, patterned_text)?;
+    connection.create_scalar_function(PARSE_DATETIME, 2, flags, patterned_instant)?;
     connection.create_scalar_function(FROM_UNIXTIME, 1, flags, unix_instant)
 }
 
 /// `date_parse(string, format)`: the instant the text names under the format it was written
 /// in, answered as the calendar text Athena renders a timestamp as.
 fn parsed_value(context: &Context<'_>) -> ::rusqlite::Result<Value> {
-    let text = match context.get_raw(0) {
-        ValueRef::Null => return Ok(Value::Null),
-        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-        ValueRef::Integer(number) => number.to_string(),
-        ValueRef::Real(number) => number.to_string(),
-        ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+    let Some(text) = value_text(context, 0) else {
+        return Ok(Value::Null);
     };
-    let format = match context.get_raw(1) {
-        ValueRef::Null => return Ok(Value::Null),
-        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-        _ => {
-            return Err(refused(format!(
-                "{DATE_PARSE} takes a text and the format it is written in"
-            )))
-        }
+    let Some(format) = format_argument(context, 1, DATE_PARSE, READ_UNDER_A_FORMAT)? else {
+        return Ok(Value::Null);
     };
     match parsed_by(&text, &format) {
         Some(instant) => Ok(Value::Text(timestamp_text(instant))),
@@ -421,35 +423,148 @@ fn time_text(time: NaiveTime) -> String {
 
 /// `date_format(timestamp, format)`: the instant rendered by the format it was called with.
 fn formatted_value(context: &Context<'_>) -> ::rusqlite::Result<Value> {
-    let instant = match context.get_raw(0) {
-        ValueRef::Null => return Ok(Value::Null),
-        ValueRef::Text(bytes) => {
-            let text = String::from_utf8_lossy(bytes).into_owned();
-            match calendar_instant(&text) {
-                Some(instant) => instant,
-                None => return Err(refused(not_a_value(&text, Read::Timestamp))),
-            }
-        }
-        other => {
-            let text = match other {
-                ValueRef::Integer(number) => number.to_string(),
-                ValueRef::Real(number) => number.to_string(),
-                ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-                ValueRef::Null | ValueRef::Text(..) => String::new(),
-            };
-            return Err(refused(not_a_value(&text, Read::Timestamp)));
-        }
+    let Some(instant) = instant_argument(context, 0)? else {
+        return Ok(Value::Null);
     };
-    let format = match context.get_raw(1) {
-        ValueRef::Null => return Ok(Value::Null),
-        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-        _ => {
-            return Err(refused(format!(
-                "{DATE_FORMAT} takes an instant and the format to render it by"
-            )))
-        }
+    let Some(format) = format_argument(context, 1, DATE_FORMAT, RENDERED_BY_A_FORMAT)? else {
+        return Ok(Value::Null);
     };
     Ok(Value::Text(rendered_by(instant, &format)))
+}
+
+/// What a RENDERING reading takes, as its refusal states it where the format is not text.
+const RENDERED_BY_A_FORMAT: &str = "takes an instant and the format to render it by";
+
+/// What a READING of a text states instead: the text and the format it is written in.
+const READ_UNDER_A_FORMAT: &str = "takes a text and the format it is written in";
+
+/// The text the value argument at `index` reads as — every storage class this engine holds a
+/// value in reads as the text it writes — and `None` for the NULL whose reading is NULL.
+fn value_text(context: &Context<'_>, index: usize) -> Option<String> {
+    match context.get_raw(index) {
+        ValueRef::Null => None,
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        }
+        ValueRef::Integer(number) => Some(number.to_string()),
+        ValueRef::Real(number) => Some(number.to_string()),
+    }
+}
+
+/// The instant the argument at `index` names, `None` for the NULL every reading of one
+/// answers NULL for — refused in Athena's own words for a value naming no instant.
+fn instant_argument(
+    context: &Context<'_>,
+    index: usize,
+) -> ::rusqlite::Result<Option<NaiveDateTime>> {
+    let Some(text) = value_text(context, index) else {
+        return Ok(None);
+    };
+    calendar_instant(&text)
+        .map(Some)
+        .ok_or_else(|| refused(not_a_value(&text, Read::Timestamp)))
+}
+
+/// The FORMAT the argument at `index` carries, `None` for NULL — refused where the argument is
+/// no text at all, with `takes` saying what the reading `named` takes there.
+fn format_argument(
+    context: &Context<'_>,
+    index: usize,
+    named: &str,
+    takes: &str,
+) -> ::rusqlite::Result<Option<String>> {
+    match context.get_raw(index) {
+        ValueRef::Null => Ok(None),
+        ValueRef::Text(bytes) => Ok(Some(String::from_utf8_lossy(bytes).into_owned())),
+        _ => Err(refused(format!("{named} {takes}"))),
+    }
+}
+
+/// `format_datetime(timestamp, format)`: the instant rendered by the DATETIME PATTERN it was
+/// called with.
+///
+/// The pattern is the JVM datetime formatter's — `yyyy-MM-dd HH:mm:ss.SSS`, where a run of one
+/// letter names one field and the run's length says how wide it is written — which is a
+/// different notation from the per-cent directives [`DATE_FORMAT`] takes, and the reason both
+/// readings exist. It is read through the ONE translation of that notation this workspace has
+/// ([`::service_common::java_date_pattern`]), so a letter means here what it means wherever
+/// else a caller-supplied datetime pattern is read.
+fn patterned_text(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let Some(instant) = instant_argument(context, 0)? else {
+        return Ok(Value::Null);
+    };
+    let Some(pattern) = format_argument(context, 1, FORMAT_DATETIME, RENDERED_BY_A_FORMAT)?
+    else {
+        return Ok(Value::Null);
+    };
+    let format = translated_pattern(&pattern)?;
+    rendered_under(instant, &format)
+        .map(Value::Text)
+        .ok_or_else(|| refused(not_a_pattern(&pattern)))
+}
+
+/// `parse_datetime(string, format)`: the instant the text names under the DATETIME PATTERN it
+/// was written in, answered as the calendar text Athena renders a timestamp as.
+///
+/// The same notation [`patterned_text`] renders by, read the other way round — so a text this
+/// reading wrote is read back by the pattern it was written under. A pattern naming the text's
+/// own offset from UTC reads it and carries the value at the calendar fields the text states,
+/// which is how every date/time value in this engine is carried (see the module docs).
+fn patterned_instant(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let Some(text) = value_text(context, 0) else {
+        return Ok(Value::Null);
+    };
+    let Some(pattern) = format_argument(context, 1, PARSE_DATETIME, READ_UNDER_A_FORMAT)? else {
+        return Ok(Value::Null);
+    };
+    let format = translated_pattern(&pattern)?;
+    match instant_under(&text, &format) {
+        Some(instant) => Ok(Value::Text(timestamp_text(instant))),
+        None => Err(refused(not_a_value(&text, Read::Timestamp))),
+    }
+}
+
+/// `pattern`, written in the JVM datetime formatter's notation, as the format the date library
+/// renders and reads with — refused where that notation gives the pattern no meaning.
+fn translated_pattern(pattern: &str) -> ::rusqlite::Result<String> {
+    ::service_common::java_date_pattern::chrono_format(pattern)
+        .map(|translated| translated.format)
+        .ok_or_else(|| refused(not_a_pattern(pattern)))
+}
+
+/// Athena's message for a datetime pattern that names no datetime: the class it belongs to,
+/// then the pattern as it reads.
+fn not_a_pattern(pattern: &str) -> String {
+    format!("{INVALID_FUNCTION_ARGUMENT}: Invalid format: '{pattern}'")
+}
+
+/// `instant` rendered by the translated `format`, or `None` where the date library wrote
+/// nothing for it.
+///
+/// Rendered at the UTC calendar, which is the zone this engine carries every date/time value
+/// in (see the module docs): a pattern naming the zone or the offset of the instant it renders
+/// therefore writes that zone rather than one nothing here holds.
+fn rendered_under(instant: NaiveDateTime, format: &str) -> Option<String> {
+    use ::std::fmt::Write;
+
+    let mut rendered = String::new();
+    write!(&mut rendered, "{}", instant.and_utc().format(format)).ok()?;
+    Some(rendered)
+}
+
+/// The instant `text` names when read under the translated `format`, or `None` for a text that
+/// does not read as that format at all.
+///
+/// A format naming no time of day names the start of the day, which is the instant a timestamp
+/// of a date is.
+fn instant_under(text: &str, format: &str) -> Option<NaiveDateTime> {
+    use ::chrono::format::{parse, Parsed, StrftimeItems};
+
+    let mut parsed = Parsed::new();
+    parse(&mut parsed, text.trim(), StrftimeItems::new(format)).ok()?;
+    let date = parsed.to_naive_date().ok()?;
+    let time = parsed.to_naive_time().unwrap_or(NaiveTime::MIN);
+    Some(date.and_time(time))
 }
 
 /// The instant a CALENDAR TEXT names: the text this engine carries a date/time value as,

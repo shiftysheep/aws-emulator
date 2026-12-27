@@ -16,11 +16,17 @@
 //! * the Amazon S3 object an application's CODE is read from is one the object store can serve
 //!   ([`missing_code_object_refusal`]) at the bucket, key and object version the request
 //!   names — which holds for both ways a code location is written, the create that supplies
-//!   one and the update that moves it.
+//!   one and the update that moves it;
+//! * a restore configuration that restarts an application FROM A NAMED SNAPSHOT names exactly
+//!   one snapshot to restart from ([`application_restore_refusal`]), which holds for every way
+//!   a run configuration is written, the start that supplies one and the update that moves it;
+//! * a run configuration is the parameters of a RUN, so an UPDATE carrying one is applied only
+//!   to an application that is running ([`run_configuration_requires_running_message`]).
 
 use crate::ops::types::{
     ApplicationConfiguration, ApplicationConfigurationDescription, ApplicationConfigurationUpdate,
-    MonitoringConfigurationUpdate, S3ApplicationCodeLocationDescription,
+    ApplicationRestoreConfiguration, MonitoringConfigurationUpdate,
+    S3ApplicationCodeLocationDescription,
 };
 
 /// How this service words a sub-configuration update that asks for the service's own values
@@ -251,5 +257,62 @@ pub async fn missing_code_object_refusal(
     }
 }
 
+/// The `ApplicationRestoreType` that restarts an application from a snapshot the request
+/// NAMES, as the enum spells it
+/// (`smithy_query(query="shape",shape="ApplicationRestoreType")`, beside
+/// `RESTORE_FROM_LATEST_SNAPSHOT` and `SKIP_RESTORE_FROM_SNAPSHOT`, neither of which names a
+/// snapshot at all).
+pub const RESTORE_FROM_CUSTOM_SNAPSHOT: &str = "RESTORE_FROM_CUSTOM_SNAPSHOT";
+
+/// How this service words a restore configuration that restarts from a NAMED snapshot without
+/// naming exactly one.
+///
+/// All fixed text: the sentence states the two members that name a snapshot, the snapshot mode
+/// each of them identifies a snapshot under, and the restore type the requirement is attached
+/// to — nothing the request carried. The two modes and the restore type are named through the
+/// constants the rest of the crate uses for them, so the sentence cannot drift from the values
+/// the wire accepts.
+pub fn custom_snapshot_identifier_message() -> String {
+    format!(
+        "Exactly one of SnapshotName (for {} SnapshotMode) or SnapshotArn (for {} SnapshotMode) \
+         must be provided for the application restore type : {RESTORE_FROM_CUSTOM_SNAPSHOT}",
+        super::DEFAULT_SNAPSHOT_MODE,
+        super::ENHANCED_SNAPSHOTS_MODE,
+    )
+}
+
+/// How this service words a run configuration applied to an application that is not RUNNING.
+///
+/// All fixed text, naming the member that carried it and the status an application has to be in
+/// for there to be anything to apply it to — neither the application nor the status it is
+/// actually in, both of which the caller already holds.
+pub fn run_configuration_requires_running_message() -> String {
+    "RunConfigurationUpdate can only be applied to applications that are in RUNNING state."
+        .to_string()
+}
+
+/// The refusal an `ApplicationRestoreConfiguration` earns because it restarts the application
+/// from a snapshot the request names and does not name exactly one, or `None` when the
+/// configuration is one this service can restart from.
+///
+/// `SnapshotName` is "the identifier of an existing snapshot of application state to use to
+/// restart an application" and `SnapshotArn` "the identifier of an existing enhanced snapshot
+/// … if `RESTORE_FROM_CUSTOM_SNAPSHOT` is specified for the `ApplicationRestoreType` and
+/// `SnapshotMode` is `ENHANCED_SNAPSHOTS`": the two are the SAME selector expressed under the
+/// two snapshot modes, so a restore from a custom snapshot that carries neither names no state
+/// to restart from and one that carries both names two. Every other restore type resolves the
+/// snapshot itself, so neither identifier is required of it and neither decides anything.
+pub fn application_restore_refusal(restore: &ApplicationRestoreConfiguration) -> Option<String> {
+    if restore.application_restore_type != RESTORE_FROM_CUSTOM_SNAPSHOT {
+        return None;
+    }
+    let identifiers =
+        usize::from(restore.snapshot_name.is_some()) + usize::from(restore.snapshot_arn.is_some());
+    (identifiers != 1).then(custom_snapshot_identifier_message)
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod restore_identifier_tests;

@@ -67,8 +67,10 @@ service-com-amazonaws-fsx-awssimbaapiservice-v20180301 = { workspace = true }
 # The AWS SDK for Amazon EC2, driven over the same in-process callback: the network
 # interfaces DataSync creates for a task whose locations it reaches through the account's own
 # network are EC2's resources, so they are created and removed there
-# (`state::network_interfaces`). Only the generated client is needed — the emulator supplies
-# the transport.
+# (`state::network_interfaces`), and the security groups a file-system location names are
+# resources of that service too, so a create resolves them with `DescribeSecurityGroups`
+# before it stores anything (`state::security_groups`). Only the generated client is needed —
+# the emulator supplies the transport.
 aws-sdk-ec2 = { version = "1", default-features = false }
 
 [build-dependencies]

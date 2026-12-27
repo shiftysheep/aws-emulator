@@ -193,6 +193,73 @@ async fn a_name_the_account_has_never_held_is_refused_against_the_account() {
     }
 }
 
+/// RULE: the subject follows the account's record of the NAME, and nothing else — the same
+/// name is refused with the same sentence whether the handler resolved the application or the
+/// batch was refused for the application AHEAD of a deployment group name past its modelled
+/// maximum length (`smithy_query(query="shape", shape="DeploymentGroupName")` gives
+/// `@length(1, 100)`), which this service resolves the application before measuring.
+///
+/// Rows differ along the length of the group name sent beside the application — at the bound,
+/// one past it and far past it — crossed with whether the account has HELD the name.
+#[tokio::test]
+async fn the_subject_is_the_same_whichever_refusal_path_answers() {
+    // (case, how long the deployment group name sent beside the application is)
+    let lengths: &[(&str, usize)] = &[
+        ("a group name at the modelled maximum length", MAX_NAME_LENGTH),
+        ("a group name one past the bound", MAX_NAME_LENGTH + 1),
+        ("a group name far past the bound", MAX_NAME_LENGTH * 4),
+    ];
+    let held = "subject-path-held";
+    let never_held = "subject-path-never-held";
+
+    let emulator = Emulator::new();
+    // A name the account HAS held: created, given a group, then deleted.
+    seeded_group(&emulator, held, SERVER).await;
+    emulator
+        .ok("DeleteApplication", json!({"applicationName": held}))
+        .await;
+    let account = engine::emulator_account_id();
+
+    for (case, length) in lengths {
+        let group_name = "p".repeat(*length);
+
+        let by_name = refused_sentence(
+            &emulator,
+            case,
+            "BatchGetDeploymentGroups",
+            json!({"applicationName": held, "deploymentGroupNames": [&group_name]}),
+            APPLICATION_DOES_NOT_EXIST,
+        )
+        .await;
+        assert_eq!(
+            by_name,
+            format!("{NO_APPLICATION_FOUND}{held}"),
+            "case {case:?}: a name the account has held is refused by name whichever path \
+             answers, got {by_name:?}"
+        );
+        assert!(
+            !by_name.contains(account),
+            "case {case:?}: a name the account has held is not reported against the account \
+             {account:?}, got {by_name:?}"
+        );
+
+        let by_account = refused_sentence(
+            &emulator,
+            case,
+            "BatchGetDeploymentGroups",
+            json!({"applicationName": never_held, "deploymentGroupNames": [&group_name]}),
+            APPLICATION_DOES_NOT_EXIST,
+        )
+        .await;
+        assert_eq!(
+            by_account,
+            format!("{APPLICATIONS_NOT_FOUND}{account}"),
+            "case {case:?}: a name the account has never held is refused against the account \
+             whichever path answers, got {by_account:?}"
+        );
+    }
+}
+
 /// RULE: re-creating a name the account has held leaves the batch read answering that
 /// application again, and deleting it a second time returns it to the by-name subject — the
 /// account's record of the name outlives every delete.

@@ -36,6 +36,16 @@
 //! Nothing here sleeps a window out or reads the wall clock: the destinations that are due are
 //! polled until they hold their object, and the destination that must hold nothing is re-read at
 //! every one of those readings and once more afterwards.
+//!
+//! The suite then tears every stack down, because a delivered object is AMAZON S3'S, not the
+//! stack's: deleting the stack that declared the stream removes the stream through Firehose's
+//! own API — so its name resolves to no stream afterwards — while the object the transformation
+//! already wrote is still readable byte for byte. Where the template declared the destination
+//! bucket itself, that bucket is a resource of the stack and still HOLDS that object, so Amazon
+//! S3's own refusal of a non-empty bucket is what the stack reports (`DELETE_FAILED`), leaving
+//! the bucket and its object exactly as they were; where the client created the bucket before
+//! the stack, it is no resource of the stack at all and the deletion concludes without touching
+//! it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +76,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The `StackStatus` a deployment the template declares correctly settles in.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+
+/// The `StackStatus` a deletion one of the stack's own resources was refused ends in.
+const DELETE_FAILED: &str = "DELETE_FAILED";
+
+/// The error code Firehose answers for a stream it no longer holds.
+const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The suffix the deployed processor appends to every record it is handed.
 const SUFFIX: &str = "-TRANSFORMED";
@@ -142,6 +158,13 @@ struct Row {
 impl Row {
     fn bucket(&self) -> String {
         format!("{}-data", self.stack)
+    }
+
+    /// Whether the stack's own deletion is REFUSED: the destination bucket is a resource this
+    /// template declared and it still holds the object the delivery wrote, which is a bucket
+    /// Amazon S3 does not delete.
+    fn deletion_is_refused(&self) -> bool {
+        self.bucket_in_stack && self.expected_body().is_some()
     }
 
     /// What this row's destination must hold for the record that was put.
@@ -525,6 +548,129 @@ async fn a_stack_deployed_stream_delivers_what_its_lambda_processor_returned() {
             row.case,
             String::from_utf8_lossy(&delivered)
         );
+    }
+
+    // Every stack is asked to go before any of them is awaited, for the same reason the
+    // creates were.
+    for (row, _) in &legs {
+        let (status, body) =
+            cloudformation(&router, "DeleteStack", &[("StackName", row.stack)]).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}",
+            row.case
+        );
+    }
+
+    for (row, stream) in &legs {
+        let (status, reported, body) = await_torn_down(&router, row).await;
+        if row.deletion_is_refused() {
+            assert_eq!(
+                (status, reported.as_str()),
+                (200, DELETE_FAILED),
+                "case {:?}: expected the stack to report {DELETE_FAILED} while the bucket it \
+                 declared still holds the delivered object, got HTTP {status} reporting \
+                 {reported:?} in {body}",
+                row.case
+            );
+        } else {
+            assert_ne!(
+                status, 200,
+                "case {:?}: expected the deleted stack to be resolvable by name no longer, got \
+                 HTTP {status} reporting {reported:?} in {body}",
+                row.case
+            );
+        }
+
+        // The stream the stack declared went with it, through Firehose's own delete.
+        let gone = await_stream_gone(&router, row, stream).await;
+        let answered = gone["__type"].as_str().unwrap_or_default();
+        assert!(
+            answered.contains(NOT_FOUND),
+            "case {:?}: expected {stream:?} to resolve to no stream once its stack was deleted, \
+             got {gone}",
+            row.case
+        );
+
+        // And what the transformation already delivered is still Amazon S3's to serve.
+        let Some(expected) = row.expected_body() else {
+            let left = keys_of(&router, row).await;
+            assert!(
+                left.is_empty(),
+                "case {:?}: a destination that was delivered nothing holds nothing once its \
+                 stack is gone, got {left:?}",
+                row.case
+            );
+            continue;
+        };
+        let keys = keys_of(&router, row).await;
+        assert_eq!(
+            keys.len(),
+            1,
+            "case {:?}: expected the delivered object to outlive the stack, got {keys:?}",
+            row.case
+        );
+        let delivered = object(&router, row, &keys[0]).await;
+        assert!(
+            delivered == expected.as_bytes(),
+            "case {:?}: expected the object to still hold {expected:?} once its stack was \
+             deleted, got {:?}",
+            row.case,
+            String::from_utf8_lossy(&delivered)
+        );
+    }
+}
+
+/// Poll the row's stack until its deletion has concluded: either the name resolves to no stack
+/// at all, or the stack reports a settled status. Answers that reading's status, the
+/// `StackStatus` it carried and its body.
+async fn await_torn_down(router: &MultiServiceRouter, row: &Row) -> (u16, String, String) {
+    let deadline = Instant::now() + DEPLOY_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, "DescribeStacks", &[("StackName", row.stack)]).await;
+        if status != 200 {
+            // A stack whose deletion concluded is not resolvable by name at all, which is the
+            // answer itself rather than a status to read out of the body.
+            return (status, String::new(), body);
+        }
+        let reported = element(&body, "StackStatus");
+        if reported.ends_with("_COMPLETE") || reported.ends_with("_FAILED") {
+            return (status, reported, body);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {:?}: expected the deletion to conclude, last saw {reported:?} in {body}",
+            row.case
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Poll Firehose for `stream` until it answers an error for it, and answer that reply.
+///
+/// A stream whose delete Firehose accepted "is marked for deletion, and it goes into the
+/// DELETING state" (`DeleteDeliveryStream`), so the wait is on the CONDITION that the name
+/// resolves to no stream rather than on any span.
+async fn await_stream_gone(router: &MultiServiceRouter, row: &Row, stream: &str) -> Value {
+    let deadline = Instant::now() + DELIVERY_DEADLINE;
+    loop {
+        let (status, body) = firehose(
+            router,
+            "DescribeDeliveryStream",
+            &json!({ "DeliveryStreamName": stream }),
+        )
+        .await;
+        if status != 200 {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {:?}: expected {stream:?} to be gone once its stack was deleted, still got \
+             {body}",
+            row.case
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 

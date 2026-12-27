@@ -32,8 +32,14 @@ use super::*;
 /// datashare-import job kinds (`L-09B749AD`, `L-9D7AE86C`) — are published below under their
 /// own codes with the name, limit and adjustability it states for each; AWS Data Exchange's
 /// own `LimitName` enum names all four quotas, which is where their wording is checked
-/// against. The remaining codes of that listing still state no name or limit here and stay in
-/// the gap.
+/// against. That listing also states the SENTENCE published under the datashare-import code
+/// (`L-9D7AE86C`), which names what the job imports rather than the assets the quota's own
+/// name counts, and four planes this catalog published no row for at all, each published below
+/// under the code it names, with the limit, the adjustability and the sentence it states
+/// there: the Amazon Redshift DATASHARE ASSETS of one revision (`L-9961D71E`) and of one
+/// import job from Redshift (`L-2BA57A8A`), and the AUTO EXPORT event actions of one data set
+/// (`L-7053BE85`) beside the EVENT ACTIONS of the whole account (`L-8EB7960E`). The remaining
+/// codes of that listing still state no name or limit here and stay in the gap.
 pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENCY plane of the data-grant job kind: how many jobs of that kind may
@@ -304,17 +310,16 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
                 "The maximum number of revisions that a single Amazon Redshift datashare data \
                  set can contain.",
             ),
-        // The CONCURRENCY planes of the two remaining job kinds this service publishes: the
-        // jobs that export REVISIONS to Amazon S3 — a plane of the revision rather than of the
-        // assets the sibling export row counts — and the jobs that import assets from Amazon
-        // Redshift datashares. Each is published under the code the recorded listing binds it
-        // to, at the limit it states there and as NOT adjustable, the way this service
-        // publishes its whole job-concurrency class. Their own sentences that listing states
-        // none of, so each carries the wording of its CLASS, marked here: every sourced row of
-        // the class that MOVES assets or revisions (`L-426BE746`, `L-307F71B5`, `L-A1C96D1F`,
-        // `L-50515269`, `L-37C425C6` and `L-52FCAA8A`) spells the counted job status out in
-        // full and names what the job moves and where, so the text is this catalog's reading
-        // of the class rather than a published fact.
+        // The CONCURRENCY plane of the job kind that exports REVISIONS to Amazon S3 — a plane
+        // of the revision rather than of the assets the sibling export row counts — under the
+        // code the recorded listing binds it to, at the limit it states there and as NOT
+        // adjustable, the way this service publishes its whole job-concurrency class. Its own
+        // sentence that listing states none of, so the row carries the wording of its CLASS,
+        // marked here: every sourced row of the class that MOVES assets or revisions
+        // (`L-426BE746`, `L-307F71B5`, `L-A1C96D1F`, `L-50515269`, `L-37C425C6` and
+        // `L-52FCAA8A`) spells the counted job status out in full and names what the job moves
+        // and where, so the text is this catalog's reading of the class rather than a
+        // published fact.
         quota(
             "Concurrent in progress jobs to export revisions to Amazon S3",
             5.0,
@@ -325,6 +330,12 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
             "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
              state) to export revisions to Amazon S3.",
         ),
+        // The CONCURRENCY plane of the job kind that imports Amazon Redshift DATASHARES, under
+        // the code the recorded listing binds it to, at the limit it states there, as NOT
+        // adjustable like the rest of this service's job-concurrency class, and with the
+        // sentence it states under the code: that sentence names what the job imports — the
+        // datashares themselves — while the quota's own NAME words the plane by the assets the
+        // import brings in, so neither member is derived from the other.
         quota(
             "Concurrent in progress jobs to import assets from Amazon Redshift datashares",
             10.0,
@@ -333,7 +344,47 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
         .fixed()
         .describe(
             "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
-             state) to import assets from Amazon Redshift datashares.",
+             state) to import Amazon Redshift datashares.",
         ),
+        // The two Amazon Redshift DATASHARE ASSET planes, each under the code the recorded
+        // listing binds it to, at the limit, with the adjustability and with the sentence it
+        // states there: the datashare assets ONE REVISION may contain, published as adjustable
+        // in the one form this service words a count of one container in (`L-92FCD39C`,
+        // `L-D470FF0C`, `L-375806A0`, `L-70B0F91E`, `L-A15CB065`) with its own counted kind in
+        // it, and the datashare assets ONE IMPORT JOB may bring in from Redshift, published as
+        // fixed in the form this service words a per-job asset count in (`L-694A226E`,
+        // `L-B13AFAD0`) with the source the assets come from in it.
+        quota("Amazon Redshift datashare assets per revision", 20.0)
+            .code("L-9961D71E")
+            .describe(
+                "The maximum number of Amazon Redshift datashare assets that a single \
+                 revision can contain.",
+            ),
+        quota(
+            "Amazon Redshift datashare assets per import job from Redshift",
+            10.0,
+        )
+        .code("L-2BA57A8A")
+        .fixed()
+        .describe(
+            "The maximum number of Amazon Redshift datashare assets you can import from \
+             Redshift in a single job.",
+        ),
+        // The two EVENT ACTION planes this service publishes, each under the code the recorded
+        // listing binds it to, at the limit it states there and as adjustable, as it states for
+        // both: the AUTO EXPORT event actions of ONE DATA SET, and the event actions of the
+        // whole ACCOUNT. Each carries the sentence that listing states under its own code —
+        // this service's counted phrase read as a maximum, the form it words a plane counted
+        // for the account in (`L-52E2E63A`) and the one it words the per-data-set plane in.
+        // AWS Data Exchange's own `LimitName` enum
+        // (`services/service-com-amazonaws-dataexchange-dataexchange/src/ops/types/shared_types.rs`,
+        // `LIMIT_NAME_VALUES`) names both quotas, which is where their wording is checked
+        // against.
+        quota("Auto export event actions per data set", 5.0)
+            .code("L-7053BE85")
+            .describe("The maximum number of auto export event actions per data set."),
+        quota("Event actions per account", 50.0)
+            .code("L-8EB7960E")
+            .describe("The maximum number of event actions per account."),
     ]
 }

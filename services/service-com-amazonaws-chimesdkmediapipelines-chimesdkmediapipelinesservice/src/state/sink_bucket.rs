@@ -18,18 +18,22 @@
 //!
 //! Only what the object store ANSWERED establishes anything, which is the rule every
 //! cross-service pre-condition in this tree follows
-//! (`services/common/src/s3_client.rs` states which resolution is which): the destination is
-//! unusable only where the store SAID there is no policy to read at the address the sink
-//! named — it holds no policy for that bucket, or holds no such bucket. A destination that
-//! names no bucket of the object store at all, an emulator assembled with no Amazon S3 to ask,
-//! and an answer that could not be read leave the question OPEN
+//! (`services/common/src/s3_client.rs` states which resolution is which): the create is refused
+//! only where the store SAID there is no policy to read at the address the sink named. A
+//! destination that names no bucket of the object store at all, an emulator assembled with no
+//! Amazon S3 to ask, and an answer that could not be read leave the question OPEN
 //! ([`SinkBucketPolicy::Unestablished`]) rather than refused, because a refusal has to be
 //! grounded in what the owning service said.
 //!
-//! The SENTENCE the refusal carries is this service's own and the same for every one of those
-//! answers ([`UNUSABLE_DESTINATION_MESSAGE`]): the recorded refusal words the destination as
-//! not being a valid bucket for the sink rather than relaying the object store's account of
-//! that address, so what the store answered is traced and never served.
+//! The store, though, answers that in TWO distinct ways, and the service words a refusal for
+//! each of them differently — the two conditions need opposite remedies, so a client that reads
+//! the sentence has to be able to tell them apart. A bucket the store HOLDS that carries no
+//! policy is a destination whose policy is missing ([`MISSING_BUCKET_POLICY_MESSAGE`]), which
+//! putting a policy on that same bucket repairs; a destination the store does not resolve to a
+//! bucket at all is one no policy would make usable ([`UNUSABLE_DESTINATION_MESSAGE`]), and
+//! only another destination repairs it. Each sentence is fixed text carrying no bucket, address
+//! or value of the request, and what the store WROTE about the address is its own account of it:
+//! that is traced and never served.
 //!
 //! Nothing here holds a store guard: the question is awaited.
 
@@ -40,32 +44,58 @@ use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 pub enum SinkBucketPolicy {
     /// The store served a policy document for the bucket, so a policy is in force on it.
     InForce,
-    /// The store ANSWERED that there is no policy to read at the address the sink named, so
-    /// the destination is not one the pipeline could write to.
-    Unusable,
+    /// The store HOLDS the bucket the sink named and answered that it carries no policy, so
+    /// nothing opens that bucket to the pipeline until one is put on it.
+    PolicyAbsent,
+    /// The store answered that it holds no bucket at the address the sink named, so the
+    /// destination is not a bucket the pipeline could write to whatever policy were put.
+    BucketUnusable,
     /// Nothing was established about the policy: the destination names no bucket of the
     /// object store, there is no object store mounted to ask, or the answer could not be
     /// read.
     Unestablished,
 }
 
-/// The Amazon S3 error codes in which the store answers that there is NO POLICY to read at
-/// the address a request named: the code `GetBucketPolicy` answers for a bucket carrying
-/// none, and the code every operation of that store answers for a bucket it does not hold.
-///
-/// A bucket the store does not hold carries no policy either, so both answers refuse the
-/// create — with the one sentence this service words that refusal in
-/// ([`UNUSABLE_DESTINATION_MESSAGE`]).
-const NO_POLICY_CODES: &[&str] = &["NoSuchBucketPolicy", "NoSuchBucket"];
+impl SinkBucketPolicy {
+    /// The SENTENCE a create is refused with for this answer — `None` for an answer that
+    /// refuses nothing (a policy is in force, or nothing was established).
+    ///
+    /// The one place the two refusals are told apart, so no caller of this module can word
+    /// a missing policy as an unusable destination or the other way round.
+    #[must_use]
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::PolicyAbsent => Some(MISSING_BUCKET_POLICY_MESSAGE),
+            Self::BucketUnusable => Some(UNUSABLE_DESTINATION_MESSAGE),
+            Self::InForce | Self::Unestablished => None,
+        }
+    }
+}
 
-/// The sentence a create refused for its sink destination carries: fixed text naming no
-/// bucket, no address and nothing of what the object store answered.
+/// The Amazon S3 error code `GetBucketPolicy` answers for a bucket the store HOLDS that
+/// carries no policy at all — the store itself saying the policy is the thing that is
+/// missing, not the bucket.
+const NO_SUCH_BUCKET_POLICY_CODE: &str = "NoSuchBucketPolicy";
+
+/// The Amazon S3 error code every operation of that store answers for a bucket it does not
+/// hold — the store saying the ADDRESS resolves to no bucket of its own.
+const NO_SUCH_BUCKET_CODE: &str = "NoSuchBucket";
+
+/// The sentence a create refused for a sink bucket that carries NO POLICY carries: fixed text
+/// naming no bucket, no address and nothing of what the object store answered.
 ///
-/// The refusal is about the DESTINATION not being a usable sink for the pipeline, which is one
-/// condition however the object store accounts for that address — it holds no such bucket, or
-/// holds one with no policy opening it — so one sentence states all of them. `pub` because the
-/// suites that drive the create over the wire state the same sentence rather than a second
-/// copy of it.
+/// This is the recoverable condition — the bucket is there and putting a policy on it lets the
+/// identical request through — so it is worded as the policy being absent rather than the
+/// bucket being wrong. `pub` because the suites that drive the create over the wire state the
+/// same sentence rather than a second copy of it.
+pub const MISSING_BUCKET_POLICY_MESSAGE: &str = "The bucket policy does not exist";
+
+/// The sentence a create refused for a destination that resolves to NO BUCKET of the object
+/// store carries: fixed text, naming nothing of the request either.
+///
+/// Reserved for exactly that condition: no policy would make such a destination writable, so
+/// the remedy is another destination. `pub` for the same reason as
+/// [`MISSING_BUCKET_POLICY_MESSAGE`].
 pub const UNUSABLE_DESTINATION_MESSAGE: &str = "The specified bucket is not valid";
 
 /// What this emulator's Amazon S3 says about the policy on the bucket the sink destination
@@ -97,7 +127,7 @@ pub async fn sink_bucket_policy(
             // The store served the read and handed over no document: there is nothing in
             // force on the bucket, which is the state a caller who never attached one left
             // it in.
-            _ => SinkBucketPolicy::Unusable,
+            _ => SinkBucketPolicy::PolicyAbsent,
         },
         Err(error) => answered_refusal(&error),
     }
@@ -105,16 +135,18 @@ pub async fn sink_bucket_policy(
 
 /// What the object store's refusal `error` establishes about the bucket's policy.
 ///
-/// An answer naming one of [`NO_POLICY_CODES`] is the store itself saying there is no policy
-/// to read there, which is what establishes that the destination is unusable; the words the
-/// store wrote it with are its own account of that address and are not served on. Any OTHER
-/// answer the store gave about that bucket — a read it refused among them — establishes nothing
-/// about whether a policy is in force, and neither does a failure carrying no error code at
-/// all: there was no object store to ask, or the call could not be dispatched. Both are traced,
-/// because an emulator in which no sink bucket can be resolved is worth noticing.
+/// The store answers no-policy in two ways and they are kept apart: it holds the bucket and
+/// there is no policy on it ([`NO_SUCH_BUCKET_POLICY_CODE`]), or it holds no such bucket at all
+/// ([`NO_SUCH_BUCKET_CODE`]). The words the store wrote either answer with are its own account
+/// of that address and are not served on. Any OTHER answer the store gave about that bucket — a
+/// read it refused among them — establishes nothing about whether a policy is in force, and
+/// neither does a failure carrying no error code at all: there was no object store to ask, or
+/// the call could not be dispatched. Both are traced, because an emulator in which no sink
+/// bucket can be resolved is worth noticing.
 fn answered_refusal<E: ProvideErrorMetadata + ::std::fmt::Debug>(error: &E) -> SinkBucketPolicy {
     match error.code() {
-        Some(code) if NO_POLICY_CODES.contains(&code) => SinkBucketPolicy::Unusable,
+        Some(NO_SUCH_BUCKET_POLICY_CODE) => SinkBucketPolicy::PolicyAbsent,
+        Some(NO_SUCH_BUCKET_CODE) => SinkBucketPolicy::BucketUnusable,
         answered => {
             ::tracing::warn!(
                 code = ?answered,
@@ -178,26 +210,27 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal of the policy read says the destination is unusable only where the
-    /// store SAID there is no policy to read there, whatever words it used; every other
-    /// answer, and a failure naming no code at all, establishes nothing.
+    /// RULE: a refusal of the policy read is read as the store's own account of the address
+    /// the sink named — a bucket it holds that carries no policy, or no such bucket at all,
+    /// which are two different conditions — whatever words it used; every other answer, and a
+    /// failure naming no code at all, establishes nothing.
     #[test]
     fn only_the_stores_own_no_policy_answer_says_there_is_none() {
         let rows: &[(&str, Answered, SinkBucketPolicy)] = &[
             (
                 "the bucket carries no policy",
                 Answered::new("NoSuchBucketPolicy", "The bucket policy does not exist"),
-                SinkBucketPolicy::Unusable,
+                SinkBucketPolicy::PolicyAbsent,
             ),
             (
                 "the store holds no such bucket",
                 Answered::new("NoSuchBucket", "The specified bucket does not exist"),
-                SinkBucketPolicy::Unusable,
+                SinkBucketPolicy::BucketUnusable,
             ),
             (
                 "the store answered no-policy without wording it",
                 Answered::new("NoSuchBucketPolicy", "   "),
-                SinkBucketPolicy::Unusable,
+                SinkBucketPolicy::PolicyAbsent,
             ),
             (
                 "the store refused the read",
@@ -217,6 +250,43 @@ mod tests {
         ];
         for (case, error, expected) in rows {
             let actual = answered_refusal(error);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a destination whose bucket the store holds but which carries no policy is refused
+    /// for the MISSING POLICY, and only a destination the store resolves to no bucket at all is
+    /// refused as an unusable bucket; an answer establishing a policy is in force, and one
+    /// establishing nothing, refuse nothing.
+    #[test]
+    fn each_answer_is_worded_with_its_own_refusal() {
+        let rows: &[(&str, SinkBucketPolicy, Option<&str>)] = &[
+            (
+                "a bucket the store holds that carries no policy",
+                SinkBucketPolicy::PolicyAbsent,
+                Some("The bucket policy does not exist"),
+            ),
+            (
+                "an address the store resolves to no bucket",
+                SinkBucketPolicy::BucketUnusable,
+                Some("The specified bucket is not valid"),
+            ),
+            (
+                "a bucket carrying a policy",
+                SinkBucketPolicy::InForce,
+                None,
+            ),
+            (
+                "an answer establishing nothing",
+                SinkBucketPolicy::Unestablished,
+                None,
+            ),
+        ];
+        for (case, answered, expected) in rows {
+            let actual = answered.refusal();
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"

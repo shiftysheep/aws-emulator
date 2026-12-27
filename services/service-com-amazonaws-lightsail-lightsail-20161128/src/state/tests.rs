@@ -1330,18 +1330,20 @@ fn a_stored_snapshot_is_held_by_its_region_whatever_location_it_was_built_with()
     }
 }
 
-/// Whether `value` is this service's opaque code form: 32 lowercase hexadecimal
-/// characters in fields of 8, 4, 4, 4 and 12 joined by `-`
+/// Whether `value` is the form the object-storage plane's own name for a store
+/// takes: the store type, a `-`, and 17 lowercase hexadecimal characters — the
+/// type-prefixed form every backing resource of this service is addressed by, and
+/// none of the forms a digest or a minted record id is written in
 /// ([`crate::state::backing_bucket_store_id`]).
-fn is_opaque_code(value: &str) -> bool {
-    let fields: Vec<&str> = value.split('-').collect();
-    fields.len() == 5
-        && fields
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(field, width)| {
-                field.len() == width && field.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-            })
+fn is_store_handle(value: &str) -> bool {
+    value
+        .split_once('-')
+        .is_some_and(|(prefix, hex)| {
+            !prefix.is_empty()
+                && prefix.chars().all(|c| c.is_ascii_lowercase())
+                && hex.len() == 17
+                && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        })
 }
 
 /// Whether `value` is the form a support code is published in: an account number
@@ -1452,17 +1454,17 @@ fn a_support_code_names_the_backing_resource_in_the_account_that_holds_it() {
     );
 }
 
-/// RULE: the handle the object-storage plane holds a bucket's store under is an
-/// opaque code of the same form, keyed to the bucket record, and is not the
+/// RULE: the handle the object-storage plane holds a bucket's store under is that
+/// plane's own name for the store, keyed to the bucket record, and is not the
 /// bucket's support code: the two are published through different members.
 #[test]
-fn a_bucket_store_handle_is_an_opaque_code_of_its_own() {
+fn a_bucket_store_handle_is_a_name_of_its_own() {
     let mut handles: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (record, id) in RECORD_IDS {
         let handle = backing_bucket_store_id(id);
         assert!(
-            is_opaque_code(&handle),
-            "case {record}: expected an opaque store handle, got {handle:?}"
+            is_store_handle(&handle),
+            "case {record}: expected the plane's own name for the store, got {handle:?}"
         );
         assert!(
             !handle.contains(id),

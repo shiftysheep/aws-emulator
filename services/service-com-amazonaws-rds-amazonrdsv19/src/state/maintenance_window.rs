@@ -151,3 +151,120 @@ fn seconds_into_week(at: SystemTime) -> Option<u64> {
             + u64::from(at.second()),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The day abbreviations a maintenance window may name, in the form the member PUBLISHES
+    /// them in.
+    ///
+    /// Source: the `PreferredMaintenanceWindow` member's own documentation — "Valid Days: Mon,
+    /// Tue, Wed, Thu, Fri, Sat, Sun" — read with
+    /// `smithy_query(query="doc", shape="com.amazonaws.rds#CreateDBClusterGroupMessage",
+    /// member="PreferredMaintenanceWindow")`. The whole published week is here, not only the
+    /// day a recording happens to carry.
+    const PUBLISHED_DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+    /// The spellings a request may write one of those days in: as published, folded, shouted
+    /// and in a mixed case no front door uses.
+    const SPELLINGS: [fn(&str) -> String; 4] = [
+        |day| day.to_string(),
+        |day| day.to_ascii_lowercase(),
+        |day| day.to_ascii_uppercase(),
+        // `mON`: the first letter folded and the rest shouted, which is neither of the two
+        // forms either front door reports.
+        |day| {
+            let mut mixed = day.to_ascii_uppercase();
+            mixed.replace_range(0..1, &day[0..1].to_ascii_lowercase());
+            mixed
+        },
+    ];
+
+    /// RULE: the published form of a window carries each day abbreviation exactly as the member
+    /// publishes its valid days, whatever case the request wrote it in, and touches nothing
+    /// else in the `ddd:hh24:mi-ddd:hh24:mi` form — so publishing an already-published window
+    /// changes nothing.
+    #[test]
+    fn a_window_is_published_with_the_day_abbreviations_the_member_publishes() {
+        for (index, day) in PUBLISHED_DAYS.iter().enumerate() {
+            // The window's other end is the NEXT published day, so a window that spans two of
+            // them is covered as well as one that names a single day twice.
+            let next = PUBLISHED_DAYS[(index + 1) % PUBLISHED_DAYS.len()];
+            for spelling in SPELLINGS {
+                for (start, end, times) in [
+                    (day, day, ("10:00", "10:30")),
+                    (day, &next, ("23:45", "00:15")),
+                ] {
+                    let requested = format!(
+                        "{}:{}-{}:{}",
+                        spelling(start),
+                        times.0,
+                        spelling(end),
+                        times.1
+                    );
+                    let expected = format!("{start}:{}-{end}:{}", times.0, times.1);
+                    let published = published_maintenance_window(&requested);
+                    assert_eq!(
+                        published, expected,
+                        "case {requested:?}: expected {expected:?}, got {published:?}"
+                    );
+                    let again = published_maintenance_window(&published);
+                    assert_eq!(
+                        again, expected,
+                        "case {requested:?}: publishing a published window changed it to \
+                         {again:?}"
+                    );
+                    // The form the DB instance and DB cluster front doors store is the folded
+                    // one, and it is the SAME window: the case of a day abbreviation is not
+                    // part of what the window names.
+                    let stored = stored_maintenance_window(&requested);
+                    assert_eq!(
+                        stored,
+                        expected.to_ascii_lowercase(),
+                        "case {requested:?}: expected the folded form, got {stored:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: the case of a day abbreviation does not change WHEN the window is open — the
+    /// published and the folded spelling of one window name the same weekly span.
+    #[test]
+    fn the_case_of_a_day_abbreviation_does_not_move_the_window() {
+        for (index, day) in PUBLISHED_DAYS.iter().enumerate() {
+            let window = format!("{day}:10:00-{day}:10:30");
+            let folded = stored_maintenance_window(&window);
+            for (hour, open) in [(10, true), (11, false)] {
+                let at = instant_in_week(index as u64, hour);
+                for spelling in [window.clone(), folded.clone()] {
+                    let is_open = window_is_open(&spelling, at);
+                    assert_eq!(
+                        is_open, open,
+                        "case {spelling:?} at day {index} hour {hour}: expected open={open}, \
+                         got {is_open}"
+                    );
+                }
+            }
+            // ... and no other day of the week is inside it.
+            let elsewhere = instant_in_week(((index + 3) % PUBLISHED_DAYS.len()) as u64, 10);
+            assert!(
+                !window_is_open(&window, elsewhere),
+                "case {window:?}: expected it to be shut three days later, got open"
+            );
+        }
+    }
+
+    /// A fixed instant of the Monday-first week: `hour` o'clock UTC on the day at `day_index`,
+    /// counted from the epoch rather than from the clock, so every assertion above holds
+    /// whenever the suite runs.
+    fn instant_in_week(day_index: u64, hour: u64) -> SystemTime {
+        // 1970-01-01 was a Thursday, the fourth day of that week.
+        const EPOCH_DAY_INDEX: u64 = 3;
+        let week = WINDOW_DAYS.len() as u64;
+        let days = (day_index + week - EPOCH_DAY_INDEX) % week;
+        SystemTime::UNIX_EPOCH
+            + ::std::time::Duration::from_secs(days * SECONDS_PER_DAY + hour * SECONDS_PER_HOUR)
+    }
+}

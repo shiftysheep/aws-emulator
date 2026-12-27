@@ -70,8 +70,9 @@ pub static M_DESCRIPTION: Schema = Schema::new_member(
 /// modelled form earns, or `None` when the request's description is inside it (and
 /// when the request carries none at all, which the member being optional allows).
 ///
-/// The envelope is the framework's own, so the clause, the elision of a long value
-/// and the member path read exactly as they do for a member refused at the request
+/// The envelope is the framework's own and the value half is the description the
+/// request carried, so the clause, the value it quotes and the member path read
+/// exactly as they do for a member refused at the request
 /// boundary; a `@pattern` violation's clause names
 /// [`ENTITY_DESCRIPTION_PATTERN`], the requirement the model states, rather than
 /// the ASCII-pinned expression the check runs with.

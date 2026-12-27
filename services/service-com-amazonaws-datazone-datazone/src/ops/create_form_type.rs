@@ -217,6 +217,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PROJECT_STATUS_ACTIVE,
         };
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateFormTypeErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        let created_by = caller_user_id();
+
+        // Authorization comes FIRST, ahead of every check this handler makes of the request's
+        // own body: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything about the body is examined rather than reported as a miss or as bad input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateFormTypeErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
         if !is_form_type_name(&input.name) {
             return Err(CreateFormTypeErrorModeled::ValidationException(ValidationException {
                 // The member is `@sensitive` (smithy_query shape="FormTypeName"), so the
@@ -245,30 +269,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     MODEL_SMITHY_LENGTH.end()
                 ),
             })
-            .into());
-        }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateFormTypeErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        let created_by = caller_user_id();
-
-        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
-        // caller holds none on an identifier this store serves no domain for, and the
-        // request is denied before any resource lookup rather than reported as a miss or
-        // as bad input.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateFormTypeErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
             .into());
         }
 

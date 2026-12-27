@@ -57,6 +57,12 @@ service-com-amazonaws-kinesisvideo-kinesisvideo-20170930 = { workspace = true }
 # dependency of this crate (the handler delivers through its store); this entry only states
 # that the harness mounts it.
 service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { workspace = true }
+# IAM and the token service, mounted beside this one in the authorization harness: the
+# policies a join is authorized against are IAM's and the identity a credential speaks for is
+# STS's, so the gate is driven end to end against the services that own them
+# (`tests/all/storage_session_joins.rs`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The client half of the WebSocket case: a test dials the announced signaling socket over
 # TCP (`tokio/net`) in this process, as the video producing device does, and waits a bounded
 # time for the offer (`tokio/time`).

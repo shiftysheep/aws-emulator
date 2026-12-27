@@ -241,9 +241,21 @@ pub fn resolve_package_code(
     members: PackageMembers<'_>,
 ) -> Result<CodeRecord, String> {
     if package_type == PACKAGE_TYPE_IMAGE {
-        // The member an image package REQUIRES is the one named first: a request that
-        // brought a .zip package to an image function is short of its `ImageUri` before it
-        // is carrying anything extra.
+        // WHICH of the two refusals a request that is wrong in both ways gets follows from
+        // WHERE the package type came from. On a CREATE the caller states `PackageType` in
+        // the same request, so a request that states `Image` and brings a .zip package
+        // contradicts itself, and the refusal names the member that contradicts the type it
+        // stated. On an UPDATE the package type is the stored FUNCTION's — the request names
+        // none — so such a request is simply short of the member that function's packaging
+        // requires, which is what AWS answers it (recorded behaviour: the `UpdateFunctionCode`
+        // of a container-image function carrying `ZipFile` is answered the missing-`ImageUri`
+        // sentence).
+        if members.zip_file.is_some() && call == PackageCall::Creating {
+            return Err(unexpected_package_member(call, "ZipFile", package_type));
+        }
+        if members.names_s3_object() && call == PackageCall::Creating {
+            return Err(unexpected_package_member(call, "S3Bucket", package_type));
+        }
         let Some(image_uri) = members.image_uri else {
             return Err(missing_package_member(call, "ImageUri", package_type));
         };

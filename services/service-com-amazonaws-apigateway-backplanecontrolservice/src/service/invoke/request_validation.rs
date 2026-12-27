@@ -306,7 +306,7 @@ impl PendingBodyCheck {
         schemas
             .validate(&instance, compiled)
             .err()
-            .map(|failed| bad_request_body(validation_detail(&failed, &instance)))
+            .map(|failed| bad_request_body(validation_detail(&failed, &instance, self)))
     }
 
     /// The refusal a stored schema the validator cannot be built from earns, said once:
@@ -321,6 +321,54 @@ impl PendingBodyCheck {
              one this emulator can validate against"
         );
         API_CONFIGURATION_ERROR
+    }
+
+    /// How many of the alternatives the `oneOf` at `schema_pointer` offers the payload node
+    /// `node` satisfies, and how many alternatives it offers — or `None` when the stored
+    /// schema carries no such choice, or carries one this validator cannot compile.
+    ///
+    /// A JSON Schema evaluation of a choice stops at the SECOND alternative that matched, so
+    /// its report carries alternative indices rather than the tally a finding states
+    /// ([`super::schema_findings`]). The tally is therefore computed the way the choice
+    /// itself is computed — each alternative applied to that one node — against the SAME
+    /// schema document and the same sibling resources the payload was validated against, so
+    /// the two readings cannot disagree about what an alternative admits.
+    ///
+    /// The work is bounded by the stored schema: one alternative compiled per alternative
+    /// that schema declares, each applied to the single node the finding is about rather
+    /// than to the whole payload.
+    pub(super) fn one_of_outcome(
+        &self,
+        schema_pointer: &str,
+        node: &::serde_json::Value,
+    ) -> Option<(usize, usize)> {
+        let document: ::serde_json::Value = ::serde_json::from_str(&self.schema).ok()?;
+        let pointer = format!("{schema_pointer}/oneOf");
+        let alternatives = document.pointer(&pointer)?.as_array()?.len();
+        let url = model_schema_url(&self.api_id, &self.model_name);
+        let mut compiler = ::boon::Compiler::new();
+        compiler.use_loader(Box::new(NoSchemasBeyondTheApi));
+        compiler.set_default_draft(::boon::Draft::V4);
+        for (sibling, text) in &self.referenced {
+            if let Ok(parsed) = ::serde_json::from_str::<::serde_json::Value>(text) {
+                let _ = compiler.add_resource(sibling, parsed);
+            }
+        }
+        compiler.add_resource(&url, document).ok()?;
+        let mut schemas = ::boon::Schemas::new();
+        let mut branches = Vec::with_capacity(alternatives);
+        for index in 0..alternatives {
+            branches.push(
+                compiler
+                    .compile(&format!("{url}#{pointer}/{index}"), &mut schemas)
+                    .ok()?,
+            );
+        }
+        let matched = branches
+            .into_iter()
+            .filter(|branch| schemas.validate(node, *branch).is_ok())
+            .count();
+        Some((matched, alternatives))
     }
 }
 
@@ -342,6 +390,7 @@ pub(super) fn unreadable_payload_detail() -> String {
 pub(super) fn validation_detail(
     failed: &::boon::ValidationError,
     instance: &::serde_json::Value,
+    check: &PendingBodyCheck,
 ) -> String {
-    super::schema_findings::stated_findings(failed, instance)
+    super::schema_findings::stated_findings(failed, instance, check)
 }

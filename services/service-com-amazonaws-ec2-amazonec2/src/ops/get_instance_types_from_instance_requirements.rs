@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetInstanceTypesFromInstanceRequirements
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetInstanceTypesFromInstanceRequirements`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Previews which instance types a set of instance attributes names, without launching
+//! anything. The ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetInstanceTypesFromInstanceRequirements::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A READ of the published instance type catalog: nothing is stored and nothing is changed.
+//! "Returns a list of instance types with the specified instance attributes. You can use the
+//! response to preview the instance types without launching instances" — so the answer is the
+//! catalog narrowed by the request's attributes
+//! ([`crate::state::instance_requirements_match`], the one evaluation of a requirement set this
+//! crate makes), reported in instance type order and paged. A requirement set no type answers
+//! is an EMPTY `instanceTypeSet` rather than a refusal: the request asked which types match,
+//! and the answer is none.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +157,132 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetInstanceTypesFromInstanceRequirements` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetInstanceTypesFromInstanceRequirementsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            MatchBudget, MAX_FILTER_MATCH_STEPS, MAX_PAGE_SIZE, RequirementMatcher,
+            decode_page_token, encode_page_token, instance_type_info, invalid_pagination_token,
+            missing_required_parameter, offered_instance_types,
+        };
+
+        // An instance type is a fact of the CATALOG rather than a stored resource, and this
+        // read reports no resource of the account, so it reaches neither the engine on `self`
+        // nor the request metadata on `ctx`: every Region previews the same catalog.
+        let _ = (ctx, &self.engine);
+
+        // "The processor architecture type" and "the virtualization type"
+        // (`$ArchitectureTypes`, `$VirtualizationTypes`) are `@required`, and a request that
+        // leaves one out is refused by the boundary with the sentence EC2 words for an absent
+        // required member ([`crate::state::missing_required_parameter`], which the refusal
+        // override answers from). This is the backstop for a request that states the member
+        // and no entry under it: a preview that narrows by neither list is not the request
+        // this operation answers, and the sentence is the same one.
+        for (member, values) in [
+            ("ArchitectureTypes", input.architecture_types.as_slice()),
+            ("VirtualizationTypes", input.virtualization_types.as_slice()),
+        ] {
+            if values.is_empty() {
+                return Err(missing_required_parameter(member));
+            }
+        }
+
+        // "The token returned from a previous paginated request" — anything else is refused
+        // rather than read as a cursor, the way every paged read of this service reads one.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(decode_page_token(token).ok_or_else(invalid_pagination_token)?),
+        };
+
+        // DryRun sits AFTER every member has been read: the flag asks whether the request WOULD
+        // have succeeded, so one that would have been refused is refused with that reason
+        // instead. This read changes nothing either way.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // The catalog narrowed by every attribute the request states, each read off the facts
+        // `DescribeInstanceTypes` reports for the same type, so the preview and the describe
+        // cannot disagree. A set no type answers narrows to NOTHING, which is the empty answer
+        // below rather than a refusal.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetInstanceTypesFromInstanceRequirements"))
+        // The work is the PRODUCT of the catalog's size, the lists the request carried and the
+        // length of each pattern in them, and no per-factor bound caps that product — so the
+        // patterns are compiled ONCE here, every comparison is charged to ONE budget
+        // ([`crate::state::MatchBudget`], the bound every filtered read of this service shares),
+        // and the walk yields to the runtime as it goes so a cancelled or timed-out call is not
+        // waiting on a loop that cannot be interrupted.
+        let matcher = RequirementMatcher::new(
+            &input.architecture_types,
+            &input.virtualization_types,
+            &input.instance_requirements,
+        );
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut matched: Vec<String> = Vec::new();
+        for (walked, instance_type) in offered_instance_types().iter().enumerate() {
+            if budget.exhausted() {
+                break;
+            }
+            if walked % CATALOG_TYPES_PER_YIELD == 0 {
+                ::tokio::task::yield_now().await;
+            }
+            let Some(info) = instance_type_info(instance_type) else {
+                continue;
+            };
+            if matcher.matches(&info, &mut budget) {
+                matched.push(instance_type.to_string());
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more narrowing than one call will do, and is told so
+        // rather than given a silently truncated set.
+        if budget.exhausted() {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "The request's instance requirements would take more than \
+                 {MAX_FILTER_MATCH_STEPS} comparisons to evaluate; narrow them"
+            )));
+        }
+
+        // Paged in instance type order, which the cursor below names a position in.
+        matched.sort();
+
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => matched.partition_point(|instance_type| instance_type.as_str() < cursor),
+        };
+        let page = matched.get(from..).unwrap_or_default();
+
+        // "The maximum number of items to return for this request" (`$MaxResults`), which the
+        // model bounds by nothing at all, so the page is held to the largest one this service
+        // serves ([`crate::state::MAX_PAGE_SIZE`]) — clamped rather than refused, the way every
+        // other paged read of this crate holds a page size the model leaves open. A request
+        // that names none is answered with that same page.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(MAX_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+
+        // "This value is null when there are no more items to return" (`$NextToken`): a token
+        // only when a type follows this page.
+        let next_token = page.get(limit).map(|instance_type| encode_page_token(instance_type));
+
+        Ok(GetInstanceTypesFromInstanceRequirementsOutput {
+            instance_types: Some(
+                page.iter()
+                    .take(limit)
+                    .map(|instance_type| InstanceTypeInfoFromInstanceRequirements {
+                        instance_type: Some(instance_type.clone()),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
+
+/// How many instance types the narrowing walk takes between yields to the runtime.
+///
+/// CHOSEN. The walk is CPU work with nothing to await in it, so without a yield point a
+/// cancelled or timed-out call would wait for the whole catalog; yielding every so many types
+/// gives the runtime that point while costing one task reschedule per batch rather than one
+/// per type.
+const CATALOG_TYPES_PER_YIELD: usize = 64;

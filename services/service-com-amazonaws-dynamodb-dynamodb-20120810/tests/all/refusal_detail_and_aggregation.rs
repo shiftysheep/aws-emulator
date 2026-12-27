@@ -7,8 +7,8 @@
 //! Five rules, each over a TABLE spanning what it generalises over rather than one request:
 //!
 //! 1. a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//!    invalid-token sentence, with the `Key` member's own key-schema clause behind it on the
-//!    read that DETAILS a mismatch and nothing of the token named either way;
+//!    invalid-token sentence alone, naming nothing of the token and carrying none of the `Key`
+//!    member's own key-schema clause;
 //! 2. the collection a duplicate-member refusal names is rendered by the SURFACE that admitted
 //!    the set: the batched write names a string collection's members BARE, every other surface
 //!    double-quotes them, and the binary wording is the same on both;
@@ -40,14 +40,9 @@ const INDEX: &str = "ByGpk";
 /// The invalid-token sentence every refusal of an unusable resume token opens with.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns, which a refused token
-/// carries behind that sentence only on the read that details a mismatch against the key
-/// schema.
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which a refused resume
+/// token never carries: a cursor earns the invalid-token sentence and nothing after it.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
-
-/// That whole message: the two halves, joined.
-const START_KEY_MISMATCH_DETAILED: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The clause every refusal of a parameter value opens with.
 const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
@@ -117,9 +112,8 @@ async fn refusal(
     message(&body)
 }
 
-/// RULE 1: the invalid-token sentence is the refusal of a token that is no key of the
-/// schema being paged, with the key schema's own mismatch behind it where the read
-/// DETAILS a mismatch against that schema.
+/// RULE 1: the invalid-token sentence is the whole refusal of a token that is no key of the
+/// schema being paged, whichever read carries it.
 #[tokio::test]
 async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
     let router = seeded().await;
@@ -127,32 +121,32 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
     // The rows span HOW the token fails to be a key of the schema being paged — an attribute
     // the schema declares no key for, a spare attribute beside the key, a declared key
     // attribute left out, a key attribute carrying another type, no attribute at all — and
-    // WHICH schema is being paged (the table's own and the index's), each with the whole
-    // message the read that details a mismatch (`Scan`) states for it.
+    // WHICH schema is being paged (the table's own and the index's). Every one of them earns
+    // the one fixed sentence.
     let tokens: Vec<(&str, Option<&str>, Value, &str)> = vec![
         (
             "an attribute the schema declares no key for",
             None,
             json!({"nope": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a spare attribute beside the key",
             None,
             json!({"pk": {"S": "one"}, "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a declared key attribute left out",
             None,
             json!({"pk": {"S": "one"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a key attribute carrying another type",
             None,
             json!({"pk": {"S": "one"}, "sk": {"S": "1"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         ("no attribute at all", None, json!({}), START_KEY_INVALID),
         (
@@ -166,16 +160,13 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
             Some(INDEX),
             json!({"gpk": {"S": "g"}, "gsk": {"N": "2"}, "pk": {"S": "one"},
                    "sk": {"N": "1"}, "spare": {"S": "x"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
     ];
 
-    for (case, index, token, by_scan) in tokens {
+    for (case, index, token, stated_for_it) in tokens {
         for operation in ["Query", "Scan"] {
-            let expected = match operation {
-                "Query" => START_KEY_INVALID,
-                _ => by_scan,
-            };
+            let expected = stated_for_it;
             let case = format!("{case} on {operation}");
             let mut request = json!({"TableName": TABLE, "ExclusiveStartKey": token.clone()});
             if let Some(index) = index {
@@ -194,11 +185,10 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
-            assert_eq!(
-                stated.contains(NOT_THE_SCHEMA),
-                expected == START_KEY_MISMATCH_DETAILED,
-                "case {case:?}: the Key member's clause {NOT_THE_SCHEMA:?} stands behind the \
-                 sentence only where the read details a mismatch, got {stated:?}"
+            assert!(
+                !stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the Key member's clause {NOT_THE_SCHEMA:?} stands nowhere in a \
+                 refused token's sentence, got {stated:?}"
             );
         }
     }

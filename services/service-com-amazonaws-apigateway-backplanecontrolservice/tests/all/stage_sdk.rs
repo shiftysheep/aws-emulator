@@ -1296,7 +1296,7 @@ async fn every_file_of_a_ruby_sdk_sits_under_the_generated_directory_of_the_gem_
             .get(&format!("{top}{gem}.gemspec"))
             .unwrap_or_else(|| panic!("case {case}: expected the gemspec of {gem}"));
         assert!(
-            gemspec.contains(&format!("s.name = \"{gem}\"")),
+            gemspec.contains(&format!("spec.name = \"{gem}\"")),
             "case {case}: expected the gemspec to name the gem, got {gemspec}"
         );
         assert!(
@@ -1305,7 +1305,7 @@ async fn every_file_of_a_ruby_sdk_sits_under_the_generated_directory_of_the_gem_
         );
         // The gem states its version in its own VERSION file, which the gemspec reads.
         assert!(
-            gemspec.contains("File.read(File.expand_path(\"VERSION\", __dir__)).strip"),
+            gemspec.contains("File.read(File.expand_path(\"../VERSION\", __FILE__)).strip"),
             "case {case}: expected the gemspec to read the gem's VERSION, got {gemspec}"
         );
         // The entry file is what `require "<gem>"` loads, and it loads the client.
@@ -1324,7 +1324,7 @@ async fn every_file_of_a_ruby_sdk_sits_under_the_generated_directory_of_the_gem_
             .map(|(_, value)| *value)
             .unwrap_or_else(|| panic!("case {case}: every row configures the service name"));
         assert!(
-            gemspec.contains(&format!("s.summary = \"{service}\"")),
+            gemspec.contains(&format!("spec.summary = \"{service}\"")),
             "case {case}: expected the gemspec to name the service {service:?}, got {gemspec}"
         );
     }

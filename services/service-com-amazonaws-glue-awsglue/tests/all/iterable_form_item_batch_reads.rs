@@ -48,8 +48,8 @@ use service_com_amazonaws_glue_awsglue::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, emulator, emulator_on, error_code, error_message, ok, written_as_reported, ACCOUNT_ID,
-    REGION,
+    call, catalog_refusal_document, emulator, emulator_on, error_code, error_message, ok,
+    written_as_reported, ACCOUNT_ID, REGION,
 };
 
 /// The longest `ItemIdentifier` the model accepts: "len 1..1087" on `ItemIdentifier`
@@ -640,7 +640,7 @@ async fn an_asset_the_catalog_does_not_hold_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Asset not found: {identifier}"),
+            catalog_refusal_document(&format!("Asset not found: {identifier}")),
             "case {case}: expected the asset surface's own miss wording, got {body}"
         );
     }

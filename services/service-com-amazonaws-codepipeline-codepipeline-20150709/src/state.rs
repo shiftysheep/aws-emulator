@@ -125,7 +125,7 @@ pub use job_records::*;
 pub use action_types::{
     action_type_page_start, validate_action_type_declaration, ActionTypeKey, ActionTypeRecord,
 };
-pub use announced_address::{announced_authority, announced_base};
+pub use announced_address::announced_authority;
 pub use built_in_catalog::{
     BuiltInActionType, BuiltInConfigurationProperty, BUILT_IN_ACTION_TYPES,
     CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER,

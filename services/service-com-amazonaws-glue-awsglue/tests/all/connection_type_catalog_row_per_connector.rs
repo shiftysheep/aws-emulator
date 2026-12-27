@@ -142,7 +142,7 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
     // issues: the key the provider names it by, published as a credential under the provider's
     // own label.
     DescriptorRow {
-        description: Some("Your Asana personal access token."),
+        description: Some("Your Asana PAT Token."),
         display_name: Some("PAT Token"),
         required: Some(true),
         ..row(
@@ -165,7 +165,7 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
     // The fundraising platform, whose own subscription key a create carries and whose token
     // endpoint the catalog publishes the address of.
     DescriptorRow {
-        published_account: Some("Blackbaud Raiser's Edge token URL."),
+        published_account: Some("Blackbaud's token URL."),
         default_value: Some("https://oauth2.sky.blackbaud.com/token"),
         allowed_values: &["https://oauth2.sky.blackbaud.com/token"],
         ..row(

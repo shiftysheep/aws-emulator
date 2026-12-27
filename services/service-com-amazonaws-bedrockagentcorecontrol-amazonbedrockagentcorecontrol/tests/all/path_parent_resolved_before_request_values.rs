@@ -14,9 +14,13 @@
 //! uses to create-if-missing or to stop retrying, while `ValidationException` says the
 //! request itself must be rewritten.
 //!
+//! `ListGatewayTargets` is the one listing this service answers the other way round, and it
+//! is not a row here: AWS answers that listing's own cursor refusal whether or not the
+//! `gatewayIdentifier` resolves, which `pagination_token_refusal_wording` pins.
+//!
 //! The rows span what the rule generalises over: six families of parent (a gateway, a
 //! dataset, a harness, a configuration bundle, an agent runtime and a policy engine), the
-//! nine nested listings bound under them, both HTTP methods the model binds those listings
+//! eight nested listings bound under them, both HTTP methods the model binds those listings
 //! to, both places the cursor is carried (a query parameter and the request body), each
 //! family's own not-found wording, and every form of cursor — none at all, forms outside
 //! the codec this service issues, and one of the longest length the member admits. The
@@ -216,15 +220,6 @@ fn foreign_tokens() -> Vec<(String, String)> {
 /// path names, each addressed at a parent this account does not hold.
 fn nested_listings(gateway: &str, dataset: &str) -> Vec<Nested> {
     vec![
-        Nested {
-            case: "ListGatewayTargets",
-            method: "GET",
-            path: format!("/gateways/{gateway}/targets/"),
-            body: None,
-            cursor: Cursor::Query,
-            not_found: GATEWAY_NOT_FOUND.to_string(),
-            cursor_sentence: GATEWAY_CURSOR_SENTENCE,
-        },
         Nested {
             case: "ListGatewayRules",
             method: "GET",

@@ -361,6 +361,39 @@ pub async fn role_catalog_permissions(
     permissions_held(ctx, region, catalog_id, &role_data_lake_principals(role_arn)).await
 }
 
+/// The refusal a caller earns for addressing the table `table_name` of `database_name` in
+/// the Data Catalog `catalog_id` while Lake Formation grants it no permission on that
+/// table, or `None` when it may describe the table.
+///
+/// `None` too when Lake Formation said nothing at all ([`catalog_permissions`]): a refusal
+/// has to be grounded in what Lake Formation answered, so an emulator with none mounted
+/// beside this service refuses nothing.
+///
+/// The ONE question every operation that addresses a RESOURCE OF a table puts: an optimizer,
+/// and the runs of one, are resources of a table whose metadata and whose data files the
+/// work reads and rewrites, so they are addressed only by a principal Lake Formation lets
+/// describe that table — the same decision the table's own metadata read makes
+/// ([`CatalogPermissions::may_describe_table`]), worded with the same sentence
+/// ([`super::messages::insufficient_lake_formation_describe_table`]) naming the table the
+/// request addressed.
+///
+/// Call this with no guard on this service's store held, for [`catalog_permissions`]'s
+/// reason.
+pub async fn table_describe_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    catalog_id: &str,
+    database_name: &str,
+    table_name: &str,
+) -> Option<String> {
+    // Boxed: the decision's own state machine is large, and holding it inside a handler's
+    // would put another copy of it in every binary that links this crate.
+    let held = Box::pin(catalog_permissions(engine, ctx, region, catalog_id)).await?;
+    (!held.may_describe_table(database_name, table_name))
+        .then(|| super::messages::insufficient_lake_formation_describe_table(table_name))
+}
+
 /// Every Lake Formation principal whose grants the IAM role `role_arn` holds: the role
 /// itself, and the `IAM_ALLOWED_PRINCIPALS` group when the value names an IAM principal of
 /// this account at all.

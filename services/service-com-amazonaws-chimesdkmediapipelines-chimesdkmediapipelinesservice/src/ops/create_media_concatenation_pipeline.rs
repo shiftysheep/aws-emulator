@@ -222,20 +222,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A concatenation pipeline writes what it concatenates INTO the bucket the sink
-        // names, so the real service resolves that bucket's policy before it mints
-        // anything: a destination the object store says carries no policy is one nothing can
-        // be written to, and the create is refused as the modelled `BadRequestException`
-        // stating that the destination is not a valid bucket for the sink. Asked with no
-        // store guard held, and before anything is written, so a refused create persists
-        // nothing.
+        // names, so the real service resolves that bucket's policy before it mints anything,
+        // and words the refusal for WHICH of the two conditions the object store answered:
+        // a bucket it holds that carries no policy is refused for the missing policy, which
+        // putting one on that bucket repairs, while an address resolving to no bucket at all
+        // is refused as an unusable destination. Either way the modelled
+        // `BadRequestException` carries the sentence the answer itself decides
+        // (`crate::state::sink_bucket`). Asked with no store guard held, and before anything
+        // is written, so a refused create persists nothing.
         let answered =
             crate::state::sink_bucket::sink_bucket_policy(ctx, &region, &destination).await;
-        if answered == crate::state::sink_bucket::SinkBucketPolicy::Unusable {
+        if let Some(refusal) = answered.refusal() {
             return Err(
                 CreateMediaConcatenationPipelineErrorModeled::BadRequestException(
-                    crate::state::bad_request(
-                        crate::state::sink_bucket::UNUSABLE_DESTINATION_MESSAGE.to_string(),
-                    ),
+                    crate::state::bad_request(refusal.to_string()),
                 )
                 .into(),
             );

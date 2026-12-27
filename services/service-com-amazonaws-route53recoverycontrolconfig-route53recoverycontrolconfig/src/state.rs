@@ -1635,7 +1635,11 @@ pub const NON_DEFAULT_CONTROL_PANEL_DEPENDENTS: &str = "non-default Control Pane
 /// The dependents a cluster or a control panel cannot be deleted while it still owns.
 pub const ROUTING_CONTROL_DEPENDENTS: &str = "Routing Controls";
 
-/// The dependents a control panel cannot be deleted while it still owns.
+/// The dependents a cluster, a control panel or a routing control cannot be deleted while
+/// the rules are still stored: the rules stored under the panel the delete addresses, the
+/// rules stored under any panel of the cluster it addresses — the default panel the
+/// cluster is removed together with included — and, for a routing control, the rules that
+/// still name it.
 pub const SAFETY_RULE_DEPENDENTS: &str = "Safety Rules";
 
 /// The `ValidationException$Message` for a create or rename whose name is already taken

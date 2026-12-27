@@ -1094,8 +1094,9 @@ struct RoleRow {
     refusal: Option<&'static str>,
 }
 
-/// The authorization table: one row per kind of destination whose write is decided on, with
-/// and without the grant that write takes, plus the kind whose write is decided on nothing.
+/// The authorization table: one row per kind of destination whose writes are decided on,
+/// with and without the grants those writes take — the Amazon S3 bucket, whose delivery takes
+/// `s3:PutObject` and `s3:ListBucket` together, under each half of that pair.
 fn role_rows() -> Vec<RoleRow> {
     vec![
         RoleRow {
@@ -1162,20 +1163,45 @@ fn role_rows() -> Vec<RoleRow> {
             refusal: Some("InvokeFunction"),
         },
         RoleRow {
-            // A bucket's write is an object-level call, so a role scoped to the objects it
-            // writes is not short of anything the bucket ARN can be held to: nothing of the
-            // kind can be shown, and the configuration is stored.
-            case: "a bucket, whose write is decided on nothing",
-            granted: None,
+            // Delivery to a bucket takes TWO calls — the record is written as an object
+            // INSIDE the bucket, and the bucket itself is addressed to do it — so a role
+            // holding only one of them reaches no record there.
+            case: "a bucket the role may put objects into and list",
+            granted: Some(("s3", &["PutObject", "ListBucket"])),
             on_destination: true,
             destination: BUCKET_DESTINATION,
             refusal: None,
+        },
+        RoleRow {
+            case: "a bucket the role may put objects into but not list",
+            granted: Some(("s3", &["PutObject"])),
+            on_destination: true,
+            destination: BUCKET_DESTINATION,
+            refusal: Some("ListBucket"),
+        },
+        RoleRow {
+            case: "a bucket the role is granted nothing on",
+            granted: None,
+            on_destination: true,
+            destination: BUCKET_DESTINATION,
+            refusal: Some("ListBucket"),
         },
     ]
 }
 
 /// Another queue, which is what a grant that names the WRONG resource names.
 const OTHER_DESTINATION: &str = "arn:aws:sqs:us-east-1:000000000000:other-records";
+
+/// What the refusal names the withheld call as having been made ON: the destination's own ARN
+/// for the kinds whose delivery is one call on that destination, and the SERVICE for an Amazon
+/// S3 bucket, whose delivery takes the bucket read and the object write together.
+fn refused_on(destination: &'static str) -> &'static str {
+    if destination == BUCKET_DESTINATION {
+        "S3"
+    } else {
+        destination
+    }
+}
 
 #[tokio::test]
 async fn a_destination_the_execution_role_may_not_write_is_refused() {
@@ -1238,8 +1264,8 @@ async fn a_destination_the_execution_role_may_not_write_is_refused() {
         );
         // The ONE spelling of this error class in the test tree
         // (`tests/all/event_source_mapping_role_access.rs`), rendered on what the call would
-        // have been made ON: the destination the request named.
-        let expected = call_refusal(withheld, row.destination);
+        // have been made ON ([`refused_on`]).
+        let expected = call_refusal(withheld, refused_on(row.destination));
         let message = answer
             .string("message")
             .or_else(|| answer.string("Message"))
@@ -1344,7 +1370,7 @@ struct SentenceRow {
 /// ARN through whatever it is.
 ///
 /// The kinds are the ones `DestinationConfig` documents (see [`QUEUE_DESTINATION`]) less the
-/// Amazon S3 bucket, whose write is an object-level call and so is decided on nothing.
+/// Amazon S3 bucket, whose own pair of calls the table above covers.
 fn sentence_rows() -> [SentenceRow; 8] {
     [
         SentenceRow {

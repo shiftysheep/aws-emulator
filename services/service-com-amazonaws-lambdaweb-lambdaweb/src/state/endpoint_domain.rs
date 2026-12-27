@@ -1,252 +1,94 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The DOMAIN NAME a web function endpoint is published under: the value every endpoint
-//! reader reports as `domainName`.
+//! The ADDRESS a web function endpoint is published under: the value every endpoint reader
+//! reports as `domainName`.
 //!
-//! RULE: `domainName` is a DNS NAME — "the domain name assigned to the endpoint", modelled
-//! `@length(4..256)` and `@pattern("^([a-z0-9-]+\.)+[a-z]+$")` (source:
-//! `smithy_query(query="shape", shape="DomainName")`, targeted by
-//! `FunctionEndpointSummary$domainName`, `RegionalEndpoint$domainName` and the three
-//! endpoint responses' own member). A dotted name of that form carries no port and no `:`,
-//! so the `host:port` of a socket is not a value the member admits however the environment
-//! assigns the host and the port: a client that builds `https://<domainName>/…` out of one
-//! gets a malformed URL, and client-side validation of the modelled pattern rejects it.
+//! RULE: `domainName` is "the domain name assigned to the endpoint" (source:
+//! `smithy_query(query="shape", shape="DomainName,FunctionEndpointSummary")`, targeted by
+//! `FunctionEndpointSummary$domainName`, `RegionalEndpoint$domainName` and the three endpoint
+//! responses' own member), and that address is the WHOLE DATA PLANE of the endpoint: a client
+//! reads it off the endpoint and issues its HTTP request to it. A published address is
+//! therefore an address A CLIENT DIALS AS GIVEN, so it has to lead back to this emulator — the
+//! `host:port` of the listener the core opened for this very endpoint
+//! ([`super::endpoint_plane`]), read through the tree's one reading of what a service publishes
+//! for a resource served on a listener of its own
+//! (`service_common::data_plane_addressing::published_listener_authority_reached_at`).
 //!
-//! So the name is COMPOSED here, from the identity of the endpoint it names — the endpoint,
-//! its web function, the Region and this service's own label — under a zone this emulator
-//! may announce a name of its own in
-//! (`service_common::data_plane_addressing::announced_zone_of_authority`, the tree's one
-//! reading of that question, which answers the zone RFC 6761 reserves for the loopback
-//! interface for an address that names no zone of its own). A name in the zone AWS serves
-//! its own endpoints in is never announced: it resolves nowhere near this process or, worse,
-//! at genuine infrastructure.
+//! A name in the zone AWS publishes its own endpoints in, and a name this service composed in
+//! any other zone, is NOT published: nothing on the machine this emulator runs on resolves
+//! either, so a client that followed one reaches no endpoint at all and cannot discover that
+//! from the control plane, which reports the endpoint `Active`. The modelled `@pattern` on
+//! `DomainName` describes the public DNS name AWS assigns in a zone it serves; this emulator
+//! serves no such zone, and a value matching that pattern that resolves nowhere is not a
+//! domain name assigned to anything. The member carries the address the endpoint ANSWERS at,
+//! which is what the member is read for.
 //!
-//! The PORT the endpoint's own listener answers on is carried OUTSIDE this member, where a
-//! dotted name cannot hold it: the address is kept on the stored endpoint record
-//! ([`super::Endpoint::published_authority`]) and in the engine-wide registers of what
-//! answers where (`service_common::published_data_planes`,
-//! `service_common::dialable_data_planes` — see [`super::endpoint_plane`]), so a client
-//! inside this emulator that is handed the published name reaches the endpoint's own
-//! handler, and the name resolves to the interface that listener is bound on.
+//! The port is part of that address: one listener per endpoint, so the address identifies the
+//! endpoint on its own and a client appends nothing but its own path to it.
 
-use ::service_common::data_plane_addressing::{
-    announced_zone_of_authority, dns_label, reached_emulator_endpoint, served_endpoint_authority,
-    LOOPBACK_ZONE,
-};
+use ::service_common::data_plane_addressing::{addressed_port, host_only, names_the_loopback_interface};
 
-/// The label naming THIS API inside a published endpoint host, which is this service's own
-/// ARN namespace and signing name ([`super::ARN_NAMESPACE`]).
-const SERVICE_LABEL: &str = super::ARN_NAMESPACE;
-
-/// The label a name whose own part of the host folds to nothing falls back to, so a
-/// published name is always a name of the modelled form.
-const EMPTY_LABEL: &str = "x";
-
-/// The fewest characters the modelled `DomainName` admits.
-const MIN_DOMAIN_NAME_LENGTH: usize = 4;
-
-/// The most characters the modelled `DomainName` admits.
-const MAX_DOMAIN_NAME_LENGTH: usize = 256;
-
-/// The `domainName` the endpoint `endpoint_name` of the web function `function_name` in
-/// `region` is published under: `<endpoint>.<function>.<region>.lambda.<zone>`, with `zone`
-/// the zone this emulator may announce a name of its own in.
+/// Whether `value` is an address this emulator SERVES an endpoint at: a `host:port` whose host
+/// names an interface the core binds its listeners on and whose port is a port a client dials.
 ///
-/// Every part a caller supplies is folded to ONE DNS label
-/// (`service_common::data_plane_addressing::dns_label`), so a name carrying a character no
-/// label holds cannot make the published value name an authority or a path the caller chose.
-/// A composed name the modelled pattern would not admit — which is what a zone of a shape no
-/// DNS name has would make — is published under the loopback zone instead, so the member
-/// always carries a value of the modelled form.
+/// The predicate a published `domainName` is held to — the half of the rule that can be decided
+/// from the value alone. The host is read through the tree's one reading of which hosts name
+/// the interface the core binds on
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`), which is where every
+/// listener of this emulator is opened unless the operator named another address.
 #[must_use]
-pub fn endpoint_domain_name(
-    parts: &::http::request::Parts,
-    served_base: &str,
-    region: &str,
-    function_name: &str,
-    endpoint_name: &str,
-) -> String {
-    let zone = emulator_authority(parts, served_base)
-        .as_deref()
-        .map_or_else(|| LOOPBACK_ZONE.to_string(), announced_zone_of_authority);
-    let composed = composed_domain_name(&zone, region, function_name, endpoint_name);
-    match is_a_modelled_domain_name(&composed) {
-        true => composed,
-        false => composed_domain_name(LOOPBACK_ZONE, region, function_name, endpoint_name),
-    }
-}
-
-/// The address this emulator answers on for the client that made this request: the
-/// emulator's own endpoint the request reached, else the address this process is served at,
-/// and `None` for a request that addressed one of AWS's own hosts on an emulator served on
-/// no port at all — which has no address of its own to read a zone off.
-fn emulator_authority(parts: &::http::request::Parts, served_base: &str) -> Option<String> {
-    reached_emulator_endpoint(
-        &parts.uri.to_string(),
-        parts
-            .headers
-            .get(::http::header::HOST)
-            .and_then(|value| value.to_str().ok()),
-    )
-    .or_else(|| served_endpoint_authority(served_base))
-}
-
-/// The name itself, from the parts it is composed of: one label each for the endpoint, its
-/// function and the Region, then this service's own label and the zone.
-fn composed_domain_name(
-    zone: &str,
-    region: &str,
-    function_name: &str,
-    endpoint_name: &str,
-) -> String {
-    format!(
-        "{}.{}.{}.{SERVICE_LABEL}.{zone}",
-        label(endpoint_name),
-        label(function_name),
-        label(region)
-    )
-}
-
-/// `value` as one DNS label, and [`EMPTY_LABEL`] where it folds to nothing.
-fn label(value: &str) -> String {
-    let folded = dns_label(value);
-    match folded.is_empty() {
-        true => EMPTY_LABEL.to_string(),
-        false => folded,
-    }
-}
-
-/// Whether `value` is a value the modelled `DomainName` admits: within its length bound, and
-/// matching its pattern `^([a-z0-9-]+\.)+[a-z]+$` — one or more labels of lowercase letters,
-/// digits and hyphens, each followed by a dot, and a final label of lowercase letters alone.
-#[must_use]
-pub fn is_a_modelled_domain_name(value: &str) -> bool {
-    let length = value.chars().count();
-    if !(MIN_DOMAIN_NAME_LENGTH..=MAX_DOMAIN_NAME_LENGTH).contains(&length) {
-        return false;
-    }
-    let mut labels = value.split('.');
-    let Some(last) = labels.next_back() else {
+pub fn is_a_served_endpoint_address(value: &str) -> bool {
+    let Some(port) = addressed_port(Some(value)) else {
         return false;
     };
-    let leading: Vec<&str> = labels.collect();
-    !leading.is_empty()
-        && leading.iter().all(|label| {
-            !label.is_empty()
-                && label
-                    .chars()
-                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
-        })
-        && !last.is_empty()
-        && last.chars().all(|character| character.is_ascii_lowercase())
+    if !(1..=i32::from(u16::MAX)).contains(&port) {
+        return false;
+    }
+    let host = host_only(value);
+    !host.is_empty() && names_the_loopback_interface(host)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A request as it reaches this service, carrying the `Host` a client stated.
-    fn addressed(host: Option<&str>) -> ::http::request::Parts {
-        let mut builder = ::http::Request::builder().method("PUT").uri("/web-functions");
-        if let Some(host) = host {
-            builder = builder.header(::http::header::HOST, host);
-        }
-        builder
-            .body(())
-            .expect("the request is well formed")
-            .into_parts()
-            .0
-    }
-
-    /// RULE: the `domainName` an endpoint is published under is a DNS name the modelled
-    /// `DomainName` admits — never a `host:port` — and it names the endpoint it was composed
-    /// for, so two endpoints are published under two names.
+    /// RULE: the value a web function endpoint publishes as its `domainName` is an address this
+    /// emulator answers at — a host naming the interface the core binds on, and the port of the
+    /// endpoint's own listener — so a value naming any other host, or no port at all, is not one
+    /// this service publishes.
     ///
-    /// The rows span what the composition generalises over: the address the request reached
-    /// this emulator at (a loopback literal with a port, a bracketed IPv6 one, a name, a host
-    /// of AWS's own, none at all), the Region, and the names a caller may write (hyphens,
-    /// underscores, upper case, the longest a function name may be).
+    /// The rows span what the reading generalises over: the address forms a core listener is
+    /// published at (an IPv4 literal, a bracketed IPv6 one, the loopback name, a name under the
+    /// loopback zone), the case a host is written in, a host of AWS's own, a public name of the
+    /// shape AWS assigns, a host naming no interface of this machine, an address carrying no
+    /// port, and the port bounds with one value past each of them.
     #[test]
-    fn a_published_endpoint_domain_name_is_a_dns_name_the_model_admits() {
-        let longest = "f".repeat(super::super::FUNCTION_NAME_MAX_CHARS);
-        // (case, the Host the request carried, region, function, endpoint)
-        let rows: Vec<(&str, Option<&str>, &str, &str, &str)> = vec![
-            ("a loopback address with a port", Some("127.0.0.1:9297"), "us-west-2", "orders", "prod"),
-            ("a bracketed IPv6 address", Some("[::1]:9297"), "us-east-1", "orders", "prod"),
-            ("a named host", Some("emulator.example.com:9297"), "eu-west-1", "orders", "prod"),
-            ("a host of AWS's own", Some("lambda.us-west-2.amazonaws.com"), "us-west-2", "orders", "prod"),
-            ("no host at all", None, "us-west-2", "orders", "prod"),
-            ("a name carrying an underscore", Some("localhost:9297"), "us-west-2", "my_fn", "my_ep"),
-            ("a name in upper case", Some("localhost:9297"), "ap-south-1", "Orders", "Prod"),
-            ("the longest function name", Some("localhost:9297"), "us-west-2", longest.as_str(), "prod"),
-        ];
-        let mut published: Vec<(&str, String)> = Vec::new();
-        for (case, host, region, function, endpoint) in &rows {
-            let name = endpoint_domain_name(&addressed(*host), "https://127.0.0.1:9297", region, function, endpoint);
-            assert!(
-                is_a_modelled_domain_name(&name),
-                "case {case:?}: expected a DomainName matching ^([a-z0-9-]+\\.)+[a-z]+$, got {name:?}"
-            );
-            assert!(
-                !name.contains(':'),
-                "case {case:?}: expected no port in the published name, got {name:?}"
-            );
-            published.push((case, name));
-        }
-        // The name identifies the endpoint it was composed for: the rows that differ in the
-        // endpoint, the function or the Region are published under different names.
-        for (index, (case, name)) in published.iter().enumerate() {
-            let shared = published
-                .iter()
-                .enumerate()
-                .filter(|(other, (_case, published))| *other != index && published == name)
-                .count();
-            let expected = rows
-                .iter()
-                .filter(|(other_case, _host, region, function, endpoint)| {
-                    other_case != case
-                        && (*region, *function, *endpoint)
-                            == (rows[index].2, rows[index].3, rows[index].4)
-                })
-                .count();
-            assert_eq!(
-                shared, expected,
-                "case {case:?}: expected {name:?} to be shared by {expected} other rows, got \
-                 {shared}"
-            );
-        }
-    }
-
-    /// RULE: the predicate the composition is held to is the MODEL's own — the length bound
-    /// and the pattern — so a value outside either is not one this service publishes.
-    ///
-    /// The rows span what the pattern decides: a well-formed name, a name of one label, one
-    /// carrying a port, an empty label, an upper-case label, a final label carrying a digit,
-    /// and the length bounds with one value past each of them.
-    #[test]
-    fn the_modelled_domain_name_predicate_is_the_models_own() {
-        let shortest = "a.b";
-        let longest = format!("{}.localhost", "a".repeat(MAX_DOMAIN_NAME_LENGTH - 10));
-        let too_long = format!("{}.localhost", "a".repeat(MAX_DOMAIN_NAME_LENGTH - 9));
-        // (case, the value, whether the model admits it)
+    fn a_published_endpoint_address_is_one_this_emulator_answers_at() {
+        // (case, the value, whether this emulator serves an endpoint at it)
         let rows: &[(&str, &str, bool)] = &[
-            ("a published endpoint name", "prod.orders.us-west-2.lambda.localhost", true),
-            ("the shortest admissible name", "a.bc", true),
-            ("one label short of the bound", shortest, false),
-            ("one label alone", "localhost", false),
-            ("a host:port authority", "127.0.0.1:43179", false),
-            ("an empty label", "prod..localhost", false),
-            ("an upper-case label", "Prod.localhost", false),
-            ("a final label carrying a digit", "prod.local2", false),
-            ("the longest admissible name", longest.as_str(), true),
-            ("one character past the bound", too_long.as_str(), false),
+            ("a loopback listener", "127.0.0.1:38001", true),
+            ("another loopback address", "127.0.0.2:38001", true),
+            ("a bracketed IPv6 listener", "[::1]:40127", true),
+            ("the loopback name with a port", "localhost:8443", true),
+            ("a name under the loopback zone", "ep.orders.us-west-2.lambda.localhost:8443", true),
+            ("the loopback name in another case", "LOCALHOST:8443", true),
+            ("the highest port", "127.0.0.1:65535", true),
+            ("the lowest port", "127.0.0.1:1", true),
+            ("a port past the highest", "127.0.0.1:65536", false),
+            ("no port at all", "127.0.0.1", false),
+            ("a dotted name carrying no port", "ep.orders.us-west-2.lambda.localhost", false),
+            ("the public name AWS assigns", "30a3d3b458495b83c7b222404a451600.lambda-web.us-west-2.on.aws", false),
+            ("a host of AWS's own with a port", "lambda.us-west-2.amazonaws.com:443", false),
+            ("a routable host", "10.0.0.1:38001", false),
+            ("a port with no host", ":38001", false),
             ("nothing at all", "", false),
         ];
-        for (case, value, admitted) in rows {
-            let decided = is_a_modelled_domain_name(value);
+        for (case, value, served) in rows {
+            let decided = is_a_served_endpoint_address(value);
             assert_eq!(
-                decided, *admitted,
-                "case {case:?}: expected the model to admit {value:?} {admitted}, got {decided}"
+                decided, *served,
+                "case {case:?}: expected {value:?} to be an address this emulator serves \
+                 {served}, got {decided}"
             );
         }
     }

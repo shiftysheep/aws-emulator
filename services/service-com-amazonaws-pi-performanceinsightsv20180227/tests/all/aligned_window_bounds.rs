@@ -3,16 +3,17 @@
 //! The ALIGNED WINDOW the time-series operations report, end to end over the
 //! wire.
 //!
-//! RULE under test: the two bounds have different drivers. `AlignedStartTime` is
-//! the requested `StartTime` floored to the effective period, as its own
-//! documentation states. `AlignedEndTime` is not a function of the requested
-//! `EndTime` at all: Performance Insights reports through the latest period
-//! boundary it holds a measurement for, which is the END of the period the
-//! service's own clock is inside (measured from the Unix epoch) — so it can land
-//! either side of the requested end, it never reaches a period the clock has not
-//! entered, and no data point is reported for one either. The period the clock IS
-//! inside is reported, with what has been measured in it so far, which is what
-//! lets a client read back load its own session has just driven.
+//! RULE under test: both bounds are the REQUESTED window aligned outward to
+//! granular boundaries measured from the Unix epoch. `AlignedStartTime` is the
+//! requested `StartTime` floored to the effective period ("AlignedStartTime will
+//! be less than or equal to the value of the user-specified StartTime") and
+//! `AlignedEndTime` is the requested `EndTime` raised to the next boundary
+//! ("AlignedEndTime will be greater than or equal to the value of the
+//! user-specified Endtime"). What the service's own clock bounds is the SERIES
+//! over that window: it never reaches a period the clock has not entered, and no
+//! data point is reported for one either. The period the clock IS inside is
+//! reported, with what has been measured in it so far, which is what lets a
+//! client read back load its own session has just driven.
 //!
 //! The rows span what the rule generalises over: every documented
 //! `PeriodInSeconds`, and requested ends in the past, inside the current period,
@@ -63,14 +64,6 @@ fn ceil_to(seconds: i64, period: i64) -> i64 {
 /// Unix epoch: the boundary the service reports metrics through.
 fn through(seconds: i64, period: i64) -> i64 {
     floor_to(seconds, period) + period
-}
-
-/// The `AlignedEndTime` values a call made between `before` and `after` may
-/// report at `period`: the end of the period the service's clock was inside.
-fn end_candidates(before: i64, after: i64, period: i64) -> Vec<i64> {
-    let mut candidates = vec![through(before, period), through(after, period)];
-    candidates.dedup();
-    candidates
 }
 
 fn metrics_input(start: i64, end: i64, period: i64) -> Value {
@@ -144,11 +137,11 @@ const PLACEMENTS: &[Placement] = &[
     },
 ];
 
-/// RULE: `AlignedEndTime` is the end of the period the service's clock is inside,
-/// whatever the request asked to stop at; `AlignedStartTime` is the requested
-/// start floored to the same period.
+/// RULE: `AlignedEndTime` is the requested `EndTime` raised to the next period
+/// boundary, so it is never before the end the caller asked for;
+/// `AlignedStartTime` is the requested start floored to the same period.
 #[tokio::test]
-async fn the_end_bound_is_the_clocks_own_period_not_the_requested_end() {
+async fn the_window_bounds_are_the_requested_ones_aligned_outward() {
     let emulator = emulator();
 
     for placement in PLACEMENTS {
@@ -169,7 +162,6 @@ async fn the_end_bound_is_the_clocks_own_period_not_the_requested_end() {
             let case = format!("{} / period={period}", placement.case);
 
             let answer = call(&emulator, "GetResourceMetrics", metrics_input(start, end, period)).await;
-            let after = unix_now();
             assert_eq!(
                 answer.status, 200,
                 "case {case}: expected 200, got {} {:?}",
@@ -185,31 +177,19 @@ async fn the_end_bound_is_the_clocks_own_period_not_the_requested_end() {
                 "case {case}: expected AlignedStartTime at the {period}s boundary at or before \
                  StartTime {start}, got {aligned_start}"
             );
-            let candidates = end_candidates(before, after, period);
-            assert!(
-                candidates.contains(&aligned_end),
-                "case {case}: expected AlignedEndTime to be the end of the {period}s period the \
-                 clock is inside ({candidates:?}), got {aligned_end}; the requested EndTime \
-                 {end} is not the driver of this value"
+            assert_eq!(
+                aligned_end,
+                ceil_to(end, period),
+                "case {case}: expected AlignedEndTime at the {period}s boundary at or after \
+                 EndTime {end}, got {aligned_end}"
             );
-            // Never a period the clock has not entered, however far ahead the
-            // caller asked the window to stop.
+            // The documented guarantee the bound carries, which holds however far
+            // ahead of or behind the clock the caller asked the window to stop.
             assert!(
-                aligned_end <= through(after, period),
-                "case {case}: expected an end bound no further out than the period the clock \
-                 {after} is inside, got {aligned_end}"
+                aligned_end >= end,
+                "case {case}: expected an end bound at or after the requested EndTime {end}, \
+                 got {aligned_end}"
             );
-            // And never the requested end rounded UP, which is the defect this
-            // row of the table is shaped to catch.
-            let ceilinged = ceil_to(end, period);
-            if ceilinged > through(after, period) {
-                assert_ne!(
-                    aligned_end, ceilinged,
-                    "case {case}: expected the end bound NOT to be the requested EndTime \
-                     ceilinged to {ceilinged}, which is past the period the clock {after} is \
-                     inside"
-                );
-            }
         }
     }
 }
@@ -240,7 +220,6 @@ async fn the_dimension_key_window_reports_the_same_end_bound() {
                 dimension_keys_input(start, end, period),
             )
             .await;
-            let after = unix_now();
             assert_eq!(
                 answer.status, 200,
                 "case {case}: expected 200, got {} {:?}",
@@ -255,11 +234,11 @@ async fn the_dimension_key_window_reports_the_same_end_bound() {
                 "case {case}: expected AlignedStartTime at the {period}s boundary at or before \
                  StartTime {start}, got {aligned_start}"
             );
-            let candidates = end_candidates(before, after, period);
-            assert!(
-                candidates.contains(&aligned_end),
-                "case {case}: expected AlignedEndTime to be the end of the {period}s period the \
-                 clock is inside ({candidates:?}), got {aligned_end}"
+            assert_eq!(
+                aligned_end,
+                ceil_to(end, period),
+                "case {case}: expected AlignedEndTime at the {period}s boundary at or after \
+                 EndTime {end}, got {aligned_end}"
             );
         }
     }

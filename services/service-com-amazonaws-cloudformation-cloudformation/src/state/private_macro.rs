@@ -351,7 +351,10 @@ pub fn start<Eng: Send + Sync + 'static>(
             else {
                 return;
             };
-            let body = change_set.template_body.clone();
+            // The document the macros are performed over is the one the creation spliced:
+            // the submitted body with its `AWS::Include` snippets in it, which is what a
+            // macro is handed ([`StoredChangeSet::included_body`]).
+            let body = change_set.included_body().to_string();
             match change_set.pending_macros.as_mut() {
                 Some(pending) if !pending.started => {
                     pending.started = true;

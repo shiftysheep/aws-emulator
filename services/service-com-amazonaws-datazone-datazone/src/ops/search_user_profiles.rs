@@ -238,22 +238,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
         let _ = ctx;
 
-        // `userType` targets an enum SHAPE, whose member set the request walk does not
-        // check, so the members the model declares are checked here rather than taken: a
-        // search for an identity system DataZone has none of is bad input, and this
-        // operation models `ValidationException` for exactly that.
-        if !USER_SEARCH_TYPE_VALUES.contains(&input.user_type.as_str()) {
-            return Err(SearchUserProfilesErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "userType must be one of {}",
-                        USER_SEARCH_TYPE_VALUES.join(", ")
-                    ),
-                },
-            )
-            .into());
-        }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             SearchUserProfilesErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -267,11 +251,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Authorization comes FIRST, before this handler inspects anything else the
         // request carries: a DataZone permission is held on a domain, so a caller holds
         // none on an identifier this store serves no domain for, and the search is denied
-        // before any pagination token is decoded or any profile looked up.
+        // before any member of the request is judged, any pagination token is decoded or any
+        // profile looked up.
         if !store.authorizes_domain(&input.domain_identifier) {
             return Err(SearchUserProfilesErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // `userType` targets an enum SHAPE, whose member set the request walk does not
+        // check, so the members the model declares are checked here rather than taken: a
+        // search for an identity system DataZone has none of is bad input, and this
+        // operation models `ValidationException` for exactly that.
+        if !USER_SEARCH_TYPE_VALUES.contains(&input.user_type.as_str()) {
+            return Err(SearchUserProfilesErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "userType must be one of {}",
+                        USER_SEARCH_TYPE_VALUES.join(", ")
+                    ),
                 },
             )
             .into());

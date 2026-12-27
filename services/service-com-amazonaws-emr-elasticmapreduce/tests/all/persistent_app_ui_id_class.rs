@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 
 use crate::input_refusals::error_message;
 use crate::job_flow_lifecycle::{assert_refused, kept_alive_request, Emr};
+use crate::refusal_messages::wrapped_request_id;
 
 /// The request-validation envelope's `__type`: the layer that answers for a value no id of
 /// the member it came in on could be.
@@ -503,4 +504,209 @@ async fn the_two_persistent_app_ui_reads_answer_one_unknown_id_in_their_own_erro
         answered["PresignedURLReady"].as_bool().is_some(),
         "the held id must be answered for its readiness rather than refused, got {answered}"
     );
+}
+
+/// The whole sentence the backend that serves this surface refuses an id it resolves no user
+/// interface for with: the statement that names the id, followed by that backend's own service
+/// detail — its name, the wire fields of the error it raised, and the request id of the
+/// RESPONSE carrying it.
+fn does_not_exist(id: &str, request_id: &str) -> String {
+    format!(
+        "PersistentAppUI with ID '{id}' does not exist (Service: EMRProfilers; Status Code: \
+         400; Error Code: InvalidRequestException; Request ID: {request_id}; Proxy: null)"
+    )
+}
+
+/// What the presigned-URL read must answer one row with.
+enum Refusal {
+    /// The WHOLE sentence, which carries nothing of the call in it.
+    Stated(String),
+    /// The backend's does-not-exist sentence for this id, whose request id is the one that
+    /// response reports and so is read off the answer ([`does_not_exist`]).
+    DoesNotExist(String),
+}
+
+/// One row: what it shows, the request it sends, and the refusal class and sentence it must be
+/// answered with.
+struct Case {
+    what: String,
+    request: Value,
+    code: &'static str,
+    refusal: Refusal,
+}
+
+/// A row refused with a sentence that is fixed text alone.
+fn stated(what: String, request: Value, code: &'static str, sentence: &str) -> Case {
+    Case {
+        what,
+        request,
+        code,
+        refusal: Refusal::Stated(sentence.to_string()),
+    }
+}
+
+/// THE RULE, pinned on the WHOLE sentence of each class: a presigned-URL read is refused for
+/// the first thing the request got wrong, and the three things it can get wrong are three
+/// different refusal CLASSES, each stated in its own words:
+///
+/// 1. a member the REQUEST itself got wrong — an interface type the model does not declare, or
+///    none at all — names no interface whatever the account holds, and is refused ahead of the
+///    id in the request-validation class with that member's own fixed sentence;
+/// 2. a value outside the class of ids this service MINTS — wider than the widest id it serves,
+///    or carrying a character no minted id is drawn from — names no resource it could ever
+///    hold, and is refused in the same class, naming the member as a validator member path
+///    spells it and quoting the value under the prefix this surface judges such an id as;
+/// 3. a value of that class the account holds no interface under is a resource that does not
+///    exist, which the backend serving this surface answers under the operation's own modelled
+///    client error: its does-not-exist sentence naming the id the request sent, inside its own
+///    service detail, whose request id is this response's — freshly minted per call, so no two
+///    refusals are named by one id.
+///
+/// The rows span what the rule generalises over: which half of the request is wrong (the
+/// interface type, the id's characters, the id's width, the id's form), the width each side of
+/// the widest id the surface serves and of the width it mints, the characters that put a value
+/// outside the minted class, each declared interface type, and the application selector at its
+/// modelled maximum, past it, and carrying a character its `@pattern` does not admit.
+#[tokio::test]
+async fn the_presigned_url_read_states_each_of_its_three_refusals_whole() {
+    let emr = Emr::new();
+    let minted_width = id_of_length("p-", MINTED_PERSISTENT_APP_UI_ID_WIDTH);
+
+    let mut rows: Vec<Case> = Vec::new();
+
+    // 1. The member the request itself got wrong, answered for ahead of the id.
+    rows.push(stated(
+        "no interface type at all".to_string(),
+        json!({ "PersistentAppUIId": &minted_width }),
+        REQUEST_VALIDATION,
+        "PersistentAppUIType is not valid.",
+    ));
+    for outside in ["SPARK", "shs", "SHS "] {
+        rows.push(stated(
+            format!("the interface type {outside:?}, which the model does not declare"),
+            json!({ "PersistentAppUIId": &minted_width, "PersistentAppUIType": outside }),
+            REQUEST_VALIDATION,
+            "PersistentAppUIType is not valid.",
+        ));
+    }
+
+    // 2a. A value outside the minted class by its WIDTH: one character past the widest id this
+    // surface serves, and the modelled `@length` maximum and one past it.
+    for width in [
+        LONGEST_PERSISTENT_APP_UI_ID + 1,
+        XML_STRING_MAX_LEN_256,
+        XML_STRING_MAX_LEN_256 + 1,
+    ] {
+        let id = id_of_length("p-", width);
+        let quoted = format!("j-{}", &id["p-".len()..]);
+        rows.push(stated(
+            format!("a {width}-character id"),
+            json!({ "PersistentAppUIId": &id, "PersistentAppUIType": "SHS" }),
+            REQUEST_VALIDATION,
+            &format!("persistentAppUIId '{quoted}' is not valid."),
+        ));
+    }
+    // 2b. And by its CHARACTERS, each appended to an id of the width this surface mints.
+    for outside in OUTSIDE_THE_CLASS {
+        let id = format!("{minted_width}{outside}");
+        let quoted = format!("j-{}", &id["p-".len()..]);
+        rows.push(stated(
+            format!("a minted-width id carrying {outside:?}"),
+            json!({ "PersistentAppUIId": &id, "PersistentAppUIType": "SHS" }),
+            REQUEST_VALIDATION,
+            &format!("persistentAppUIId '{quoted}' is not valid."),
+        ));
+    }
+    // 2c. And by its FORM: a value of admitted characters and width that is no id this surface
+    // could have minted, which the backend names by the profiler such an id identifies.
+    for malformed in ["p-", "p-z1y2x3w4v5u6t", "x-Z1Y2X3W4V5U6T", "P-Z1Y2X3W4V5U6T"] {
+        rows.push(stated(
+            format!("the id {malformed:?}, which is no id of the minted form"),
+            json!({ "PersistentAppUIId": malformed, "PersistentAppUIType": "SHS" }),
+            REQUEST_VALIDATION,
+            "ProfilerId is not valid.",
+        ));
+    }
+
+    // 3. An id OF that class the account holds no interface under, at every width the class
+    // admits and under every declared interface type.
+    for width in [3, MINTED_PERSISTENT_APP_UI_ID_WIDTH, 16, LONGEST_PERSISTENT_APP_UI_ID] {
+        let id = id_of_length("p-", width);
+        rows.push(Case {
+            what: format!("a {width}-character id no account minted"),
+            request: json!({ "PersistentAppUIId": &id, "PersistentAppUIType": "SHS" }),
+            code: SERVICE_ERROR,
+            refusal: Refusal::DoesNotExist(id),
+        });
+    }
+    for ui_type in PERSISTENT_APP_UI_TYPES {
+        rows.push(Case {
+            what: format!("an unknown id under the interface type {ui_type}"),
+            request: json!({ "PersistentAppUIId": &minted_width, "PersistentAppUIType": ui_type }),
+            code: SERVICE_ERROR,
+            refusal: Refusal::DoesNotExist(minted_width.clone()),
+        });
+    }
+    // The lookup precedes every member the request carries beside the id, so an application
+    // selector at its modelled maximum, past it, or carrying a character its `@pattern` does
+    // not admit leaves that refusal exactly where it is.
+    for (what, application) in [
+        (
+            "an application selector at its modelled maximum",
+            "a".repeat(XML_STRING_MAX_LEN_256),
+        ),
+        (
+            "an application selector past its modelled maximum",
+            "a".repeat(XML_STRING_MAX_LEN_256 + 1),
+        ),
+        (
+            "an application selector carrying a control character",
+            "application_1700000000000_0001\u{2}".to_string(),
+        ),
+    ] {
+        rows.push(Case {
+            what: format!("an unknown id with {what}"),
+            request: json!({
+                "PersistentAppUIId": &minted_width,
+                "PersistentAppUIType": "SHS",
+                "ApplicationId": application,
+            }),
+            code: SERVICE_ERROR,
+            refusal: Refusal::DoesNotExist(minted_width.clone()),
+        });
+    }
+
+    let mut stated_request_ids: Vec<String> = Vec::new();
+    for Case {
+        what,
+        request,
+        code,
+        refusal,
+    } in rows
+    {
+        let case = format!("GetPersistentAppUIPresignedURL with {what}");
+        let (status, payload) = emr.call("GetPersistentAppUIPresignedURL", request).await;
+        assert_refused(&case, status, &payload, code);
+        let said = error_message(&payload);
+        match refusal {
+            Refusal::Stated(sentence) => assert_eq!(
+                said, sentence,
+                "case {case:?}: expected the refusal to state {sentence:?}, got {payload}"
+            ),
+            Refusal::DoesNotExist(id) => {
+                let request_id = wrapped_request_id(&case, &said);
+                assert_eq!(
+                    said,
+                    does_not_exist(&id, &request_id),
+                    "case {case:?}: expected the backend's does-not-exist refusal, got {payload}"
+                );
+                assert!(
+                    !stated_request_ids.contains(&request_id),
+                    "case {case:?}: each refusal is named by its own request, got the \
+                     already-stated {request_id:?}"
+                );
+                stated_request_ids.push(request_id);
+            }
+        }
+    }
 }

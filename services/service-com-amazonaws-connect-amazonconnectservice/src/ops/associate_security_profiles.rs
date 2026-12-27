@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateSecurityProfiles
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateSecurityProfiles`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateSecurityProfiles::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associates security profiles of an instance with one ENTITY of it — a user of the instance
+//! or an AI agent of another service, as the modelled `EntityType` names the two kinds. The
+//! association is where the KIND of entity keeps it
+//! ([`crate::state::InstanceRecord::associate_security_profiles`]): a user's profiles are the
+//! ones its own record holds, which is what `DescribeUser` reports, and an AI agent's are kept
+//! beside the instance, which is what `DeleteSecurityProfile` reports a profile as in use by.
+//! The entities one instance keeps associations for are bounded
+//! ([`crate::state::AI_AGENT_ASSOCIATIONS_PER_INSTANCE_QUOTA`]), because the `EntityArn` they are
+//! keyed by is a value the caller chooses.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +178,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateSecurityProfiles` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateSecurityProfilesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let profiles = crate::state::associated_security_profile_ids(&input.security_profiles);
+        // The request's two entity members describe ONE entity, so they are held to agreeing
+        // BEFORE any state is resolved (`crate::state::entity_arn_is_of_type`): an `EntityArn`
+        // naming a resource of another kind than the `EntityType` beside it is a request this
+        // service cannot read as an entity at all, whatever the store holds.
+        if !crate::state::entity_arn_is_of_type(&input.entity_type, &input.entity_arn) {
+            return Err(
+                AssociateSecurityProfilesErrorModeled::InvalidParameterException(
+                    crate::state::invalid_entity_type(),
+                )
+                .into(),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateSecurityProfilesErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The instance is the CONTAINER both the profiles and a user entity live in, so an
+        // identifier this account does not hold keeps the service's fixed not-found sentence.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            AssociateSecurityProfilesErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        // Every profile the request named has to be one this instance holds: an association
+        // written for a profile nothing holds would be read back as an entity holding a profile
+        // that does not exist. The refusal is the security-profile plane's own, naming the first
+        // identifier that did not resolve and the instance it was looked for in.
+        if let Some(missing) = profiles
+            .iter()
+            .find(|id| !instance.security_profiles.contains_key(id.as_str()))
+        {
+            return Err(
+                AssociateSecurityProfilesErrorModeled::ResourceNotFoundException(
+                    crate::state::security_profile_not_found(missing, &input.instance_id),
+                )
+                .into(),
+            );
+        }
+        // The ENTITY the profiles are associated with, resolved as its kind is: a user of this
+        // instance by its own ARN, and an AI agent by the ARN the request carried, which belongs
+        // to another service and which this service's model gives it no way to resolve.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateSecurityProfiles"))
+        // The store is bounded: an `EntityArn` is a value the CALLER chooses, so an association
+        // that would take this instance past the entities it keeps associations for
+        // (`crate::state::AI_AGENT_ASSOCIATIONS_PER_INSTANCE_QUOTA`) is refused in this service's
+        // one sentence for an exceeded limit — under the modelled 400 this operation declares,
+        // since its model declares no `LimitExceededException`
+        // (`crate::state::limit_exceeded_request`).
+        if instance
+            .security_profile_association_is_past_quota(&input.entity_type, &input.entity_arn)
+        {
+            return Err(
+                AssociateSecurityProfilesErrorModeled::InvalidRequestException(
+                    crate::state::limit_exceeded_request(),
+                )
+                .into(),
+            );
+        }
+        let resolved = instance.associate_security_profiles(
+            &input.entity_type,
+            &input.entity_arn,
+            profiles.iter().map(String::as_str),
+        );
+        if !resolved {
+            return Err(
+                AssociateSecurityProfilesErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+                .into(),
+            );
+        }
+
+        Ok(AssociateSecurityProfilesOutput)
     }
 }

@@ -176,8 +176,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(PutReportDefinitionErrorModeled::ValidationException)?;
 
         // When the first delivery of the report this call creates falls due, read off the
-        // emulator's clock before this service's store is locked.
-        let delivery_due = crate::state::delivery_falls_due(&*self.engine);
+        // emulator's clock before this service's store is locked — and, with it, the record of
+        // how this store hands a due delivery over to the destination bucket's own reads, so
+        // the consumer that polls that bucket and never calls this service again still sees
+        // what the clock made due (`crate::state::owed_object_deliveries`).
+        let delivery_due = crate::state::delivery_falls_due(&self.engine);
 
         let mut store = state.lock();
 

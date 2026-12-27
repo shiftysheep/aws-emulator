@@ -384,8 +384,23 @@ async fn a_finished_jobs_metadata_object_indexes_what_the_job_really_wrote() {
         );
 
         // Every path the metadata names is an object that is really there — and the object
-        // it does NOT name is really absent, rather than unnamed and present.
-        let mut named: Vec<String> = vec![string_member(segment, "standard_path")];
+        // it does NOT name is really absent, rather than unnamed and present. A row that
+        // names no blueprint is the row that runs under a PROJECT (that is how the request
+        // above is built), and a project's `ExtractionConfiguration` is what defines the
+        // standard extraction, so that is the row whose segment names a standard path.
+        let under_a_project = !case.under_a_blueprint;
+        let standard_uri = output_uri(case, &job_id, insights::STANDARD_OUTPUT_OBJECT);
+        assert_eq!(
+            segment.get("standard_path").and_then(Value::as_str),
+            under_a_project.then_some(standard_uri.as_str()),
+            "case {:?}: the standard extraction is named exactly where one was produced, got \
+             {metadata}",
+            case.name
+        );
+        let mut named: Vec<String> = Vec::new();
+        if under_a_project {
+            named.push(standard_uri.clone());
+        }
         if case.under_a_blueprint {
             named.push(custom_uri.clone());
         }
@@ -399,6 +414,19 @@ async fn a_finished_jobs_metadata_object_indexes_what_the_job_really_wrote() {
                 status, 200,
                 "case {:?}: the path {uri:?} the metadata names must hold an object, got HTTP \
                  {status}",
+                case.name
+            );
+        }
+        if !under_a_project {
+            let (status, _, _) = s3_get(
+                &router,
+                &output_key(case, &job_id, insights::STANDARD_OUTPUT_OBJECT),
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {:?}: a job no project configured the extraction of writes no standard \
+                 output, got HTTP {status}",
                 case.name
             );
         }

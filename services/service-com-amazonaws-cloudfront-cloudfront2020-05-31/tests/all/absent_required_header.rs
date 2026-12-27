@@ -115,12 +115,12 @@ fn rows() -> Vec<Row> {
 ///
 /// The member PATH is rendered by the framework's own path helper rather than written out, so
 /// its spelling is the boundary's; the frame around it is the one AWS words an absent member
-/// in — a clause states the value it is about before the member, and a member that is absent
-/// supplied no value to state, so nothing stands between `Value` and `at`.
+/// in — a clause states the value it is about before the member, and the value of a member that
+/// is absent is `null`.
 fn absent_if_match_sentence() -> String {
     format!(
-        "1 validation error detected: Value at '{}' failed to satisfy constraint: Member must \
-         not be null",
+        "1 validation error detected: Value null at '{}' failed to satisfy constraint: Member \
+         must not be null",
         ::aws_smithy_schema_server::constraints::path::member("IfMatch")
     )
 }

@@ -109,28 +109,21 @@ const CANDIDATE_DEFINITION_NOTEBOOK: &str = "SageMakerAutopilotCandidateDefiniti
 /// serves itself.
 const CANDIDATE_INFERENCE_REPOSITORY: &str = "autogluon-inference";
 
-/// The Amazon ECR registry account AWS publishes the Deep Learning Containers from — the
-/// registry [`CANDIDATE_INFERENCE_REPOSITORY`] is published in, which the Deep Learning
-/// Containers' registry table gives as one account across the Regions it publishes them in.
-pub const DEEP_LEARNING_REGISTRY_ACCOUNT: &str = "763104351884";
-
-/// The Amazon ECR path of the inference container a candidate of this run is served by, in the
-/// Region the job ran in.
+/// The registry path of the inference container a candidate of this run is served by.
 ///
-/// A container image is addressed `<account>.dkr.ecr.<region>.<domain>/<repository>`, and a
-/// Region AWS publishes no such registry in is left to the only registry this emulator serves
-/// there, which is this account's own ([`super::aws_publishes_from`] is the one reading of
-/// which registry AWS publishes a SageMaker container from in a Region). No TAG is named: no
-/// image was built or pulled for the candidate, so no version of one is claimed — what the
-/// candidate is served from is its own `ModelDataUrl`.
-#[must_use]
-fn candidate_inference_image(region: &str) -> String {
-    let registry = if aws_publishes_from(region, DEEP_LEARNING_REGISTRY_ACCOUNT) {
-        DEEP_LEARNING_REGISTRY_ACCOUNT
-    } else {
-        ::emulator_server::EMULATOR_ACCOUNT_ID
-    };
-    format!("{registry}.dkr.ecr.{region}.amazonaws.com/{CANDIDATE_INFERENCE_REPOSITORY}")
+/// The repository is the one AWS publishes that framework's inference container as
+/// ([`CANDIDATE_INFERENCE_REPOSITORY`]); the registry it is reported in is the one whose address
+/// this emulator can hand a client — its own ([`super::served_repository_path`]) — because the
+/// value is an ADDRESS a client dials for the image rather than a label, and no host of AWS's own
+/// registries resolves to anything this process answers. No TAG is named: no image was built or
+/// pulled for the candidate, so no version of one is claimed — what the candidate is served from
+/// is its own `ModelDataUrl`.
+async fn candidate_inference_image<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> String {
+    super::served_repository_path(engine, ctx, region, CANDIDATE_INFERENCE_REPOSITORY).await
 }
 
 /// The most distinct target values a dataset may take for the run to resolve its problem type
@@ -201,8 +194,8 @@ pub struct AutoMLCandidateRun {
     pub metrics: Vec<CandidateMetric>,
     /// The object this candidate's fitted model was written to.
     pub model_artifacts: String,
-    /// The Amazon ECR path of the inference container the candidate is served by, resolved in
-    /// the Region the job ran in ([`candidate_inference_image`]) — the `Image` of the
+    /// The registry path of the inference container the candidate is served by, composed by the
+    /// run ([`candidate_inference_image`]) — the `Image` of the
     /// container definition `AutoMLCandidate$InferenceContainers` reports beside the artifact.
     pub inference_image: String,
     /// How many descent passes this candidate's fit took — what makes it a different
@@ -457,7 +450,7 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
             name,
             metrics,
             model_artifacts: artifact.uri(),
-            inference_image: candidate_inference_image(region),
+            inference_image: candidate_inference_image(engine, ctx, region).await,
             epochs,
         });
     }

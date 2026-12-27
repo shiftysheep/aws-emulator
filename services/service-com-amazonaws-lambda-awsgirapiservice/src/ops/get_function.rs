@@ -221,15 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &config,
                 )),
                 code: Some(record.code_location(ctx, &version)),
-                // Tags are function-level rather than version-level, so every qualifier
-                // reports the same ones; an untagged function reports none at all.
-                tags: (!record.tags.is_empty()).then(|| {
-                    record
-                        .tags
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect()
-                }),
+                // Tags are carried by the UNQUALIFIED function — the only identity
+                // `TagResource`/`UntagResource` take an ARN for — so only a read addressed
+                // to that identity reports them: a read addressed to a qualified identity
+                // (a published version, an alias, or `$LATEST` named explicitly) carries no
+                // `Tags` block at all. An untagged function reports none either.
+                tags: match named_qualifier.as_deref() {
+                    Some(_) => None,
+                    None => (!record.tags.is_empty()).then(|| {
+                        record
+                            .tags
+                            .iter()
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect()
+                    }),
+                },
                 tags_error: None,
                 // "Concurrency settings apply to the function as a whole, including all
                 // published versions and the unpublished version", so reserved concurrency

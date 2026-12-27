@@ -227,9 +227,13 @@ async fn a_tasks_stream_files_hold_the_bytes_its_command_wrote() {
         );
 
         // What the run left at its own output location, read through the service that owns it.
-        // The CONDITION is the object's existence, so it is polled for under the same deadline
-        // rather than read once: a run reports its terminal status as its own record settles.
+        // The CONDITION is the object's existence, so it is polled for rather than read once: a
+        // run reports its terminal status as its own record settles. Its own deadline, because
+        // this is a second condition to wait for and not the tail of the one above: a loaded
+        // host that spent the run's budget reaching COMPLETED would otherwise leave this look no
+        // time at all.
         let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
+        let deadline = Instant::now() + POLL_DEADLINE;
         let object = loop {
             match emulator
                 .s3()

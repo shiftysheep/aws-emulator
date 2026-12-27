@@ -8,8 +8,10 @@
 //! service itself publishes, under the `ReportId` it assigned that document
 //! (`smithy_query(query="operation",operation="ListReports")` fixes the shape of an entry
 //! and never the catalog's content). An emulator may therefore seed an entry only for a
-//! report whose PUBLISHED IDENTITY is known — the id it is published under, with the title,
-//! description and reporting periods published for that id — and may not mint one of its
+//! report the publisher's own record NAMES — a recording of the live listing keying it
+//! `arn:aws:artifact:<region>::report/<id>:<version>` is that statement, and it is what
+//! admits the row, whether or not the same recording also discloses the title, description
+//! and periods published for the id — and may not mint one of its
 //! own: an id that merely satisfies `ReportId`'s `^report-[a-zA-Z0-9]{16}$` names no
 //! published report, so an entry keyed by it is a report the service does not serve, and a
 //! client that lists the catalog and then names that id is handed a document AWS never
@@ -47,29 +49,70 @@ use crate::harness::{
 /// and those keys are quoted in
 /// `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
 /// whose entries report the acceptance published for them rather than one their class file
-/// chose — `PASSTHROUGH` for those three, as `harness::CATALOG` carries it — and
-/// `report-CBwlYI1PGW4jKnah`, a further key of that listing whose recorded entry discloses
-/// its title and series. Spelled out here,
+/// chose — `PASSTHROUGH` for those three, as `harness::CATALOG` carries it —
+/// `report-CBwlYI1PGW4jKnah` and `report-AgbrChD2I7XfDGTs`, two further keys of that listing
+/// whose recorded entries disclose their titles and series, and the keys the same listing
+/// names while disclosing no published member of them at all (the rows of
+/// `src/state/keyed_reports.rs`, from `report-2qxiJVQcB8Y6i4h4` to
+/// `report-yAXlZy0I5WGmD1TV`), each of which is a published report just as much as a fully
+/// disclosed one. Spelled out here,
 /// independently of `harness::CATALOG` (which carries each one's published members), so a
 /// catalog that grows an entry under an id nothing published fails this suite.
 const PUBLISHED_IDS: &[&str] = &[
     "report-073F0fUCdVVNKJrF",
     "report-0QjvdIs6Bsw4uPxb",
     "report-0c1IXmudeXuTlHJJ",
+    "report-2qxiJVQcB8Y6i4h4",
+    "report-4y9GefzXYQ9Akd9A",
     "report-5eevElBv6MyRmQsD",
     "report-6V7DLoWXc5DU5VeM",
     "report-6tWXUYrEgWzLlxAR",
     "report-7e9Lry5mRqaZefUf",
     "report-7g5j2DTVeNXWx7St",
+    "report-9RNhIQWolrSBhJxz",
     "report-ACMviMe3x6fbaA9b",
     "report-AHwka8cgwSd8kbj5",
+    "report-AgbrChD2I7XfDGTs",
     "report-CBwlYI1PGW4jKnah",
     "report-CKWRe4CwVxUEA8yg",
     "report-Cd8YrsCXl2dESBcz",
     "report-Ci1od57vfDdFobb2",
+    "report-DqSUP2IRJj2cKe6w",
     "report-DqUA3nN9SgiaZDRm",
+    "report-EDeEjVGX4MLA2dAZ",
     "report-EoPCqoQjoEEMygkU",
+    "report-F4SvcHaoI6BDjNk7",
     "report-G1t3WuRDBH148xiD",
+    "report-LIE0oFai46aosWjf",
+    "report-Lp48Ohx8OLFSTTWT",
+    "report-NLA8MHchjPXwUepK",
+    "report-NLRDCoa1e9TWSmU0",
+    "report-OFftmmcKOnaBCVxb",
+    "report-PNCmhRXJDTe5l0na",
+    "report-Qkuzy9w83mWdvBdQ",
+    "report-Rc5aqCV2uF6KMfiX",
+    "report-RnPJYy3ZfXeCO9tx",
+    "report-S7DWZKRNsZRr2XhM",
+    "report-Uwv3bgJchwOtKyff",
+    "report-YqH0I3h2duVCCe5N",
+    "report-a0ZbPJTGOMtrezay",
+    "report-dOnbHSbqi1Wpco4F",
+    "report-dnvDmaVUXFt5N4ZJ",
+    "report-dtu65Skvph7SOGMV",
+    "report-e6IIVwXArAieqo1R",
+    "report-f5YazP77z5C7Urto",
+    "report-fKrDN0SZZokcr6rx",
+    "report-ig8j78ju8n2l2d3o",
+    "report-n0igy4PijhPKnsIF",
+    "report-nxC25NXo3fOkPSG3",
+    "report-oCvIwaMbY3AkM3rz",
+    "report-oSb1cpkvkB2w1GDc",
+    "report-pMuIoxgVQUTXLcGa",
+    "report-tM4OILzSqSvXmk06",
+    "report-toXMAUq5hU4Vur08",
+    "report-vgfbgyx4XYCEhanh",
+    "report-xyc0nJFcDsfKvSV7",
+    "report-yAXlZy0I5WGmD1TV",
 ];
 
 /// Well-formed `ReportId`s the catalog does not publish, each with the form it stands for.
